@@ -476,6 +476,11 @@ fn is_query_method(name: &str) -> bool {
             | "exec"
             | "sql"
             | "params"
+            | "join"
+            | "left_join"
+            | "group_by"
+            | "sum"
+            | "avg"
     )
 }
 
@@ -1605,6 +1610,7 @@ impl Interpreter {
                 callee,
                 args,
                 type_args,
+                ..
             } => {
                 if let ExprKind::Ident(ident) = &callee.kind {
                     if self.should_use_html_tag_builtin(&ident.name)
@@ -2815,19 +2821,25 @@ impl Interpreter {
                         ));
                     }
                 };
+                let has_group_by = !query.group_by_fields().is_empty();
                 let count_query = query.count().map_err(ExecError::Runtime)?;
                 let (sql, params) = count_query.build_sql(None).map_err(ExecError::Runtime)?;
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
-                let count = rows
-                    .first()
-                    .and_then(|row| row.get("c"))
-                    .and_then(|value| match value {
-                        Value::Int(v) => Some(*v),
-                        _ => None,
-                    })
-                    .unwrap_or(0);
-                Ok(Value::Int(count))
+                if has_group_by {
+                    let list = rows.into_iter().map(Value::Map).collect();
+                    Ok(Value::List(list))
+                } else {
+                    let count = rows
+                        .first()
+                        .and_then(|row| row.get("c"))
+                        .and_then(|value| match value {
+                            Value::Int(v) => Some(*v),
+                            _ => None,
+                        })
+                        .unwrap_or(0);
+                    Ok(Value::Int(count))
+                }
             }
             "query.one" => {
                 if args.len() != 1 {
@@ -2925,6 +2937,196 @@ impl Interpreter {
                     list.push(self.decode_query_row_typed(row, &type_name)?);
                 }
                 Ok(Value::List(list))
+            }
+            "query.join" => {
+                if args.len() != 4 {
+                    return Err(ExecError::Runtime(
+                        "query.join expects 4 arguments".to_string(),
+                    ));
+                }
+                let query = match args.get(0) {
+                    Some(Value::Query(q)) => q.clone(),
+                    _ => return Err(ExecError::Runtime("query.join expects a Query".to_string())),
+                };
+                let table = match args.get(1) {
+                    Some(Value::String(s)) => s.clone(),
+                    _ => {
+                        return Err(ExecError::Runtime(
+                            "query.join expects a table name string".to_string(),
+                        ))
+                    }
+                };
+                let left_col = match args.get(2) {
+                    Some(Value::String(s)) => s.clone(),
+                    _ => {
+                        return Err(ExecError::Runtime(
+                            "query.join expects a left column string".to_string(),
+                        ))
+                    }
+                };
+                let right_col = match args.get(3) {
+                    Some(Value::String(s)) => s.clone(),
+                    _ => {
+                        return Err(ExecError::Runtime(
+                            "query.join expects a right column string".to_string(),
+                        ))
+                    }
+                };
+                let next = query.join(table, left_col, right_col).map_err(ExecError::Runtime)?;
+                Ok(Value::Query(next))
+            }
+            "query.left_join" => {
+                if args.len() != 4 {
+                    return Err(ExecError::Runtime(
+                        "query.left_join expects 4 arguments".to_string(),
+                    ));
+                }
+                let query = match args.get(0) {
+                    Some(Value::Query(q)) => q.clone(),
+                    _ => {
+                        return Err(ExecError::Runtime(
+                            "query.left_join expects a Query".to_string(),
+                        ))
+                    }
+                };
+                let table = match args.get(1) {
+                    Some(Value::String(s)) => s.clone(),
+                    _ => {
+                        return Err(ExecError::Runtime(
+                            "query.left_join expects a table name string".to_string(),
+                        ))
+                    }
+                };
+                let left_col = match args.get(2) {
+                    Some(Value::String(s)) => s.clone(),
+                    _ => {
+                        return Err(ExecError::Runtime(
+                            "query.left_join expects a left column string".to_string(),
+                        ))
+                    }
+                };
+                let right_col = match args.get(3) {
+                    Some(Value::String(s)) => s.clone(),
+                    _ => {
+                        return Err(ExecError::Runtime(
+                            "query.left_join expects a right column string".to_string(),
+                        ))
+                    }
+                };
+                let next = query
+                    .left_join(table, left_col, right_col)
+                    .map_err(ExecError::Runtime)?;
+                Ok(Value::Query(next))
+            }
+            "query.group_by" => {
+                if args.len() != 2 {
+                    return Err(ExecError::Runtime(
+                        "query.group_by expects 2 arguments".to_string(),
+                    ));
+                }
+                let query = match args.get(0) {
+                    Some(Value::Query(q)) => q.clone(),
+                    _ => {
+                        return Err(ExecError::Runtime(
+                            "query.group_by expects a Query".to_string(),
+                        ))
+                    }
+                };
+                let fields = match args.get(1) {
+                    Some(Value::List(items)) => {
+                        let mut out = Vec::with_capacity(items.len());
+                        for item in items {
+                            match item {
+                                Value::String(s) => out.push(s.clone()),
+                                _ => {
+                                    return Err(ExecError::Runtime(
+                                        "query.group_by expects a list of strings".to_string(),
+                                    ))
+                                }
+                            }
+                        }
+                        out
+                    }
+                    _ => {
+                        return Err(ExecError::Runtime(
+                            "query.group_by expects a list of strings".to_string(),
+                        ))
+                    }
+                };
+                let next = query.group_by(fields).map_err(ExecError::Runtime)?;
+                Ok(Value::Query(next))
+            }
+            "query.sum" => {
+                if args.len() != 2 {
+                    return Err(ExecError::Runtime(
+                        "query.sum expects 2 arguments".to_string(),
+                    ));
+                }
+                let query = match args.get(0) {
+                    Some(Value::Query(q)) => q.clone(),
+                    _ => return Err(ExecError::Runtime("query.sum expects a Query".to_string())),
+                };
+                let field = match args.get(1) {
+                    Some(Value::String(s)) => s.clone(),
+                    _ => {
+                        return Err(ExecError::Runtime(
+                            "query.sum expects a field name string".to_string(),
+                        ))
+                    }
+                };
+                let has_group_by = !query.group_by_fields().is_empty();
+                let sum_query = query.sum(field).map_err(ExecError::Runtime)?;
+                let (sql, params) = sum_query.build_sql(None).map_err(ExecError::Runtime)?;
+                let db = self.db_mut()?;
+                let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
+                if has_group_by {
+                    Ok(Value::List(
+                        rows.into_iter().map(|row| Value::Map(row)).collect(),
+                    ))
+                } else {
+                    let value = rows
+                        .first()
+                        .and_then(|row| row.get("_sum"))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    Ok(value)
+                }
+            }
+            "query.avg" => {
+                if args.len() != 2 {
+                    return Err(ExecError::Runtime(
+                        "query.avg expects 2 arguments".to_string(),
+                    ));
+                }
+                let query = match args.get(0) {
+                    Some(Value::Query(q)) => q.clone(),
+                    _ => return Err(ExecError::Runtime("query.avg expects a Query".to_string())),
+                };
+                let field = match args.get(1) {
+                    Some(Value::String(s)) => s.clone(),
+                    _ => {
+                        return Err(ExecError::Runtime(
+                            "query.avg expects a field name string".to_string(),
+                        ))
+                    }
+                };
+                let has_group_by = !query.group_by_fields().is_empty();
+                let avg_query = query.avg(field).map_err(ExecError::Runtime)?;
+                let (sql, params) = avg_query.build_sql(None).map_err(ExecError::Runtime)?;
+                let db = self.db_mut()?;
+                let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
+                if has_group_by {
+                    Ok(Value::List(
+                        rows.into_iter().map(|row| Value::Map(row)).collect(),
+                    ))
+                } else {
+                    let value = rows
+                        .first()
+                        .and_then(|row| row.get("_avg"))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    Ok(value)
+                }
             }
             "query.exec" => {
                 if args.len() != 1 {

@@ -98,6 +98,7 @@ fn rewrite_predicate_name_in_refined_arg(
         callee,
         args,
         type_args,
+        ..
     } = &mut expr.kind
     else {
         return;
@@ -1636,6 +1637,7 @@ impl FuncBuilder {
                 callee,
                 args,
                 type_args,
+                ..
             } => match &callee.kind {
                 ExprKind::Ident(ident) => {
                     if !type_args.is_empty() {

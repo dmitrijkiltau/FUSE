@@ -22,6 +22,18 @@ const TYPED_QUERY_CALL_DIAG_CODE: &str = "FUSE_TYPED_QUERY_CALL";
 const TYPED_QUERY_TYPE_ARG_DIAG_CODE: &str = "FUSE_TYPED_QUERY_TYPE_ARG";
 const TYPED_QUERY_SELECT_DIAG_CODE: &str = "FUSE_TYPED_QUERY_SELECT";
 const TYPED_QUERY_FIELD_MISMATCH_DIAG_CODE: &str = "FUSE_TYPED_QUERY_FIELD_MISMATCH";
+const FUSE_JOIN_TYPE_MISMATCH: &str = "FUSE_JOIN_TYPE_MISMATCH";
+const FUSE_JOIN_UNKNOWN_COLUMN: &str = "FUSE_JOIN_UNKNOWN_COLUMN";
+const FUSE_JOIN_UNSUPPORTED_TYPE: &str = "FUSE_JOIN_UNSUPPORTED_TYPE";
+const FUSE_AGG_TYPE_MISMATCH: &str = "FUSE_AGG_TYPE_MISMATCH";
+const FUSE_RAW_QUERY_UNANNOTATED: &str = "FUSE_RAW_QUERY_UNANNOTATED";
+const FUSE_RAW_QUERY_NO_JUSTIFICATION: &str = "FUSE_RAW_QUERY_NO_JUSTIFICATION";
+const FUSE_RAW_QUERY_AVOIDABLE: &str = "FUSE_RAW_QUERY_AVOIDABLE";
+const FUSE_SLOT_MISSING: &str = "FUSE_SLOT_MISSING";
+const FUSE_SLOT_UNKNOWN: &str = "FUSE_SLOT_UNKNOWN";
+const FUSE_SLOT_TYPE_MISMATCH: &str = "FUSE_SLOT_TYPE_MISMATCH";
+const FUSE_COMPONENT_CAPABILITY_MISSING: &str = "FUSE_COMPONENT_CAPABILITY_MISSING";
+const FUSE_COMPONENT_WRONG_CONTEXT: &str = "FUSE_COMPONENT_WRONG_CONTEXT";
 const FUSE_IMPL_DUPLICATE: &str = "FUSE_IMPL_DUPLICATE";
 const FUSE_IMPL_INCOMPLETE: &str = "FUSE_IMPL_INCOMPLETE";
 const FUSE_IMPL_SIGNATURE_MISMATCH: &str = "FUSE_IMPL_SIGNATURE_MISMATCH";
@@ -69,6 +81,8 @@ pub struct Checker<'a> {
     current_return: Option<Ty>,
     spawn_scope_markers: Vec<usize>,
     transaction_scope_depth: usize,
+    in_migration_block: bool,
+    in_html_context: bool,
     declared_capabilities: HashSet<Capability>,
     used_capabilities: HashSet<Capability>,
     current_self_type: Option<Ty>,
@@ -198,6 +212,8 @@ impl<'a> Checker<'a> {
             current_return: None,
             spawn_scope_markers: Vec::new(),
             transaction_scope_depth: 0,
+            in_migration_block: false,
+            in_html_context: false,
             declared_capabilities,
             used_capabilities: HashSet::new(),
             current_self_type: None,
@@ -214,7 +230,10 @@ impl<'a> Checker<'a> {
                 Item::Service(decl) => self.check_service_decl(decl),
                 Item::App(decl) => {
                     self.env.push();
+                    let prev_html = self.in_html_context;
+                    self.in_html_context = true;
                     let _ = self.check_block(&decl.body);
+                    self.in_html_context = prev_html;
                     self.env.pop();
                 }
                 Item::Test(decl) => {
@@ -224,7 +243,9 @@ impl<'a> Checker<'a> {
                 }
                 Item::Migration(decl) => {
                     self.env.push();
+                    self.in_migration_block = true;
                     let _ = self.check_block(&decl.body);
+                    self.in_migration_block = false;
                     self.env.pop();
                 }
                 Item::Type(decl) => self.check_type_decl(decl),
@@ -669,6 +690,7 @@ impl<'a> Checker<'a> {
         for route in &decl.routes {
             self.env.push();
             let prev_return = self.current_return.clone();
+            let prev_html = self.in_html_context;
             let route_ret = self.resolve_type_ref(&route.ret_type);
             self.validate_return_error_domains(
                 route.ret_type.span,
@@ -676,6 +698,7 @@ impl<'a> Checker<'a> {
                 "service route return type",
             );
             self.current_return = Some(route_ret);
+            self.in_html_context = true;
             for (name, ty) in self.extract_route_params(route) {
                 self.insert_var(&name, ty, false, route.span);
             }
@@ -685,6 +708,7 @@ impl<'a> Checker<'a> {
             }
             let _ = self.check_block(&route.body);
             self.current_return = prev_return;
+            self.in_html_context = prev_html;
             self.env.pop();
         }
     }
@@ -709,7 +733,9 @@ impl<'a> Checker<'a> {
     fn check_component_decl(&mut self, decl: &crate::ast::ComponentDecl) {
         self.with_ast_type_params(&decl.type_params, &decl.where_clause, |this, _| {
             let prev_return = this.current_return.take();
+            let prev_html = this.in_html_context;
             this.current_return = Some(Ty::Html);
+            this.in_html_context = true;
             this.env.push();
             for param in &decl.params {
                 let param_ty = this.resolve_type_ref(&param.ty);
@@ -720,6 +746,28 @@ impl<'a> Checker<'a> {
                     }
                 }
                 this.insert_var(&param.name.name, param_ty, false, param.span);
+            }
+            // Check slot declarations and expose them as a `slot` map binding.
+            let mut slot_map_fields: Vec<(String, Ty)> = Vec::new();
+            for slot in &decl.slots {
+                let slot_ty = slot
+                    .ty
+                    .as_ref()
+                    .map(|ty| this.resolve_type_ref(ty))
+                    .unwrap_or(Ty::Unknown);
+                if let Some(default) = &slot.default {
+                    let def_ty = this.check_expr(default);
+                    if !this.is_assignable(&def_ty, &slot_ty) && !slot_ty.is_unknown() {
+                        this.type_mismatch(default.span, &slot_ty, &def_ty);
+                    }
+                }
+                slot_map_fields.push((slot.name.name.clone(), slot_ty));
+            }
+            // Expose slots via a `slot` binding so `slot.header` resolves as
+            // a member access on the `slot` value. Typed as Unknown so that all
+            // member accesses succeed (the interpreter will supply the real value).
+            if !slot_map_fields.is_empty() {
+                this.insert_var("slot", Ty::Unknown, false, decl.span);
             }
             this.insert_var(
                 "attrs",
@@ -737,7 +785,102 @@ impl<'a> Checker<'a> {
             }
             this.env.pop();
             this.current_return = prev_return;
+            this.in_html_context = prev_html;
         });
+    }
+
+    /// Check slot fills at a component call site.
+    fn check_slot_fills(
+        &mut self,
+        span: Span,
+        component_name: &str,
+        slot_fills: &[crate::ast::SlotFill],
+    ) {
+        // Look up the component's declared slots.
+        let slot_decls = self.component_slot_decls(component_name);
+        let slot_decls_map: std::collections::HashMap<String, Option<Ty>> = slot_decls
+            .iter()
+            .map(|(name, ty)| (name.clone(), ty.clone()))
+            .collect();
+        let required_slots: Vec<String> = slot_decls
+            .iter()
+            .filter(|(_, ty)| ty.is_some()) // slots without defaults are required
+            .map(|(name, _)| name.clone())
+            .collect();
+
+        let mut provided: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for fill in slot_fills {
+            let fill_name = &fill.name.name;
+            if !slot_decls_map.contains_key(fill_name.as_str()) {
+                self.diags.error_with_code(
+                    fill.span,
+                    FUSE_SLOT_UNKNOWN,
+                    format!("component `{component_name}` has no slot named `{fill_name}`"),
+                );
+                let _ = self.check_expr(&fill.value);
+                continue;
+            }
+            provided.insert(fill_name.clone());
+            let value_ty = self.check_expr(&fill.value);
+            if let Some(Some(slot_ty)) = slot_decls_map.get(fill_name.as_str()) {
+                if !self.is_assignable(&value_ty, slot_ty) && !value_ty.is_unknown() {
+                    self.diags.error_with_code(
+                        fill.span,
+                        FUSE_SLOT_TYPE_MISMATCH,
+                        format!(
+                            "slot `{fill_name}` expects {slot_ty}, got {value_ty}"
+                        ),
+                    );
+                }
+            }
+        }
+        // Check for missing required slots.
+        for required in &required_slots {
+            if !provided.contains(required.as_str()) {
+                self.diags.error_with_code(
+                    span,
+                    FUSE_SLOT_MISSING,
+                    format!("component `{component_name}` requires slot `{required}` but it was not provided"),
+                );
+            }
+        }
+    }
+
+    /// Returns the slot declarations for a component: Vec<(name, Option<Ty>)>
+    /// where `None` means the slot has a default (optional at call site).
+    fn component_slot_decls(&mut self, component_name: &str) -> Vec<(String, Option<Ty>)> {
+        // Look up in the current module's symbols.
+        if let Some(info) = self.symbols.components.get(component_name) {
+            return info
+                .slots
+                .iter()
+                .map(|slot| {
+                    let ty = slot.ty.as_ref().map(|ty| self.resolve_type_ref_in(self.module_id, ty));
+                    let has_default = slot.has_default;
+                    let slot_ty = if has_default { None } else { Some(ty.unwrap_or(Ty::Unknown)) };
+                    (slot.name.clone(), slot_ty)
+                })
+                .collect();
+        }
+        // Check imported modules.
+        for (module_name, link) in &self.modules.modules {
+            if let Some(symbols) = self.module_symbols.get(&link.id) {
+                if let Some(info) = symbols.components.get(component_name) {
+                    return info
+                        .slots
+                        .iter()
+                        .map(|slot| {
+                            let ty = slot.ty.as_ref().map(|ty| self.resolve_type_ref_in(link.id, ty));
+                            let has_default = slot.has_default;
+                            let slot_ty = if has_default { None } else { Some(ty.unwrap_or(Ty::Unknown)) };
+                            (slot.name.clone(), slot_ty)
+                        })
+                        .collect();
+                }
+                let _ = module_name;
+            }
+        }
+        Vec::new()
     }
 
     fn resolve_fn_sig_scoped(
@@ -935,8 +1078,37 @@ impl<'a> Checker<'a> {
     }
 
     fn check_stmt(&mut self, stmt: &Stmt) -> Ty {
+        // Validate @raw_query annotation if present.
+        if let Some(ann) = &stmt.annotation {
+            if ann.name == "raw_query" {
+                match &ann.arg {
+                    None => {
+                        self.diags.warning_with_code(
+                            ann.span,
+                            FUSE_RAW_QUERY_NO_JUSTIFICATION,
+                            "@raw_query requires a non-empty justification string: @raw_query(\"reason\")",
+                        );
+                    }
+                    Some(s) if s.trim().is_empty() => {
+                        self.diags.warning_with_code(
+                            ann.span,
+                            FUSE_RAW_QUERY_NO_JUSTIFICATION,
+                            "@raw_query justification string must not be empty",
+                        );
+                    }
+                    Some(_) => {
+                        // Valid annotation — check if the raw query is avoidable.
+                        self.check_raw_query_avoidability(stmt);
+                    }
+                }
+            }
+        }
         match &stmt.kind {
             StmtKind::Let { name, ty, expr } => {
+                // Warn on unannotated db.exec/db.query.
+                if stmt.annotation.as_ref().map(|a| a.name.as_str()) != Some("raw_query") {
+                    self.check_unannotated_raw_query(expr);
+                }
                 let value_ty = self.check_expr(expr);
                 let final_ty = if let Some(ty_ref) = ty {
                     let ann_ty = self.resolve_type_ref(ty_ref);
@@ -1108,6 +1280,9 @@ impl<'a> Checker<'a> {
                 Ty::Unit
             }
             StmtKind::Expr(expr) => {
+                if stmt.annotation.as_ref().map(|a| a.name.as_str()) != Some("raw_query") {
+                    self.check_unannotated_raw_query(expr);
+                }
                 let expr_ty = self.check_expr(expr);
                 if matches!(expr_ty, Ty::Task(_)) {
                     self.diags.error_with_code(
@@ -1165,6 +1340,7 @@ impl<'a> Checker<'a> {
                 callee,
                 args,
                 type_args,
+                slot_fills,
             } => {
                 let uses_html_block = args.iter().any(|arg| arg.is_block_sugar);
                 if let ExprKind::Ident(ident) = &callee.kind {
@@ -1172,6 +1348,22 @@ impl<'a> Checker<'a> {
                         || force_html_input_tag_call(&ident.name, args)
                     {
                         return self.check_html_tag_call(expr.span, &ident.name, args);
+                    }
+                    // Check slot fills and context for component calls (same module).
+                    if !slot_fills.is_empty()
+                        || self.symbols.components.contains_key(ident.name.as_str())
+                    {
+                        self.check_slot_fills(expr.span, &ident.name, slot_fills);
+                        if !self.in_html_context {
+                            self.diags.warning_with_code(
+                                expr.span,
+                                FUSE_COMPONENT_WRONG_CONTEXT,
+                                format!(
+                                    "component `{}` is called outside an `app` or `service` block; component calls must be reachable from an HTML rendering context",
+                                    ident.name
+                                ),
+                            );
+                        }
                     }
                 }
                 if self.in_spawn_scope() {
@@ -2072,7 +2264,7 @@ impl<'a> Checker<'a> {
                 }
                 Ok(out)
             }
-            "where" | "order_by" | "limit" | "one" | "all" => {
+            "where" | "order_by" | "limit" | "one" | "all" | "join" | "left_join" | "group_by" => {
                 self.extract_query_select_columns(base)
             }
             "from" => Err(TypedQuerySelectError::MissingSelect),
@@ -2096,6 +2288,42 @@ impl<'a> Checker<'a> {
         let symbols = self.module_symbols.get(&link.id)?;
         let info = symbols.types.get(item_name)?;
         Some(info.fields.iter().map(|field| field.name.clone()).collect())
+    }
+
+    /// Emit FUSE_RAW_QUERY_UNANNOTATED if the expression is a db.exec or db.query call
+    /// without a @raw_query annotation on the enclosing statement.
+    fn check_unannotated_raw_query(&mut self, expr: &Expr) {
+        if self.in_migration_block {
+            return;
+        }
+        if is_raw_db_call(expr) {
+            self.diags.warning_with_code(
+                expr.span,
+                FUSE_RAW_QUERY_UNANNOTATED,
+                "db.exec/db.query call is missing @raw_query annotation; add @raw_query(\"justification\") or migrate to the typed query builder",
+            );
+        }
+    }
+
+    /// Check if a @raw_query-annotated statement's raw query could be expressed
+    /// through the typed builder (FUSE_RAW_QUERY_AVOIDABLE).
+    fn check_raw_query_avoidability(&mut self, stmt: &Stmt) {
+        let expr = match &stmt.kind {
+            StmtKind::Let { expr, .. } | StmtKind::Var { expr, .. } => expr,
+            StmtKind::Expr(expr) => expr,
+            _ => return,
+        };
+        // Walk the expression to find the raw SQL string in db.exec/db.query.
+        let sql = extract_raw_query_sql(expr);
+        if let Some(sql) = sql {
+            if is_avoidable_raw_query(&sql) {
+                self.diags.warning_with_code(
+                    expr.span,
+                    FUSE_RAW_QUERY_AVOIDABLE,
+                    "this raw query appears to be expressible through the typed query builder; consider migrating",
+                );
+            }
+        }
     }
 
     fn check_index(&mut self, base: &Expr, index: &Expr, is_optional: bool) -> Ty {
@@ -2692,10 +2920,52 @@ impl<'a> Checker<'a> {
                 params: vec![],
                 ret: Box::new(Ty::External("query".to_string())),
             }),
+            "join" | "left_join" => Ty::Fn(FnSig {
+                type_params: Vec::new(),
+                params: vec![
+                    ParamSig {
+                        name: "table".to_string(),
+                        ty: Ty::String,
+                        has_default: false,
+                    },
+                    ParamSig {
+                        name: "left_col".to_string(),
+                        ty: Ty::String,
+                        has_default: false,
+                    },
+                    ParamSig {
+                        name: "right_col".to_string(),
+                        ty: Ty::String,
+                        has_default: false,
+                    },
+                ],
+                ret: Box::new(Ty::External("query".to_string())),
+            }),
+            "group_by" => Ty::Fn(FnSig {
+                type_params: Vec::new(),
+                params: vec![ParamSig {
+                    name: "fields".to_string(),
+                    ty: Ty::List(Box::new(Ty::String)),
+                    has_default: false,
+                }],
+                ret: Box::new(Ty::External("query".to_string())),
+            }),
+            "sum" | "avg" => Ty::Fn(FnSig {
+                type_params: Vec::new(),
+                params: vec![ParamSig {
+                    name: "field".to_string(),
+                    ty: Ty::String,
+                    has_default: false,
+                }],
+                ret: Box::new(Ty::Unknown),
+            }),
+            // count() returns Int for plain count, List<Map<String,Int>> for group_by().count().
+            // The sema does not track group_by state on the query type, so return Unknown to
+            // allow both usage shapes without false type-mismatch errors.
             "count" => Ty::Fn(FnSig {
                 type_params: Vec::new(),
                 params: vec![],
-                ret: Box::new(Ty::Int),
+                ret: Box::new(Ty::Unknown),
             }),
             "one" => Ty::Fn(FnSig {
                 type_params: Vec::new(),
@@ -4519,7 +4789,69 @@ fn is_query_method_name(name: &str) -> bool {
             | "exec"
             | "sql"
             | "params"
+            | "join"
+            | "left_join"
+            | "group_by"
+            | "sum"
+            | "avg"
     )
+}
+
+/// Returns true if the expression is a `db.exec(...)` or `db.query(...)` call.
+fn is_raw_db_call(expr: &Expr) -> bool {
+    let ExprKind::Call { callee, .. } = &expr.kind else {
+        // Also check inside BangChain.
+        if let ExprKind::BangChain { expr: inner, .. } = &expr.kind {
+            return is_raw_db_call(inner);
+        }
+        return false;
+    };
+    let ExprKind::Member { base, name } = &callee.kind else {
+        return false;
+    };
+    let ExprKind::Ident(base_ident) = &base.kind else {
+        return false;
+    };
+    base_ident.name == "db" && matches!(name.name.as_str(), "exec" | "query")
+}
+
+/// Extract the raw SQL string from a db.exec/db.query call expression.
+fn extract_raw_query_sql(expr: &Expr) -> Option<String> {
+    let inner = match &expr.kind {
+        ExprKind::Call { .. } => expr,
+        ExprKind::BangChain { expr: inner, .. } => inner,
+        _ => return None,
+    };
+    let ExprKind::Call { callee, args, .. } = &inner.kind else {
+        return None;
+    };
+    let ExprKind::Member { base, name } = &callee.kind else {
+        return None;
+    };
+    let ExprKind::Ident(base_ident) = &base.kind else {
+        return None;
+    };
+    if base_ident.name != "db" || !matches!(name.name.as_str(), "exec" | "query") {
+        return None;
+    }
+    let first_arg = args.first()?;
+    match &first_arg.value.kind {
+        ExprKind::Literal(Literal::String(s)) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// Heuristic: a raw query is avoidable if it looks like a simple SELECT without JOIN/GROUP BY.
+fn is_avoidable_raw_query(sql: &str) -> bool {
+    let s = sql.trim().to_ascii_lowercase();
+    if !s.starts_with("select") {
+        return false;
+    }
+    // If it contains JOIN or GROUP BY, it's not avoidable via the basic typed builder.
+    if s.contains("join") || s.contains("group by") || s.contains("having") {
+        return false;
+    }
+    true
 }
 
 fn capability_for_ident_call(name: &str) -> Option<Capability> {

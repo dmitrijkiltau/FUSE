@@ -26,12 +26,17 @@ pub struct Query {
     wheres: Vec<WhereClause>,
     order_by: Option<(String, OrderDir)>,
     limit: Option<i64>,
+    joins: Vec<JoinClause>,
+    group_by: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
 enum QueryKind {
     Select,
     Count,
+    GroupCount,
+    Sum { field: String },
+    Avg { field: String },
     Insert {
         columns: Vec<String>,
         values: Vec<Value>,
@@ -44,6 +49,20 @@ enum QueryKind {
         sets: Vec<SetClause>,
     },
     Delete,
+}
+
+#[derive(Clone, Debug)]
+struct JoinClause {
+    table: String,
+    kind: JoinKind,
+    left_col: String,
+    right_col: String,
+}
+
+#[derive(Clone, Debug)]
+enum JoinKind {
+    Inner,
+    Left,
 }
 
 #[derive(Clone, Debug)]
@@ -89,6 +108,8 @@ impl Query {
             wheres: Vec::new(),
             order_by: None,
             limit: None,
+            joins: Vec::new(),
+            group_by: Vec::new(),
         })
     }
 
@@ -237,11 +258,134 @@ impl Query {
             return Err("count is not supported for insert/upsert queries".to_string());
         }
         let mut next = self.clone();
-        next.kind = QueryKind::Count;
+        if next.group_by.is_empty() {
+            next.kind = QueryKind::Count;
+        } else {
+            next.kind = QueryKind::GroupCount;
+        }
         next.select.clear();
         next.order_by = None;
         next.limit = None;
         Ok(next)
+    }
+
+    pub fn join(&self, table: String, left_col: String, right_col: String) -> Result<Self, String> {
+        if !matches!(self.kind, QueryKind::Select) {
+            return Err("join is only supported on select queries".to_string());
+        }
+        if !is_valid_identifier(&table) {
+            return Err(format!("invalid join table name {table}"));
+        }
+        if !is_valid_identifier(&left_col) {
+            return Err(format!("invalid join column {left_col}"));
+        }
+        if !is_valid_identifier(&right_col) {
+            return Err(format!("invalid join column {right_col}"));
+        }
+        let mut next = self.clone();
+        next.joins.push(JoinClause {
+            table,
+            kind: JoinKind::Inner,
+            left_col,
+            right_col,
+        });
+        Ok(next)
+    }
+
+    pub fn left_join(
+        &self,
+        table: String,
+        left_col: String,
+        right_col: String,
+    ) -> Result<Self, String> {
+        if !matches!(self.kind, QueryKind::Select) {
+            return Err("left_join is only supported on select queries".to_string());
+        }
+        if !is_valid_identifier(&table) {
+            return Err(format!("invalid join table name {table}"));
+        }
+        if !is_valid_identifier(&left_col) {
+            return Err(format!("invalid join column {left_col}"));
+        }
+        if !is_valid_identifier(&right_col) {
+            return Err(format!("invalid join column {right_col}"));
+        }
+        let mut next = self.clone();
+        next.joins.push(JoinClause {
+            table,
+            kind: JoinKind::Left,
+            left_col,
+            right_col,
+        });
+        Ok(next)
+    }
+
+    pub fn group_by(&self, fields: Vec<String>) -> Result<Self, String> {
+        if !matches!(self.kind, QueryKind::Select) {
+            return Err("group_by is only supported on select queries".to_string());
+        }
+        if fields.is_empty() {
+            return Err("group_by expects at least one field".to_string());
+        }
+        for field in &fields {
+            if !is_valid_identifier(field) {
+                return Err(format!("invalid group_by field {field}"));
+            }
+        }
+        let mut next = self.clone();
+        next.group_by = fields;
+        Ok(next)
+    }
+
+    pub fn group_count(&self) -> Result<Self, String> {
+        if !matches!(self.kind, QueryKind::Select | QueryKind::Count) {
+            return Err("count is only supported on select queries".to_string());
+        }
+        if self.group_by.is_empty() {
+            return Err(
+                "count after group_by requires at least one group_by field".to_string(),
+            );
+        }
+        let mut next = self.clone();
+        next.kind = QueryKind::GroupCount;
+        next.select.clear();
+        next.order_by = None;
+        next.limit = None;
+        Ok(next)
+    }
+
+    pub fn sum(&self, field: String) -> Result<Self, String> {
+        if !matches!(self.kind, QueryKind::Select) {
+            return Err("sum is only supported on select queries".to_string());
+        }
+        if !is_valid_identifier(&field) {
+            return Err(format!("invalid sum field {field}"));
+        }
+        let mut next = self.clone();
+        next.kind = QueryKind::Sum { field };
+        next.select.clear();
+        next.order_by = None;
+        next.limit = None;
+        Ok(next)
+    }
+
+    pub fn avg(&self, field: String) -> Result<Self, String> {
+        if !matches!(self.kind, QueryKind::Select) {
+            return Err("avg is only supported on select queries".to_string());
+        }
+        if !is_valid_identifier(&field) {
+            return Err(format!("invalid avg field {field}"));
+        }
+        let mut next = self.clone();
+        next.kind = QueryKind::Avg { field };
+        next.select.clear();
+        next.order_by = None;
+        next.limit = None;
+        Ok(next)
+    }
+
+    pub fn group_by_fields(&self) -> &[String] {
+        &self.group_by
     }
 
     pub fn sql(&self) -> Result<String, String> {
@@ -264,8 +408,13 @@ impl Query {
                     sql.push_str(" from ");
                 }
                 sql.push_str(&self.table);
+                append_join_sql(&mut sql, &self.joins);
                 let mut params = Vec::new();
                 append_where_sql(&mut sql, &self.wheres, &mut params);
+                if !self.group_by.is_empty() {
+                    sql.push_str(" group by ");
+                    sql.push_str(&self.group_by.join(", "));
+                }
                 if let Some((column, dir)) = &self.order_by {
                     sql.push_str(" order by ");
                     sql.push_str(column);
@@ -281,8 +430,53 @@ impl Query {
             }
             QueryKind::Count => {
                 let mut sql = format!("select count(*) as c from {}", self.table);
+                append_join_sql(&mut sql, &self.joins);
                 let mut params = Vec::new();
                 append_where_sql(&mut sql, &self.wheres, &mut params);
+                Ok((sql, params))
+            }
+            QueryKind::GroupCount => {
+                let fields = self.group_by.join(", ");
+                let mut sql = format!(
+                    "select {fields}, count(*) as _count from {}",
+                    self.table
+                );
+                append_join_sql(&mut sql, &self.joins);
+                let mut params = Vec::new();
+                append_where_sql(&mut sql, &self.wheres, &mut params);
+                sql.push_str(&format!(" group by {fields}"));
+                Ok((sql, params))
+            }
+            QueryKind::Sum { field } => {
+                let group_prefix = if self.group_by.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}, ", self.group_by.join(", "))
+                };
+                let mut sql =
+                    format!("select {group_prefix}sum({field}) as _sum from {}", self.table);
+                append_join_sql(&mut sql, &self.joins);
+                let mut params = Vec::new();
+                append_where_sql(&mut sql, &self.wheres, &mut params);
+                if !self.group_by.is_empty() {
+                    sql.push_str(&format!(" group by {}", self.group_by.join(", ")));
+                }
+                Ok((sql, params))
+            }
+            QueryKind::Avg { field } => {
+                let group_prefix = if self.group_by.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}, ", self.group_by.join(", "))
+                };
+                let mut sql =
+                    format!("select {group_prefix}avg({field}) as _avg from {}", self.table);
+                append_join_sql(&mut sql, &self.joins);
+                let mut params = Vec::new();
+                append_where_sql(&mut sql, &self.wheres, &mut params);
+                if !self.group_by.is_empty() {
+                    sql.push_str(&format!(" group by {}", self.group_by.join(", ")));
+                }
                 Ok((sql, params))
             }
             QueryKind::Insert { columns, values } => {
@@ -685,6 +879,20 @@ fn struct_write_fields(value: Value, action: &str) -> Result<(Vec<String>, Vec<V
         values.push(value);
     }
     Ok((columns, values))
+}
+
+fn append_join_sql(sql: &mut String, joins: &[JoinClause]) {
+    for join in joins {
+        match join.kind {
+            JoinKind::Inner => sql.push_str(" inner join "),
+            JoinKind::Left => sql.push_str(" left join "),
+        }
+        sql.push_str(&join.table);
+        sql.push_str(" on ");
+        sql.push_str(&join.left_col);
+        sql.push_str(" = ");
+        sql.push_str(&join.right_col);
+    }
 }
 
 fn append_where_sql(sql: &mut String, wheres: &[WhereClause], params: &mut Vec<Value>) {

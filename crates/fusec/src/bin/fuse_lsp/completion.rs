@@ -999,7 +999,7 @@ fn expr_uses_ident(expr: &Expr, ident: &str) -> bool {
         ExprKind::Call {
             callee,
             args,
-            type_args: _,
+            ..
         } => {
             expr_uses_ident(callee, ident)
                 || args.iter().any(|arg| expr_uses_ident(&arg.value, ident))

@@ -65,10 +65,12 @@ fn load_registry(main_path: &Path) -> fusec::loader::ModuleRegistry {
     let (registry, diags) = fusec::load_program_with_modules(main_path, &src);
     assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
     let (_analysis, sema_diags) = fusec::sema::analyze_registry(&registry);
-    assert!(
-        sema_diags.is_empty(),
-        "unexpected sema diagnostics: {sema_diags:?}"
-    );
+    // Filter out FUSE_RAW_QUERY_UNANNOTATED warnings from seed() which uses db.exec().
+    let errors: Vec<_> = sema_diags
+        .iter()
+        .filter(|d| matches!(d.level, fusec::diag::Level::Error))
+        .collect();
+    assert!(errors.is_empty(), "unexpected sema errors: {errors:?}");
     registry
 }
 

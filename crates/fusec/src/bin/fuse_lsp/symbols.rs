@@ -333,6 +333,7 @@ fn collect_qualified_expr(expr: &Expr, out: &mut Vec<QualifiedNameRef>) {
             callee,
             args,
             type_args,
+            ..
         } => {
             collect_qualified_expr(callee, out);
             for arg in args {
@@ -1107,6 +1108,7 @@ impl<'a> IndexBuilder<'a> {
                 callee,
                 args,
                 type_args,
+                ..
             } => {
                 self.record_call(callee);
                 self.visit_expr(callee);

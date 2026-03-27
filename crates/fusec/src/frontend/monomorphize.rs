@@ -294,6 +294,7 @@ fn collect_in_expr(
             callee,
             args,
             type_args,
+            ..
         } => {
             // Recurse first
             collect_in_expr(callee, caller_module_id, modules, import_items, index, out);
@@ -639,6 +640,7 @@ fn rewrite_expr(
             callee,
             args,
             type_args,
+            ..
         } => {
             // Recurse into callee and args first
             rewrite_expr(callee, caller_module_id, modules, import_items, index);
@@ -672,6 +674,7 @@ fn rewrite_expr(
                                 }),
                                 args: std::mem::take(args),
                                 type_args: Vec::new(),
+                                slot_fills: Vec::new(),
                             };
                             return;
                         }
@@ -937,6 +940,7 @@ fn subst_expr(expr: &mut Expr, bindings: &HashMap<String, TypeRef>) {
             callee,
             args,
             type_args,
+            ..
         } => {
             subst_expr(callee, bindings);
             for arg in args.iter_mut() {

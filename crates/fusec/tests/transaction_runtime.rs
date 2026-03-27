@@ -79,10 +79,11 @@ fn transaction_commits_and_rolls_back_in_ast_backend() {
     let (registry, diags) = fusec::load_program_with_modules(&main_path, &src);
     assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
     let (_analysis, sema_diags) = fusec::sema::analyze_registry(&registry);
-    assert!(
-        sema_diags.is_empty(),
-        "unexpected sema diagnostics: {sema_diags:?}"
-    );
+    let errors: Vec<_> = sema_diags
+        .iter()
+        .filter(|d| matches!(d.level, fusec::diag::Level::Error))
+        .collect();
+    assert!(errors.is_empty(), "unexpected sema errors: {errors:?}");
 
     let db_url = temp_db_url("ast");
     unsafe {
@@ -115,10 +116,11 @@ fn transaction_commits_and_rolls_back_in_native_backend() {
     let (registry, diags) = fusec::load_program_with_modules(&main_path, &src);
     assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
     let (_analysis, sema_diags) = fusec::sema::analyze_registry(&registry);
-    assert!(
-        sema_diags.is_empty(),
-        "unexpected sema diagnostics: {sema_diags:?}"
-    );
+    let errors: Vec<_> = sema_diags
+        .iter()
+        .filter(|d| matches!(d.level, fusec::diag::Level::Error))
+        .collect();
+    assert!(errors.is_empty(), "unexpected sema errors: {errors:?}");
 
     let db_url = temp_db_url("native");
     unsafe {
