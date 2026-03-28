@@ -286,3 +286,83 @@ fn get_posts() -> List<Map<String, String>>:
         "expected FUSE_JOIN_UNSUPPORTED_TYPE, got: {diags:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Projected type T field-subset validation: SELECT columns vs schema
+// (FUSE_JOIN_UNKNOWN_COLUMN on select list)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn join_select_with_unknown_column_emits_error() {
+    // "posts.nonexistent" in the SELECT list — posts is in schema but the column is not.
+    let src = with_join_migration(
+        r#"type PostUser:
+  nonexistent: String
+  email: String?
+
+fn get_joined() -> List<PostUser>:
+  return db.from("posts")
+    .left_join("users", "posts.id", "users.id")
+    .select(["posts.nonexistent", "users.email"])
+    .all<PostUser>()
+"#,
+    );
+    let diags = analyze(&src, "join_select_unknown_col");
+    let codes: Vec<_> = diags.iter().filter_map(|d| d.code.as_deref()).collect();
+    assert!(
+        codes.contains(&"FUSE_JOIN_UNKNOWN_COLUMN"),
+        "expected FUSE_JOIN_UNKNOWN_COLUMN for unknown select column, got: {diags:?}"
+    );
+}
+
+#[test]
+fn join_select_with_valid_columns_no_schema_error() {
+    // All qualified SELECT columns exist in schema.
+    let src = with_join_migration(
+        r#"type PostUser:
+  title: String
+  email: String?
+
+fn get_joined() -> List<PostUser>:
+  return db.from("posts")
+    .left_join("users", "posts.id", "users.id")
+    .select(["posts.title", "users.email"])
+    .all<PostUser>()
+"#,
+    );
+    let diags = analyze(&src, "join_select_valid_cols");
+    let schema_errors: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code.as_deref() == Some("FUSE_JOIN_UNKNOWN_COLUMN"))
+        .collect();
+    assert!(
+        schema_errors.is_empty(),
+        "expected no FUSE_JOIN_UNKNOWN_COLUMN for valid select columns, got: {diags:?}"
+    );
+}
+
+#[test]
+fn join_select_with_unknown_table_no_schema_error() {
+    // "comments.content" — `comments` is not in the schema → conservative, no error.
+    let src = with_join_migration(
+        r#"type PostComment:
+  title: String
+  content: String
+
+fn get_joined() -> List<PostComment>:
+  return db.from("posts")
+    .join("comments", "posts.id", "comments.post_id")
+    .select(["posts.title", "comments.content"])
+    .all<PostComment>()
+"#,
+    );
+    let diags = analyze(&src, "join_select_unknown_table");
+    let schema_errors: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code.as_deref() == Some("FUSE_JOIN_UNKNOWN_COLUMN"))
+        .collect();
+    assert!(
+        schema_errors.is_empty(),
+        "expected no FUSE_JOIN_UNKNOWN_COLUMN for unknown table in select, got: {diags:?}"
+    );
+}

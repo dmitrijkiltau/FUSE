@@ -438,7 +438,7 @@ impl Query {
             QueryKind::GroupCount => {
                 let fields = self.group_by.join(", ");
                 let mut sql = format!(
-                    "select {fields}, count(*) as _count from {}",
+                    "select {fields}, count(*) as count from {}",
                     self.table
                 );
                 append_join_sql(&mut sql, &self.joins);

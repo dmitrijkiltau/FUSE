@@ -224,3 +224,68 @@ fn sum_grouped_by_status() {
     assert_eq!(sums.get("closed"), Some(&50), "expected closed sum = 50");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn count_into_typed_by_status() {
+    let _env_guard = ENV_LOCK.lock().expect("lock env guard");
+
+    let src = r#"
+requires db
+
+type StatusCount:
+  status: String
+  count: Int
+
+fn seed():
+  db.exec("create table if not exists orders (id integer primary key, status text not null, amount integer not null)")
+  db.exec("delete from orders")
+  db.exec("insert into orders (id, status, amount) values (1, 'open', 100)")
+  db.exec("insert into orders (id, status, amount) values (2, 'open', 200)")
+  db.exec("insert into orders (id, status, amount) values (3, 'closed', 50)")
+
+fn count_by_status() -> List<StatusCount>:
+  return db.from("orders").group_by(["status"]).count_into<StatusCount>()
+"#;
+
+    let dir = temp_project_dir("count_into_typed");
+    fs::create_dir_all(&dir).expect("create temp dir");
+    let main_path = dir.join("main.fuse");
+    write_file(&main_path, src);
+    let registry = load_registry(&main_path);
+
+    let db_url = temp_db_url("count_into_typed");
+    unsafe {
+        std::env::set_var("FUSE_DB_URL", &db_url);
+    }
+    let mut interp = Interpreter::with_registry(&registry);
+    interp
+        .call_function_with_named_args("seed", &HashMap::new())
+        .expect("seed failed");
+
+    let result = interp
+        .call_function_with_named_args("count_by_status", &HashMap::new())
+        .expect("count_by_status failed");
+    let Value::List(rows) = result else {
+        panic!("expected List, got {result:?}");
+    };
+    assert_eq!(rows.len(), 2, "expected 2 groups");
+
+    let mut counts: HashMap<String, i64> = HashMap::new();
+    for row in &rows {
+        let Value::Struct { fields, .. } = row else {
+            panic!("expected Struct row, got {row:?}");
+        };
+        let status = match fields.get("status") {
+            Some(Value::String(s)) => s.clone(),
+            other => panic!("expected string status, got {other:?}"),
+        };
+        let count = match fields.get("count") {
+            Some(Value::Int(n)) => *n,
+            other => panic!("expected int count, got {other:?}"),
+        };
+        counts.insert(status, count);
+    }
+    assert_eq!(counts.get("open"), Some(&2), "expected 2 open orders");
+    assert_eq!(counts.get("closed"), Some(&1), "expected 1 closed order");
+    let _ = fs::remove_dir_all(&dir);
+}

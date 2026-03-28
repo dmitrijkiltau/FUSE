@@ -471,6 +471,7 @@ fn is_query_method(name: &str) -> bool {
             | "update"
             | "delete"
             | "count"
+            | "count_into"
             | "one"
             | "all"
             | "exec"
@@ -1643,9 +1644,9 @@ impl Interpreter {
                     let base_val = self.eval_expr(base)?.unboxed();
                     if is_query_method(&name.name) && matches!(base_val, Value::Query(_)) {
                         if !type_args.is_empty() {
-                            if !matches!(name.name.as_str(), "one" | "all") {
+                            if !matches!(name.name.as_str(), "one" | "all" | "count_into") {
                                 return Err(ExecError::Runtime(
-                                    "type arguments are only supported on query.one<T>() and query.all<T>()".to_string(),
+                                    "type arguments are only supported on query.one<T>(), query.all<T>(), and query.count_into<T>()".to_string(),
                                 ));
                             }
                             if args.len() != 0 {
@@ -2930,6 +2931,43 @@ impl Interpreter {
                     }
                 };
                 let (sql, params) = query.build_sql(None).map_err(ExecError::Runtime)?;
+                let db = self.db_mut()?;
+                let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
+                let mut list = Vec::with_capacity(rows.len());
+                for row in rows {
+                    list.push(self.decode_query_row_typed(row, &type_name)?);
+                }
+                Ok(Value::List(list))
+            }
+            "query.count_into_typed" => {
+                if args.len() != 2 {
+                    return Err(ExecError::Runtime(
+                        "query.count_into_typed expects 2 arguments".to_string(),
+                    ));
+                }
+                let query = match args.get(0) {
+                    Some(Value::Query(query)) => query.clone(),
+                    _ => {
+                        return Err(ExecError::Runtime(
+                            "query.count_into_typed expects a Query".to_string(),
+                        ));
+                    }
+                };
+                let type_name = match args.get(1) {
+                    Some(Value::String(name)) => name.clone(),
+                    _ => {
+                        return Err(ExecError::Runtime(
+                            "query.count_into_typed expects a type name string".to_string(),
+                        ));
+                    }
+                };
+                if query.group_by_fields().is_empty() {
+                    return Err(ExecError::Runtime(
+                        "count_into<T>() requires a preceding .group_by([...]) call".to_string(),
+                    ));
+                }
+                let count_query = query.count().map_err(ExecError::Runtime)?;
+                let (sql, params) = count_query.build_sql(None).map_err(ExecError::Runtime)?;
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
                 let mut list = Vec::with_capacity(rows.len());

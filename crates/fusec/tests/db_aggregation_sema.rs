@@ -181,3 +181,91 @@ fn sum_on_unknown_column_no_schema_error() {
         "expected no FUSE_AGG_TYPE_MISMATCH for unknown column, got: {diags:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// count_into<T>() typed grouped count projection
+// ---------------------------------------------------------------------------
+
+#[test]
+fn count_into_with_valid_struct_has_no_diagnostics() {
+    let src = r#"
+requires db
+
+type StatusCount:
+  status: String
+  count: Int
+
+fn counts() -> List<StatusCount>:
+  return db.from("orders").group_by(["status"]).count_into<StatusCount>()
+"#;
+    let diags = analyze(src, "count_into_valid");
+    assert!(diags.is_empty(), "expected no diagnostics, got: {diags:?}");
+}
+
+#[test]
+fn count_into_missing_count_field_emits_error() {
+    let src = r#"
+requires db
+
+type StatusOnly:
+  status: String
+
+fn counts() -> List<StatusOnly>:
+  return db.from("orders").group_by(["status"]).count_into<StatusOnly>()
+"#;
+    let diags = analyze(src, "count_into_missing_count");
+    let errors: Vec<_> = diags
+        .iter()
+        .filter(|d| matches!(d.level, fusec::diag::Level::Error))
+        .collect();
+    assert!(
+        !errors.is_empty(),
+        "expected error for count_into without count field, got: {diags:?}"
+    );
+}
+
+#[test]
+fn count_into_missing_group_by_field_emits_error() {
+    // group_by has "status" but struct omits it — should error.
+    let src = r#"
+requires db
+
+type CountOnly:
+  count: Int
+
+fn counts() -> List<CountOnly>:
+  return db.from("orders").group_by(["status"]).count_into<CountOnly>()
+"#;
+    let diags = analyze(src, "count_into_missing_group_field");
+    let errors: Vec<_> = diags
+        .iter()
+        .filter(|d| matches!(d.level, fusec::diag::Level::Error))
+        .collect();
+    assert!(
+        !errors.is_empty(),
+        "expected error for count_into missing group_by field in struct, got: {diags:?}"
+    );
+}
+
+#[test]
+fn count_into_without_group_by_emits_error() {
+    let src = r#"
+requires db
+
+type StatusCount:
+  status: String
+  count: Int
+
+fn counts() -> List<StatusCount>:
+  return db.from("orders").count_into<StatusCount>()
+"#;
+    let diags = analyze(src, "count_into_no_group_by");
+    let errors: Vec<_> = diags
+        .iter()
+        .filter(|d| matches!(d.level, fusec::diag::Level::Error))
+        .collect();
+    assert!(
+        !errors.is_empty(),
+        "expected error for count_into without group_by, got: {diags:?}"
+    );
+}

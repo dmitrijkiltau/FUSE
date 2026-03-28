@@ -1423,7 +1423,7 @@ impl<'a> Checker<'a> {
                     && matches!(
                         &callee.kind,
                         ExprKind::Member { name, .. }
-                            if matches!(name.name.as_str(), "one" | "all")
+                            if matches!(name.name.as_str(), "one" | "all" | "count_into")
                     )
                 {
                     return self.check_typed_query_call(expr.span, callee, args, type_args);
@@ -2119,18 +2119,18 @@ impl<'a> Checker<'a> {
             self.diags.error_with_code(
                 span,
                 TYPED_QUERY_CALL_DIAG_CODE,
-                "type arguments are only supported on query.one<T>() and query.all<T>()",
+                "type arguments are only supported on query.one<T>(), query.all<T>(), and query.count_into<T>()",
             );
             for arg in args {
                 let _ = self.check_expr(&arg.value);
             }
             return Ty::Unknown;
         };
-        if !matches!(name.name.as_str(), "one" | "all") {
+        if !matches!(name.name.as_str(), "one" | "all" | "count_into") {
             self.diags.error_with_code(
                 span,
                 TYPED_QUERY_CALL_DIAG_CODE,
-                "type arguments are only supported on query.one<T>() and query.all<T>()",
+                "type arguments are only supported on query.one<T>(), query.all<T>(), and query.count_into<T>()",
             );
             for arg in args {
                 let _ = self.check_expr(&arg.value);
@@ -2141,7 +2141,7 @@ impl<'a> Checker<'a> {
             self.diags.error_with_code(
                 span,
                 TYPED_QUERY_CALL_DIAG_CODE,
-                "typed query methods do not accept arguments; use query.one<T>() / query.all<T>() with only a type argument",
+                "typed query methods do not accept arguments; use query.one<T>() / query.all<T>() / query.count_into<T>() with only a type argument",
             );
             for arg in args {
                 let _ = self.check_expr(&arg.value);
@@ -2184,6 +2184,18 @@ impl<'a> Checker<'a> {
                 return Ty::Unknown;
             }
         };
+        if name.name == "count_into" {
+            if !Self::has_group_by_in_chain(base) {
+                self.diags.error_with_code(
+                    span,
+                    TYPED_QUERY_CALL_DIAG_CODE,
+                    "count_into<T>() requires a preceding .group_by([...]) call",
+                );
+                return Ty::Unknown;
+            }
+            self.check_count_into_projection(base, &type_args[0], &struct_name, span);
+            return Ty::List(Box::new(target_ty));
+        }
         self.check_typed_query_projection(base, &type_args[0], &struct_name, span);
         self.check_left_join_option_fields(base, &struct_name, span);
         if name.name == "one" {
@@ -2191,6 +2203,68 @@ impl<'a> Checker<'a> {
         } else {
             Ty::List(Box::new(target_ty))
         }
+    }
+
+    /// Validate that the result struct T for `count_into<T>()` contains a `count` field
+    /// and all fields from the preceding `.group_by([...])` call.
+    fn check_count_into_projection(
+        &mut self,
+        base: &Expr,
+        target_type: &crate::ast::TypeRef,
+        struct_name: &str,
+        span: Span,
+    ) {
+        let Some(expected_fields) = self.typed_query_target_fields(target_type, struct_name) else {
+            return;
+        };
+        if !expected_fields.iter().any(|f| f == "count") {
+            self.diags.error_with_code(
+                span,
+                TYPED_QUERY_CALL_DIAG_CODE,
+                format!("count_into<T>() result type `{struct_name}` must have a `count: Int` field"),
+            );
+        }
+        let group_fields = Self::extract_group_by_fields_from_chain(base);
+        for gf in &group_fields {
+            if !expected_fields.iter().any(|f| f == gf) {
+                self.diags.error_with_code(
+                    span,
+                    TYPED_QUERY_CALL_DIAG_CODE,
+                    format!("count_into<T>() result type `{struct_name}` is missing group_by field `{gf}`"),
+                );
+            }
+        }
+    }
+
+    /// Walk the query builder chain and return the field names passed to `.group_by([...])`.
+    fn extract_group_by_fields_from_chain(expr: &Expr) -> Vec<String> {
+        let ExprKind::Call { callee, args, .. } = &expr.kind else {
+            return Vec::new();
+        };
+        let ExprKind::Member { base, name } = &callee.kind else {
+            return Vec::new();
+        };
+        if name.name == "group_by" {
+            if let Some(arg) = args.first() {
+                if let ExprKind::ListLit(items) = &arg.value.kind {
+                    return items
+                        .iter()
+                        .filter_map(|item| {
+                            if let ExprKind::Literal(Literal::String(s)) = &item.kind {
+                                Some(s.clone())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                }
+            }
+            return Vec::new();
+        }
+        if is_query_method_name(&name.name) {
+            return Self::extract_group_by_fields_from_chain(base);
+        }
+        Vec::new()
     }
 
     fn check_typed_query_projection(
@@ -2242,6 +2316,7 @@ impl<'a> Checker<'a> {
                 return;
             }
         };
+        self.check_join_select_columns_against_schema(base, &selected, span);
         let selected_fields: HashSet<String> = selected
             .iter()
             .map(|name| name.rsplit('.').next().unwrap_or(name.as_str()).to_string())
@@ -2278,6 +2353,73 @@ impl<'a> Checker<'a> {
                 expected_fields.join(", ")
             ),
         );
+    }
+
+    /// Collect all table names in a query chain: the `from` table plus any `join`/`left_join` tables.
+    fn collect_all_join_chain_tables(expr: &Expr) -> Vec<String> {
+        let mut tables = Vec::new();
+        let mut cur = expr;
+        loop {
+            let ExprKind::Call { callee, args, .. } = &cur.kind else { break };
+            let ExprKind::Member { base, name } = &callee.kind else { break };
+            match name.name.as_str() {
+                "join" | "left_join" => {
+                    if let Some(arg) = args.first() {
+                        if let ExprKind::Literal(Literal::String(table)) = &arg.value.kind {
+                            tables.push(table.clone());
+                        }
+                    }
+                }
+                _ => {
+                    // db.from("table") detection: base is db ident, name is "from"
+                    if name.name == "from" {
+                        if let Some(arg) = args.first() {
+                            if let ExprKind::Literal(Literal::String(table)) = &arg.value.kind {
+                                tables.push(table.clone());
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            cur = base;
+        }
+        tables
+    }
+
+    /// When schema is available and joins are present, validate that qualified SELECT columns
+    /// (e.g., `"posts.id"`) exist on the stated table.  Emits `FUSE_JOIN_UNKNOWN_COLUMN`.
+    fn check_join_select_columns_against_schema(&mut self, base: &Expr, select_cols: &[String], span: Span) {
+        if !self.db_schema.is_populated() {
+            return;
+        }
+        let chain_tables = Self::collect_all_join_chain_tables(base);
+        if chain_tables.len() < 2 {
+            // No joins present — column validation already handled elsewhere.
+            return;
+        }
+        let chain_table_set: std::collections::HashSet<String> =
+            chain_tables.iter().map(|t| t.to_ascii_lowercase()).collect();
+        for col_ref in select_cols {
+            let mut parts = col_ref.splitn(2, '.');
+            let (Some(table_part), Some(col_part)) = (parts.next(), parts.next()) else {
+                continue; // Unqualified column — conservative, skip.
+            };
+            let table_lower = table_part.to_ascii_lowercase();
+            if !chain_table_set.contains(&table_lower) {
+                continue; // Unknown table in join chain — conservative, skip.
+            }
+            if self.db_schema.table(&table_lower).is_none() {
+                continue; // Table not in schema — conservative, skip.
+            }
+            if self.db_schema.column(&table_lower, col_part).is_none() {
+                self.diags.error_with_code(
+                    span,
+                    FUSE_JOIN_UNKNOWN_COLUMN,
+                    format!("column `{col_part}` does not exist on table `{table_part}`"),
+                );
+            }
+        }
     }
 
     fn extract_query_select_columns(
@@ -3060,6 +3202,16 @@ impl<'a> Checker<'a> {
                 type_params: Vec::new(),
                 params: vec![],
                 ret: Box::new(Ty::List(Box::new(row_ty.clone()))),
+            }),
+            // count_into<T>() is only valid with a type argument (handled via check_typed_query_call).
+            // Return a fallback List type here for the no-type-arg case.
+            "count_into" => Ty::Fn(FnSig {
+                type_params: Vec::new(),
+                params: vec![],
+                ret: Box::new(Ty::List(Box::new(Ty::Map(
+                    Box::new(Ty::String),
+                    Box::new(Ty::Int),
+                )))),
             }),
             "exec" => Ty::Fn(FnSig {
                 type_params: Vec::new(),
@@ -5118,6 +5270,7 @@ fn is_query_method_name(name: &str) -> bool {
             | "group_by"
             | "sum"
             | "avg"
+            | "count_into"
     )
 }
 
