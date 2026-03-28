@@ -2139,7 +2139,6 @@ fn builtin_receiver_methods(receiver: &str) -> &'static [&'static str] {
             "set",
             "join",
             "left_join",
-            "right_join",
             "group_by",
             "having",
             "count",

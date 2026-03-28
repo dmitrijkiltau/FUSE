@@ -69,7 +69,7 @@ fn sum_all() -> Int:
 fn avg_all() -> Float:
   return db.from("orders").avg("amount")
 
-fn count_by_status() -> List<Map<String, String>>:
+fn count_by_status() -> List<Map<String, Int>>:
   return db.from("orders").group_by(["status"]).count()
 
 fn sum_by_status() -> List<Map<String, String>>:

@@ -30,7 +30,7 @@ fn group_by_count_has_no_diagnostics() {
     let src = r#"
 requires db
 
-fn counts_by_status() -> List<Map<String, String>>:
+fn counts_by_status() -> List<Map<String, Int>>:
   return db.from("orders").group_by(["status"]).count()
 "#;
     let diags = analyze(src, "group_by_count");
@@ -82,5 +82,39 @@ fn avg_by_category() -> Float:
   return db.from("items").group_by(["category"]).avg("price")
 "#;
     let diags = analyze(src, "group_by_avg");
+    assert!(diags.is_empty(), "expected no diagnostics, got: {diags:?}");
+}
+
+#[test]
+fn count_without_group_by_returns_int_not_list() {
+    // count() without group_by must return Int (scalar), not List.
+    // Annotating -> List should produce a type mismatch.
+    let src = r#"
+requires db
+
+fn total() -> List<Map<String, Int>>:
+  return db.from("orders").count()
+"#;
+    let diags = analyze(src, "count_scalar_mismatch");
+    let errors: Vec<_> = diags
+        .iter()
+        .filter(|d| matches!(d.level, fusec::diag::Level::Error))
+        .collect();
+    assert!(
+        !errors.is_empty(),
+        "expected type mismatch for count() without group_by annotated as List, got none"
+    );
+}
+
+#[test]
+fn count_without_group_by_returns_scalar_int() {
+    // count() without group_by annotated correctly as Int has no diagnostics.
+    let src = r#"
+requires db
+
+fn total() -> Int:
+  return db.from("orders").count()
+"#;
+    let diags = analyze(src, "count_scalar_int");
     assert!(diags.is_empty(), "expected no diagnostics, got: {diags:?}");
 }

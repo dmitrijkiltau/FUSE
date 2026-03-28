@@ -963,6 +963,33 @@ impl<'a> Checker<'a> {
         );
     }
 
+    fn require_module_caps_for_component_call(
+        &mut self,
+        span: Span,
+        callee_module_id: ModuleId,
+        component_label: &str,
+    ) {
+        let Some(required_caps) = self.module_capabilities.get(&callee_module_id) else {
+            return;
+        };
+        let mut caps: Vec<_> = required_caps.iter().copied().collect();
+        caps.sort_by_key(|cap| cap.as_str());
+        for capability in caps {
+            self.used_capabilities.insert(capability);
+            if self.declared_capabilities.contains(&capability) {
+                continue;
+            }
+            let name = capability.as_str();
+            self.diags.error_with_code(
+                span,
+                FUSE_COMPONENT_CAPABILITY_MISSING,
+                format!(
+                    "component `{component_label}` requires capability `{name}`; add `requires {name}` at module top-level"
+                ),
+            );
+        }
+    }
+
     fn require_module_capabilities_for_call(
         &mut self,
         span: Span,
@@ -1045,6 +1072,20 @@ impl<'a> Checker<'a> {
                         span,
                         module_id,
                         &format!("{}.{}", base_ident.name, name.name),
+                    );
+                }
+                let imported_module_component = self.modules.get(&base_ident.name).and_then(|link| {
+                    if link.exports.components.contains(&name.name) {
+                        Some(link.id)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(module_id) = imported_module_component {
+                    self.require_module_caps_for_component_call(
+                        span,
+                        module_id,
+                        &name.name,
                     );
                 }
             }
@@ -1850,7 +1891,7 @@ impl<'a> Checker<'a> {
                 }
             }
             Ty::Module(ref module_name) => self.lookup_module_member(module_name, name),
-            Ty::External(ref external) => self.lookup_external_member(external, name),
+            Ty::External(ref external) => self.lookup_external_member(external, name, base),
             Ty::Unknown => Ty::Unknown,
             other => {
                 self.diags.error(
@@ -2272,6 +2313,23 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Returns true if the query builder chain rooted at `expr` contains a `.group_by(...)` call.
+    fn has_group_by_in_chain(expr: &Expr) -> bool {
+        let ExprKind::Call { callee, .. } = &expr.kind else {
+            return false;
+        };
+        let ExprKind::Member { base, name } = &callee.kind else {
+            return false;
+        };
+        if name.name == "group_by" {
+            return true;
+        }
+        if is_query_method_name(&name.name) {
+            return Self::has_group_by_in_chain(base);
+        }
+        false
+    }
+
     fn typed_query_target_fields(
         &self,
         target_type: &crate::ast::TypeRef,
@@ -2385,10 +2443,10 @@ impl<'a> Checker<'a> {
         Ty::Unknown
     }
 
-    fn lookup_external_member(&mut self, external: &str, name: &crate::ast::Ident) -> Ty {
+    fn lookup_external_member(&mut self, external: &str, name: &crate::ast::Ident, base: &Expr) -> Ty {
         match external {
             "db" => self.lookup_db_member(name),
-            "query" => self.lookup_query_member(name),
+            "query" => self.lookup_query_member(name, base),
             "task" => self.lookup_task_member(name),
             "html" => self.lookup_html_member(name),
             "svg" => self.lookup_svg_member(name),
@@ -2823,7 +2881,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn lookup_query_member(&mut self, name: &crate::ast::Ident) -> Ty {
+    fn lookup_query_member(&mut self, name: &crate::ast::Ident, base: &Expr) -> Ty {
         let row_ty = Ty::Map(Box::new(Ty::String), Box::new(Ty::Unknown));
         match name.name.as_str() {
             "select" => Ty::Fn(FnSig {
@@ -2972,14 +3030,19 @@ impl<'a> Checker<'a> {
                 // by returning Unknown; callers annotating -> Int or -> Float are both valid.
                 ret: Box::new(Ty::Unknown),
             }),
-            // count() returns Int for plain count, List<Map<String,Int>> for group_by().count().
-            // The sema does not track group_by state on the query type, so return Unknown to
-            // allow both usage shapes without false type-mismatch errors.
-            "count" => Ty::Fn(FnSig {
-                type_params: Vec::new(),
-                params: vec![],
-                ret: Box::new(Ty::Unknown),
-            }),
+            // count() returns List<Map<String,Int>> when preceded by group_by(), Int otherwise.
+            "count" => {
+                let ret = if Self::has_group_by_in_chain(base) {
+                    Ty::List(Box::new(Ty::Map(Box::new(Ty::String), Box::new(Ty::Int))))
+                } else {
+                    Ty::Int
+                };
+                Ty::Fn(FnSig {
+                    type_params: Vec::new(),
+                    params: vec![],
+                    ret: Box::new(ret),
+                })
+            }
             "one" => Ty::Fn(FnSig {
                 type_params: Vec::new(),
                 params: vec![],
@@ -3005,6 +3068,17 @@ impl<'a> Checker<'a> {
                 params: vec![],
                 ret: Box::new(Ty::List(Box::new(Ty::Unknown))),
             }),
+            "right_join" | "outer_join" | "cross_join" | "full_join" | "self_join" => {
+                self.diags.error_with_code(
+                    name.span,
+                    FUSE_JOIN_UNSUPPORTED_TYPE,
+                    format!(
+                        "`{}` is not supported in v1.2; only `join` (INNER) and `left_join` (LEFT) are available",
+                        name.name
+                    ),
+                );
+                Ty::Unknown
+            }
             _ => {
                 self.diags
                     .error(name.span, format!("unknown query method {}", name.name));
@@ -3583,6 +3657,15 @@ impl<'a> Checker<'a> {
                 format!("{}.{} is not a value", module_name, name.name),
             );
             return Ty::Unknown;
+        }
+        if link.exports.components.contains(&name.name) {
+            // Component — callable, returns Html. Slot fills and context are checked
+            // at the call site in the ExprKind::Call handler.
+            return Ty::Fn(FnSig {
+                type_params: Vec::new(),
+                params: Vec::new(),
+                ret: Box::new(Ty::External("Html".to_string())),
+            });
         }
         self.diags.error(
             name.span,
@@ -4804,6 +4887,11 @@ fn is_query_method_name(name: &str) -> bool {
             | "params"
             | "join"
             | "left_join"
+            | "right_join"
+            | "outer_join"
+            | "cross_join"
+            | "full_join"
+            | "self_join"
             | "group_by"
             | "sum"
             | "avg"

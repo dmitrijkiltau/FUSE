@@ -96,6 +96,7 @@ pub struct ModuleExports {
     pub configs: HashSet<String>,
     pub services: HashSet<String>,
     pub apps: HashSet<String>,
+    pub components: HashSet<String>,
 }
 
 impl ModuleExports {
@@ -124,6 +125,9 @@ impl ModuleExports {
                 Item::App(decl) => {
                     exports.apps.insert(decl.name.value.clone());
                 }
+                Item::Component(decl) => {
+                    exports.components.insert(decl.name.name.clone());
+                }
                 _ => {}
             }
         }
@@ -137,6 +141,7 @@ impl ModuleExports {
             || self.functions.contains(name)
             || self.configs.contains(name)
             || self.services.contains(name)
+            || self.components.contains(name)
             || self.apps.contains(name)
     }
 }

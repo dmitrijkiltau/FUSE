@@ -94,3 +94,45 @@ fn chained() -> List<Map<String, String>>:
     let diags = analyze(src, "join_chained");
     assert!(diags.is_empty(), "expected no diagnostics, got: {diags:?}");
 }
+
+#[test]
+fn right_join_emits_unsupported_type_error() {
+    let src = r#"
+requires db
+
+fn get_posts() -> List<Map<String, String>>:
+  return db.from("posts")
+    .right_join("users", "posts.user_id", "users.id")
+    .all()
+"#;
+    let diags = analyze(src, "right_join_unsupported");
+    let codes: Vec<_> = diags
+        .iter()
+        .filter_map(|d| d.code.as_deref())
+        .collect();
+    assert!(
+        codes.contains(&"FUSE_JOIN_UNSUPPORTED_TYPE"),
+        "expected FUSE_JOIN_UNSUPPORTED_TYPE, got: {diags:?}"
+    );
+}
+
+#[test]
+fn cross_join_emits_unsupported_type_error() {
+    let src = r#"
+requires db
+
+fn get_posts() -> List<Map<String, String>>:
+  return db.from("posts")
+    .cross_join("users", "posts.user_id", "users.id")
+    .all()
+"#;
+    let diags = analyze(src, "cross_join_unsupported");
+    let codes: Vec<_> = diags
+        .iter()
+        .filter_map(|d| d.code.as_deref())
+        .collect();
+    assert!(
+        codes.contains(&"FUSE_JOIN_UNSUPPORTED_TYPE"),
+        "expected FUSE_JOIN_UNSUPPORTED_TYPE, got: {diags:?}"
+    );
+}
