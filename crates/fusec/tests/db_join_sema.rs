@@ -95,6 +95,156 @@ fn chained() -> List<Map<String, String>>:
     assert!(diags.is_empty(), "expected no diagnostics, got: {diags:?}");
 }
 
+// ---------------------------------------------------------------------------
+// Schema-based join column validation (FUSE_JOIN_UNKNOWN_COLUMN)
+// ---------------------------------------------------------------------------
+
+fn with_join_migration(body: &str) -> String {
+    format!(
+        r#"requires db
+
+migration "setup":
+  db.exec("create table if not exists posts (id integer primary key, title text not null)")
+  db.exec("create table if not exists users (id integer primary key, email text not null)")
+
+{body}"#
+    )
+}
+
+#[test]
+fn join_with_unknown_left_column_emits_error() {
+    // `posts.nonexistent` — `posts` is in schema but `nonexistent` column is not.
+    let src = with_join_migration(
+        r#"fn get_posts() -> List<Map<String, String>>:
+  return db.from("posts")
+    .join("users", "posts.nonexistent", "users.id")
+    .all()
+"#,
+    );
+    let diags = analyze(&src, "join_unknown_left_col");
+    let codes: Vec<_> = diags.iter().filter_map(|d| d.code.as_deref()).collect();
+    assert!(
+        codes.contains(&"FUSE_JOIN_UNKNOWN_COLUMN"),
+        "expected FUSE_JOIN_UNKNOWN_COLUMN for unknown left column, got: {diags:?}"
+    );
+}
+
+#[test]
+fn join_with_unknown_right_column_emits_error() {
+    // `users.nonexistent` — `users` is in schema but `nonexistent` column is not.
+    let src = with_join_migration(
+        r#"fn get_posts() -> List<Map<String, String>>:
+  return db.from("posts")
+    .join("users", "posts.id", "users.nonexistent")
+    .all()
+"#,
+    );
+    let diags = analyze(&src, "join_unknown_right_col");
+    let codes: Vec<_> = diags.iter().filter_map(|d| d.code.as_deref()).collect();
+    assert!(
+        codes.contains(&"FUSE_JOIN_UNKNOWN_COLUMN"),
+        "expected FUSE_JOIN_UNKNOWN_COLUMN for unknown right column, got: {diags:?}"
+    );
+}
+
+#[test]
+fn join_with_unknown_table_in_col_ref_no_schema_error() {
+    // Conservative: if the table in the column ref is not in the schema, no error.
+    let src = with_join_migration(
+        r#"fn get_posts() -> List<Map<String, String>>:
+  return db.from("posts")
+    .join("comments", "posts.id", "comments.nonexistent")
+    .all()
+"#,
+    );
+    let diags = analyze(&src, "join_unknown_table_col");
+    let schema_errors: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code.as_deref() == Some("FUSE_JOIN_UNKNOWN_COLUMN"))
+        .collect();
+    assert!(
+        schema_errors.is_empty(),
+        "expected no FUSE_JOIN_UNKNOWN_COLUMN for unknown table, got: {diags:?}"
+    );
+}
+
+#[test]
+fn join_with_valid_columns_no_schema_error() {
+    // Both `posts.id` and `users.id` exist in the schema — no error.
+    let src = with_join_migration(
+        r#"fn get_posts() -> List<Map<String, String>>:
+  return db.from("posts")
+    .join("users", "posts.id", "users.id")
+    .all()
+"#,
+    );
+    let diags = analyze(&src, "join_valid_cols");
+    let schema_errors: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code.as_deref() == Some("FUSE_JOIN_UNKNOWN_COLUMN"))
+        .collect();
+    assert!(
+        schema_errors.is_empty(),
+        "expected no FUSE_JOIN_UNKNOWN_COLUMN for valid columns, got: {diags:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// left_join Option<F> enforcement (FUSE_JOIN_TYPE_MISMATCH)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn left_join_non_option_field_emits_type_mismatch() {
+    // `email: String` should be `email: String?` — it comes from the right-side
+    // LEFT JOIN table (users) and can be null when there is no matching row.
+    // Use `title` (from posts, not in users) to avoid field-name ambiguity.
+    let src = with_join_migration(
+        r#"type PostWithUser:
+  title: String
+  email: String
+
+fn get_posts() -> List<PostWithUser>:
+  return db.from("posts")
+    .left_join("users", "posts.id", "users.id")
+    .select(["title", "email"])
+    .all<PostWithUser>()
+"#,
+    );
+    let diags = analyze(&src, "left_join_non_option");
+    let codes: Vec<_> = diags.iter().filter_map(|d| d.code.as_deref()).collect();
+    assert!(
+        codes.contains(&"FUSE_JOIN_TYPE_MISMATCH"),
+        "expected FUSE_JOIN_TYPE_MISMATCH for non-Option field from left_join, got: {diags:?}"
+    );
+}
+
+#[test]
+fn left_join_option_field_no_type_mismatch() {
+    // `email: String?` is correct for a LEFT JOIN right-side column.
+    // `title` comes from the primary (posts) table so it need not be Option.
+    let src = with_join_migration(
+        r#"type PostWithUser:
+  title: String
+  email: String?
+
+fn get_posts() -> List<PostWithUser>:
+  return db.from("posts")
+    .left_join("users", "posts.id", "users.id")
+    .select(["title", "email"])
+    .all<PostWithUser>()
+"#,
+    );
+    let diags = analyze(&src, "left_join_option");
+    let type_errors: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code.as_deref() == Some("FUSE_JOIN_TYPE_MISMATCH"))
+        .collect();
+    assert!(
+        type_errors.is_empty(),
+        "expected no FUSE_JOIN_TYPE_MISMATCH for Option field, got: {diags:?}"
+    );
+}
+
 #[test]
 fn right_join_emits_unsupported_type_error() {
     let src = r#"

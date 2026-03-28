@@ -1,4 +1,5 @@
 pub mod check;
+pub mod db_schema;
 pub mod symbols;
 pub mod types;
 
@@ -51,6 +52,7 @@ pub fn analyze_program(program: &Program) -> (Analysis, Vec<Diag>) {
     module_maps_by_id.insert(0, empty_modules.clone());
     let module_paths_by_id: std::collections::HashMap<ModuleId, std::path::PathBuf> =
         std::collections::HashMap::new();
+    let db_schema = db_schema::DbSchema::from_programs(std::iter::once(&expanded as &Program));
     let mut checker = check::Checker::new(
         0,
         &symbols,
@@ -62,6 +64,7 @@ pub fn analyze_program(program: &Program) -> (Analysis, Vec<Diag>) {
         &import_items_by_id,
         &module_caps_by_id,
         &module_paths_by_id,
+        &db_schema,
         &mut diags,
     );
     checker.check_program(&expanded);
@@ -106,6 +109,9 @@ pub fn analyze_registry_with_options(
         module_maps_by_id.insert(*id, unit.modules.clone());
         module_paths_by_id.insert(*id, unit.path.clone());
     }
+    let db_schema = db_schema::DbSchema::from_programs(
+        registry.modules.values().map(|unit| &unit.program),
+    );
     for (id, unit) in &registry.modules {
         let symbols = match symbols_by_id.get(id) {
             Some(symbols) => symbols,
@@ -122,6 +128,7 @@ pub fn analyze_registry_with_options(
             &import_items_by_id,
             &module_caps_by_id,
             &module_paths_by_id,
+            &db_schema,
             &mut diags,
         );
         checker.check_program(&unit.program);
@@ -189,6 +196,9 @@ pub fn analyze_module(registry: &ModuleRegistry, module_id: ModuleId) -> (Analys
         .get(&module_id)
         .cloned()
         .unwrap_or_else(symbols::ModuleSymbols::default);
+    let db_schema = db_schema::DbSchema::from_programs(
+        registry.modules.values().map(|unit| &unit.program),
+    );
     if let Some(unit) = registry.modules.get(&module_id) {
         let mut checker = check::Checker::new(
             module_id,
@@ -201,6 +211,7 @@ pub fn analyze_module(registry: &ModuleRegistry, module_id: ModuleId) -> (Analys
             &import_items_by_id,
             &module_caps_by_id,
             &module_paths_by_id,
+            &db_schema,
             &mut diags,
         );
         checker.check_program(&unit.program);

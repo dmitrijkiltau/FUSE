@@ -1500,12 +1500,50 @@ pub(crate) fn handle_completion(
     let db_string_method = db_string_arg_method_at(&text, offset);
     let mut candidates: HashMap<String, CompletionCandidate> = HashMap::new();
 
-    // If cursor is inside a DB method's string argument, offer known table names.
+    // If cursor is inside a DB method's string argument, offer table or column completions.
     if let Some(method) = db_string_method {
-        let tables = collect_db_table_names(&program);
-        let detail = if method == "join_condition" { "table" } else { "db table" };
-        for table in &tables {
-            upsert_completion_candidate(&mut candidates, table, 9, Some(detail.to_string()), 0, 0);
+        if method == "join_condition" {
+            // Offer "table.column" references for join condition args (2nd/3rd arg).
+            let schema = fusec::sema::db_schema::DbSchema::from_programs(std::iter::once(&program));
+            for table in schema.table_names() {
+                for col in schema.columns_for_table(table) {
+                    let col_ref = format!("{}.{}", table, col.name);
+                    upsert_completion_candidate(
+                        &mut candidates,
+                        &col_ref,
+                        9,
+                        Some("column ref".to_string()),
+                        0,
+                        0,
+                    );
+                }
+            }
+            // Fallback: if schema has no column info, offer bare table names.
+            if !schema.is_populated() {
+                let tables = collect_db_table_names(&program);
+                for table in &tables {
+                    upsert_completion_candidate(
+                        &mut candidates,
+                        table,
+                        9,
+                        Some("table".to_string()),
+                        0,
+                        0,
+                    );
+                }
+            }
+        } else {
+            let tables = collect_db_table_names(&program);
+            for table in &tables {
+                upsert_completion_candidate(
+                    &mut candidates,
+                    table,
+                    9,
+                    Some("db table".to_string()),
+                    0,
+                    0,
+                );
+            }
         }
     }
 
@@ -2430,5 +2468,81 @@ fn collect_from_calls_in_expr(expr: &Expr, out: &mut std::collections::HashSet<S
             collect_from_calls_in_expr(base, out);
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::db_string_arg_method_at;
+
+    #[test]
+    fn detects_join_condition_second_arg() {
+        // Cursor is right after the opening `"` of the second arg to .join().
+        let text = "requires db\n  return db.from(\"posts\")\n    .join(\"users\", \"";
+        let offset = text.len(); // cursor at end = inside second arg
+        assert_eq!(
+            db_string_arg_method_at(text, offset),
+            Some("join_condition"),
+            "should detect join condition for second arg"
+        );
+    }
+
+    #[test]
+    fn detects_from_first_arg() {
+        let text = "db.from(\"";
+        let offset = text.len();
+        assert_eq!(db_string_arg_method_at(text, offset), Some("from"));
+    }
+
+    #[test]
+    fn detects_join_first_arg() {
+        let text = "db.from(\"t\").join(\"";
+        let offset = text.len();
+        assert_eq!(db_string_arg_method_at(text, offset), Some("join"));
+    }
+
+    #[test]
+    fn collect_db_table_names_from_migration_source() {
+        let src = "requires db\n\nmigration \"setup\":\n  db.exec(\"create table if not exists posts (id integer primary key, title text not null)\")\n  db.exec(\"create table if not exists users (id integer primary key, email text not null)\")\n\nfn f():\n  db.from(\"\n";
+        let (program, _) = fusec::parse_source(src);
+        let tables = super::collect_db_table_names(&program);
+        assert!(
+            tables.contains(&"posts".to_string()),
+            "expected posts in tables, got: {tables:?}"
+        );
+        assert!(
+            tables.contains(&"users".to_string()),
+            "expected users in tables, got: {tables:?}"
+        );
+    }
+
+    #[test]
+    fn detects_join_condition_with_migration_prefix() {
+        // Mirrors the exact main_src and cursor used in lsp_join_condition_string_offers_column_ref_completions.
+        let text = "requires db\n\nmigration \"setup\":\n  db.exec(\"create table if not exists posts (id integer primary key, title text not null)\")\n  db.exec(\"create table if not exists users (id integer primary key, email text not null)\")\n\nfn get_posts() -> List<Map<String, String>>:\n  return db.from(\"posts\")\n    .join(\"users\", \"";
+        // offset = text.len() = right after the opening `"` of 2nd arg
+        let offset = text.len();
+        let result = db_string_arg_method_at(text, offset);
+        assert_eq!(
+            result,
+            Some("join_condition"),
+            "should detect join_condition; before ends with: {:?}",
+            text.get(text.len().saturating_sub(30)..)
+        );
+    }
+
+    #[test]
+    fn schema_populated_from_migration_with_incomplete_source() {
+        // Verify that DbSchema correctly parses tables even when the source
+        // ends with an incomplete expression (as happens during completion).
+        let src = "requires db\n\nmigration \"setup\":\n  db.exec(\"create table if not exists posts (id integer primary key, title text not null)\")\n  db.exec(\"create table if not exists users (id integer primary key, email text not null)\")\n\nfn get_posts() -> List<Map<String, String>>:\n  return db.from(\"posts\")\n    .join(\"users\", \"\n";
+        let (program, _) = fusec::parse_source(src);
+        let schema = fusec::sema::db_schema::DbSchema::from_programs(std::iter::once(&program));
+        assert!(schema.is_populated(), "schema should be populated from migration");
+        let posts_cols: Vec<_> = schema.columns_for_table("posts").iter().map(|c| c.name.as_str()).collect();
+        assert!(posts_cols.contains(&"id"), "posts should have id column");
+        assert!(posts_cols.contains(&"title"), "posts should have title column");
+        let users_cols: Vec<_> = schema.columns_for_table("users").iter().map(|c| c.name.as_str()).collect();
+        assert!(users_cols.contains(&"email"), "users should have email column");
     }
 }

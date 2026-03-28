@@ -294,6 +294,7 @@ fn find_fuse_lsp_bin() -> Option<PathBuf> {
     if let Ok(target_dir) = std::env::var("CARGO_TARGET_DIR") {
         candidates.push(PathBuf::from(target_dir).join("debug").join("fuse-lsp"));
     }
+    candidates.push(workspace_dir.join("target").join("debug").join("fuse-lsp"));
     candidates.push(
         workspace_dir
             .join("tmp")
@@ -301,6 +302,5 @@ fn find_fuse_lsp_bin() -> Option<PathBuf> {
             .join("debug")
             .join("fuse-lsp"),
     );
-    candidates.push(workspace_dir.join("target").join("debug").join("fuse-lsp"));
     candidates.into_iter().find(|path| path.exists())
 }

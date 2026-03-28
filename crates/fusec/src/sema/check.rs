@@ -75,6 +75,7 @@ pub struct Checker<'a> {
     module_symbols: &'a HashMap<ModuleId, ModuleSymbols>,
     module_import_items: &'a HashMap<ModuleId, HashMap<String, ModuleLink>>,
     module_paths: &'a HashMap<ModuleId, PathBuf>,
+    db_schema: &'a crate::sema::db_schema::DbSchema,
     diags: &'a mut Diagnostics,
     env: TypeEnv,
     fn_cache: HashMap<(ModuleId, String), FnSig>,
@@ -101,6 +102,7 @@ impl<'a> Checker<'a> {
         module_import_items: &'a HashMap<ModuleId, HashMap<String, ModuleLink>>,
         module_capabilities: &'a HashMap<ModuleId, HashSet<Capability>>,
         module_paths: &'a HashMap<ModuleId, PathBuf>,
+        db_schema: &'a crate::sema::db_schema::DbSchema,
         diags: &'a mut Diagnostics,
     ) -> Self {
         let mut env = TypeEnv::new();
@@ -206,6 +208,7 @@ impl<'a> Checker<'a> {
             module_symbols,
             module_import_items,
             module_paths,
+            db_schema,
             diags,
             env,
             fn_cache: HashMap::new(),
@@ -1472,6 +1475,10 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
+                // Schema-validated query builder calls (sum, join, left_join).
+                if let Some(ty) = self.check_query_schema_call(callee, args, expr.span) {
+                    return ty;
+                }
                 let callee_ty = self.check_expr(callee);
                 match callee_ty {
                     Ty::Fn(raw_sig) => {
@@ -2178,6 +2185,7 @@ impl<'a> Checker<'a> {
             }
         };
         self.check_typed_query_projection(base, &type_args[0], &struct_name, span);
+        self.check_left_join_option_fields(base, &struct_name, span);
         if name.name == "one" {
             Ty::Option(Box::new(target_ty))
         } else {
@@ -3083,6 +3091,221 @@ impl<'a> Checker<'a> {
                 self.diags
                     .error(name.span, format!("unknown query method {}", name.name));
                 Ty::Unknown
+            }
+        }
+    }
+
+    /// Walk a query builder chain and return the `db.from("tablename")` table name, if found.
+    fn extract_from_table_name(expr: &Expr) -> Option<String> {
+        let ExprKind::Call { callee, args, .. } = &expr.kind else { return None };
+        let ExprKind::Member { base, name } = &callee.kind else { return None };
+        if let ExprKind::Ident(base_ident) = &base.kind {
+            if base_ident.name == "db" && name.name == "from" {
+                if let Some(arg) = args.first() {
+                    if let ExprKind::Literal(Literal::String(table)) = &arg.value.kind {
+                        return Some(table.clone());
+                    }
+                }
+            }
+        }
+        // Recurse into base of the chain.
+        Self::extract_from_table_name(base)
+    }
+
+    /// Parse a `"table.column"` join condition reference.  Returns `(table, column)`.
+    fn parse_col_ref(s: &str) -> Option<(&str, &str)> {
+        let dot = s.find('.')?;
+        Some((&s[..dot], &s[dot + 1..]))
+    }
+
+    /// Schema-validated handling for `sum(field)`, `join(...)`, `left_join(...)`.
+    /// Returns `Some(Ty)` when the call is handled here; `None` to fall through to
+    /// standard call type-checking.
+    fn check_query_schema_call(
+        &mut self,
+        callee: &Expr,
+        args: &[crate::ast::CallArg],
+        span: crate::span::Span,
+    ) -> Option<Ty> {
+        let ExprKind::Member { base, name } = &callee.kind else { return None };
+        // Only handle known query-builder method names.
+        if !matches!(name.name.as_str(), "sum" | "join" | "left_join") {
+            return None;
+        }
+        // Only proceed if the chain is syntactically rooted at db.from(...).
+        // This avoids evaluating unrelated member calls (e.g. Module.method).
+        if Self::extract_from_table_name(base).is_none() {
+            return None;
+        }
+        // Evaluate the inner chain to trigger capability and type checks.
+        let _ = self.check_expr(base);
+        match name.name.as_str() {
+            "sum" => {
+                // Determine precise return type from column schema.
+                let field_name = args.first().and_then(|a| {
+                    if let ExprKind::Literal(Literal::String(s)) = &a.value.kind {
+                        Some(s.clone())
+                    } else {
+                        None
+                    }
+                });
+                let table_name = Self::extract_from_table_name(base);
+                let ret_ty = if let (Some(table), Some(field)) = (&table_name, &field_name) {
+                    match self.db_schema.column(table, field) {
+                        Some(col) if !col.col_type.is_numeric() => {
+                            self.diags.error_with_code(
+                                span,
+                                FUSE_AGG_TYPE_MISMATCH,
+                                format!(
+                                    "`.sum()` requires a numeric column, but `{}` on table `{}` is not numeric",
+                                    field, table
+                                ),
+                            );
+                            Ty::Unknown
+                        }
+                        Some(col) => {
+                            if col.col_type == crate::sema::db_schema::SqlColType::Real {
+                                Ty::Float
+                            } else {
+                                Ty::Int
+                            }
+                        }
+                        // Column not found in schema — conservative: accept both Int and Float.
+                        None => Ty::Unknown,
+                    }
+                } else {
+                    Ty::Unknown
+                };
+                // Type-check the field arg.
+                if let Some(first) = args.first() {
+                    let arg_ty = self.check_expr(&first.value);
+                    if !self.is_assignable(&arg_ty, &Ty::String) {
+                        self.type_mismatch(first.span, &Ty::String, &arg_ty);
+                    }
+                }
+                Some(ret_ty)
+            }
+            "join" | "left_join" => {
+                // Type-check all args first.
+                for arg in args {
+                    self.check_expr(&arg.value);
+                }
+                // Schema-validate column references (table, left_col, right_col).
+                let right_table = args.first().and_then(|a| {
+                    if let ExprKind::Literal(Literal::String(s)) = &a.value.kind {
+                        Some(s.clone())
+                    } else {
+                        None
+                    }
+                });
+                let left_col_str = args.get(1).and_then(|a| {
+                    if let ExprKind::Literal(Literal::String(s)) = &a.value.kind {
+                        Some(s.clone())
+                    } else {
+                        None
+                    }
+                });
+                let right_col_str = args.get(2).and_then(|a| {
+                    if let ExprKind::Literal(Literal::String(s)) = &a.value.kind {
+                        Some(s.clone())
+                    } else {
+                        None
+                    }
+                });
+                if self.db_schema.is_populated() {
+                    if let Some(left_ref) = &left_col_str {
+                        if let Some((tbl, col)) = Self::parse_col_ref(left_ref) {
+                            if self.db_schema.table(tbl).is_some()
+                                && self.db_schema.column(tbl, col).is_none()
+                            {
+                                self.diags.error_with_code(
+                                    span,
+                                    FUSE_JOIN_UNKNOWN_COLUMN,
+                                    format!("unknown column `{}` on table `{}`", col, tbl),
+                                );
+                            }
+                        }
+                    }
+                    if let Some(right_ref) = &right_col_str {
+                        if let Some((tbl, col)) = Self::parse_col_ref(right_ref) {
+                            if self.db_schema.table(tbl).is_some()
+                                && self.db_schema.column(tbl, col).is_none()
+                            {
+                                self.diags.error_with_code(
+                                    span,
+                                    FUSE_JOIN_UNKNOWN_COLUMN,
+                                    format!("unknown column `{}` on table `{}`", col, tbl),
+                                );
+                            }
+                        }
+                    }
+                    // For left_join: right-side columns that map to non-nullable fields
+                    // in the projected type should be Option. We can only check this
+                    // once we know the projected type T (at .one<T>()/.all<T>() time).
+                    // Emit FUSE_JOIN_TYPE_MISMATCH there instead.
+                    let _ = right_table;
+                }
+                Some(Ty::External("query".to_string()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Collect the right-side table names of all `.left_join(table, ...)` calls in the chain.
+    fn collect_left_join_right_tables(expr: &Expr) -> Vec<String> {
+        let mut tables = Vec::new();
+        let mut cur = expr;
+        loop {
+            let ExprKind::Call { callee, args, .. } = &cur.kind else { break };
+            let ExprKind::Member { base, name } = &callee.kind else { break };
+            if name.name == "left_join" {
+                if let Some(arg) = args.first() {
+                    if let ExprKind::Literal(Literal::String(table)) = &arg.value.kind {
+                        tables.push(table.clone());
+                    }
+                }
+            }
+            cur = base;
+        }
+        tables
+    }
+
+    /// Check that fields in the projected type `T` which correspond to right-side
+    /// left_join columns are declared as `Option<F>`.  Emits `FUSE_JOIN_TYPE_MISMATCH`.
+    fn check_left_join_option_fields(
+        &mut self,
+        query_chain: &Expr,
+        struct_name: &str,
+        span: Span,
+    ) {
+        if !self.db_schema.is_populated() {
+            return;
+        }
+        let right_tables = Self::collect_left_join_right_tables(query_chain);
+        if right_tables.is_empty() {
+            return;
+        }
+        let Some(type_info) = self.type_info(struct_name).cloned() else { return };
+        for field in &type_info.fields {
+            let field_name_lower = field.name.to_ascii_lowercase();
+            // Check if this field name maps to a column in any right-side table.
+            let is_right_col = right_tables.iter().any(|rt| {
+                self.db_schema.column(rt, &field_name_lower).is_some()
+            });
+            if !is_right_col {
+                continue;
+            }
+            // The field type must be Option<F>.
+            let resolved = self.resolve_type_ref(&field.ty);
+            if !matches!(resolved, Ty::Option(_)) && !resolved.is_unknown() {
+                self.diags.error_with_code(
+                    span,
+                    FUSE_JOIN_TYPE_MISMATCH,
+                    format!(
+                        "field `{}` in `{}` comes from a LEFT JOIN table and must be declared as `Option<...>` (left-join right-side columns can be null)",
+                        field.name, struct_name
+                    ),
+                );
             }
         }
     }

@@ -118,3 +118,66 @@ fn total() -> Int:
     let diags = analyze(src, "count_scalar_int");
     assert!(diags.is_empty(), "expected no diagnostics, got: {diags:?}");
 }
+
+// ---------------------------------------------------------------------------
+// Schema-based sum() validation
+// ---------------------------------------------------------------------------
+
+fn with_migration(body: &str) -> String {
+    format!(
+        r#"requires db
+
+migration "setup":
+  db.exec("create table if not exists orders (id integer primary key, status text not null, amount integer not null, price real not null)")
+
+{body}"#
+    )
+}
+
+#[test]
+fn sum_on_integer_column_returns_int() {
+    let src = with_migration(
+        "fn total() -> Int:\n  return db.from(\"orders\").sum(\"amount\")\n",
+    );
+    let diags = analyze(&src, "sum_int_col");
+    assert!(diags.is_empty(), "expected no diagnostics, got: {diags:?}");
+}
+
+#[test]
+fn sum_on_real_column_returns_float() {
+    let src = with_migration(
+        "fn total() -> Float:\n  return db.from(\"orders\").sum(\"price\")\n",
+    );
+    let diags = analyze(&src, "sum_real_col");
+    assert!(diags.is_empty(), "expected no diagnostics, got: {diags:?}");
+}
+
+#[test]
+fn sum_on_text_column_emits_agg_type_mismatch() {
+    let src = with_migration(
+        "fn total() -> Int:\n  return db.from(\"orders\").sum(\"status\")\n",
+    );
+    let diags = analyze(&src, "sum_text_col");
+    let codes: Vec<_> = diags.iter().filter_map(|d| d.code.as_deref()).collect();
+    assert!(
+        codes.contains(&"FUSE_AGG_TYPE_MISMATCH"),
+        "expected FUSE_AGG_TYPE_MISMATCH for sum on text column, got: {diags:?}"
+    );
+}
+
+#[test]
+fn sum_on_unknown_column_no_schema_error() {
+    // Column not in schema → conservative: no error (schema may be incomplete).
+    let src = with_migration(
+        "fn total() -> Int:\n  return db.from(\"orders\").sum(\"nonexistent\")\n",
+    );
+    let diags = analyze(&src, "sum_unknown_col");
+    let schema_errors: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code.as_deref() == Some("FUSE_AGG_TYPE_MISMATCH"))
+        .collect();
+    assert!(
+        schema_errors.is_empty(),
+        "expected no FUSE_AGG_TYPE_MISMATCH for unknown column, got: {diags:?}"
+    );
+}
