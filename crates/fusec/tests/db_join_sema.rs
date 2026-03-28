@@ -56,6 +56,28 @@ fn get_posts() -> List<Map<String, String>>:
 }
 
 #[test]
+fn join_without_requires_db_emits_capability_error() {
+    // A join call without `requires db` must trigger the same capability error
+    // as any other db.* call — the chain starts at db.from() which is already
+    // capability-gated.
+    let src = r#"
+fn get_posts() -> List<Map<String, String>>:
+  return db.from("posts")
+    .join("users", "posts.user_id", "users.id")
+    .all()
+"#;
+    let diags = analyze(src, "join_no_capability");
+    let errors: Vec<_> = diags
+        .iter()
+        .filter(|d| matches!(d.level, fusec::diag::Level::Error))
+        .collect();
+    assert!(
+        !errors.is_empty(),
+        "expected capability error for join without requires db, got none"
+    );
+}
+
+#[test]
 fn join_is_recognized_as_query_method() {
     // Ensures `join` and `left_join` are accepted in a query chain without
     // the type checker emitting "unknown method" or arity errors.

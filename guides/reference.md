@@ -51,8 +51,10 @@ migration "create_users":            # DB migration
 test "greet returns greeting":        # test block
   assert(greet("world") == "Hello, world!")
 
-component Card:                       # HTML component
+component Card:                       # HTML component (named slot + children)
+  slot title: String
   return div(class="card"):
+    div(class="card-title"): slot.title
     children
 ```
 
@@ -702,6 +704,24 @@ let rows = db.query("select id, name from users where active = ?", [true])
 let row = db.one("select * from users where id = ?", [id])
 ```
 
+Untyped `db.exec()` and `db.query()` calls without `@raw_query` emit
+`FUSE_RAW_QUERY_UNANNOTATED` (non-fatal warning) in v1.2+. Annotate calls
+that cannot be expressed through the typed query builder:
+
+```fuse
+@raw_query("joins user_audit_log — no typed builder path available")
+let rows = db.exec("""
+  select u.id, a.action, a.ts
+  from users u join user_audit_log a on u.id = a.user_id
+  where a.ts > ?
+""", [since]) ?!
+```
+
+The justification string is required and must be non-empty. An empty or missing
+string emits `FUSE_RAW_QUERY_NO_JUSTIFICATION`. `@raw_query` has no runtime
+effect. `db.exec()` / `db.query()` remain valid; the annotation is a migration
+aid only. Unannotated calls become compile errors in v2.0.
+
 ### Query builder
 
 ```fuse
@@ -724,6 +744,45 @@ let n = db.from("users").where("role", "=", "admin").count()
 
 `where` operators: `=`, `!=`, `<`, `<=`, `>`, `>=`, `like`, `in`.
 `in` expects a non-empty list and expands to `IN (?, ?, ...)`.
+
+### Join queries
+
+```fuse
+# INNER JOIN — both sides required in result type:
+let rows = db.from("posts")
+  .join("users", "posts.user_id", "users.id")
+  .select(["posts.id", "users.email"])
+  .all()
+
+# LEFT JOIN — right-side columns may be null:
+let rows = db.from("posts")
+  .left_join("users", "posts.user_id", "users.id")
+  .select(["posts.id", "users.email"])
+  .all()
+```
+
+`.join(table, left_col, right_col)` emits an `INNER JOIN`.
+`.left_join(table, left_col, right_col)` emits a `LEFT JOIN`.
+Outer, cross, and self joins are not supported in v1.2.
+
+### Aggregations
+
+```fuse
+# Count rows (scalar):
+let total = db.from("orders").count()
+
+# Count per group — returns List<Map<String, Int>>:
+let by_status = db.from("orders").group_by(["status"]).count()
+
+# Sum a numeric column — returns Int or Float matching column type:
+let revenue = db.from("orders").sum("amount")
+
+# Average — always returns Float:
+let avg_price = db.from("items").avg("price")
+
+# Group then aggregate:
+let avg_by_cat = db.from("items").group_by(["category"]).avg("price")
+```
 
 ### Transactions
 
@@ -881,6 +940,39 @@ fn home_page() -> Html:
 - Implicit params: `attrs: Map<String, String>`, `children: List<Html>`.
 - Use `attrs` as pass-through presentation attributes on the outer boundary element.
 - Use `children` as the content slot for already-rendered `Html`.
+
+### Typed slot declarations
+
+Components may declare named, typed slots. Slot fills are provided at call sites in
+the indented body block (not in the parenthesized attribute list).
+
+```fuse
+component Card:
+  slot header: String
+  slot body: String
+  slot footer: String = "—"    # optional — has a default value
+  return div(class="card"):
+    div(class="card-header"): slot.header
+    div(class="card-body"):   slot.body
+    div(class="card-footer"): slot.footer
+```
+
+Call site — HTML attributes in `(...)`, slot fills in the indented body:
+
+```fuse
+Card(class="highlight"):
+  header: "User Profile"
+  body: "Email: ${user.email}"
+  # footer not provided — uses default "—"
+```
+
+Rules:
+- Slots without defaults are required at call sites; missing slots emit `FUSE_SLOT_MISSING`.
+- Slot names not declared by the component emit `FUSE_SLOT_UNKNOWN`.
+- Slot value types are checked against the declaration; mismatches emit `FUSE_SLOT_TYPE_MISMATCH`.
+- `slot` is a contextual keyword inside `component` bodies only; it does not conflict with
+  other uses of `slot` as an identifier elsewhere.
+- Slot fill values are evaluated at call time (eagerly), not lazily.
 
 ### Attribute shorthand
 
@@ -1047,6 +1139,12 @@ supported for asset files (no named or aliased asset imports).
 | `db.query` | `(sql, params?)` | `List<Map<String, Value>>` |
 | `db.one` | `(sql, params?)` | `Map<String, Value>?` |
 | `db.from` | `(table: String) -> Query` | Start a query builder chain |
+| `.join` | `(table, left_col, right_col) -> Query` | INNER JOIN |
+| `.left_join` | `(table, left_col, right_col) -> Query` | LEFT JOIN |
+| `.group_by` | `([fields]) -> Query` | GROUP BY clause |
+| `.count` | `() -> Int` | Row count (scalar or per-group list) |
+| `.sum` | `(field: String) -> Int\|Float` | Column sum |
+| `.avg` | `(field: String) -> Float` | Column average (always Float) |
 | `transaction:` | block | BEGIN/COMMIT/ROLLBACK scope |
 | `assert` | `(cond: Bool, message?: String)` | Runtime error when `cond` is false |
 
@@ -1114,7 +1212,10 @@ supported for asset files (no named or aliased asset imports).
 ## Practical Constraints
 
 - Database: SQLite only (no ORM layer).
-- No generics, reflection, macros, or custom operators.
+- No reflection, macros, or custom operators.
+- Generics are supported on `fn`, `interface` members, `impl` methods, and `component`
+  declarations via type parameters and `where` clauses. `type`, `enum`, `app`, `test`,
+  and service route declarations do not accept type parameters.
 - No inheritance. Use composition and `type X = Y without ...` derivation.
 - Task model is structured only; there are no detached tasks or callbacks.
 - Redirects are manual; `3xx` responses surface as `http.error` with `code = "http_status"`.

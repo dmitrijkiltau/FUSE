@@ -172,7 +172,8 @@ ConfigField    := Ident ":" TypeRef "=" Expr NEWLINE
 
 MigrationDecl  := "migration" ( Ident | StringLit | Int ) ":" NEWLINE Block
 TestDecl       := "test" StringLit ":" NEWLINE Block
-ComponentDecl  := "component" Ident TypeParams? [ "(" NEWLINE* [ ParamList [ "," ] ] NEWLINE* ")" ] WhereClause? ":" NEWLINE Block
+ComponentDecl  := "component" Ident TypeParams? [ "(" NEWLINE* [ ParamList [ "," ] ] NEWLINE* ")" ] WhereClause? ":" NEWLINE INDENT SlotDecl* Block DEDENT
+SlotDecl       := "slot" Ident [ ":" TypeRef ] [ "=" Expr ] NEWLINE
 ```
 
 Types:
@@ -231,6 +232,10 @@ HtmlChildStmt   := Expr NEWLINE
                 | IfStmt
                 | ForStmt
 
+# Component call with slot fills: the indented body may contain slot fills before children.
+ComponentCallBody := ":" NEWLINE INDENT SlotFill* HtmlChildStmt* DEDENT
+SlotFill          := Ident ":" Expr NEWLINE
+
 # HTML attribute shorthand in HTML tag/component call positions:
 # - no commas between attrs
 # - map literal attrs are rejected
@@ -276,14 +281,37 @@ Notes:
 - Typed-query compiler diagnostics use codes `FUSE_TYPED_QUERY_CALL`,
   `FUSE_TYPED_QUERY_TYPE_ARG`, `FUSE_TYPED_QUERY_SELECT`, and
   `FUSE_TYPED_QUERY_FIELD_MISMATCH` in JSON diagnostics output.
+- Join queries: `db.from(table).join(table2, left_col, right_col)` emits `INNER JOIN`;
+  `.left_join(table2, left_col, right_col)` emits `LEFT JOIN`. Both take the joined table
+  name and the two column references as positional string arguments. Join methods may be
+  chained. No other join types are supported in v1.2; attempts to use `outer`, `cross`, or
+  `self` joins produce `FUSE_JOIN_UNSUPPORTED_TYPE`.
+- Aggregations: `.group_by([fields]).count()` returns `List<Map<String, Int>>` grouped by the
+  given fields. `.sum(field)` returns the sum of a numeric column (`Int` or `Float`).
+  `.avg(field)` always returns `Float`. Aggregations without `.group_by` return a scalar.
+- `@raw_query("justification")` annotates a `db.exec()` or `db.query()` call to suppress
+  `FUSE_RAW_QUERY_UNANNOTATED`. The justification string is required and non-empty. An empty
+  or missing justification produces `FUSE_RAW_QUERY_NO_JUSTIFICATION`. If the heuristic
+  determines the raw call could be expressed as a typed query, `FUSE_RAW_QUERY_AVOIDABLE` is
+  emitted alongside. The annotation has no runtime effect. Only built-in annotations (`@`) are
+  supported; user-defined annotations are not a planned feature.
 - Call argument lists allow line breaks and trailing commas before `)`.
 - Function parameter lists allow line breaks and a trailing comma before `)`.
 - `if` / `else if` / `else` bodies can use either a normal indented block or an inline single statement
   (`if flag: x = 1`).
 - `HtmlBlockSuffix` also supports an inline single child expression (`span(): "FUSE"`).
-- `component Name:` declares an HTML component with implicit params `attrs: Map<String,String>` and
-  `children: List<Html>`; its body must return `Html`. Components are called like functions and accept
-  the same HTML attribute shorthand as built-in tags.
+- `component Name:` declares an HTML component with implicit params `attrs: Map<String,String>`,
+  `children: List<Html>`, and `slot: Map<String,String>`; its body must return `Html`. Components
+  are called like functions and accept the same HTML attribute shorthand as built-in tags.
+- `slot Name: Type` declares a named slot inside a component body. Slots are bound to the
+  implicit `slot` map parameter and accessed as `slot.Name` within the component body.
+  Slots without a default value are required at call sites; missing required slots produce
+  `FUSE_SLOT_MISSING`. Unknown slot names at call sites produce `FUSE_SLOT_UNKNOWN`.
+  Slot value types are checked against declarations; mismatches produce `FUSE_SLOT_TYPE_MISMATCH`.
+- At component call sites, `IDENT ":" Expr` lines in the indented body are parsed as slot fills
+  (not HTML children). HTML attributes go inside `()`. Slot fill values are evaluated at call time
+  (eagerly), not lazily. Default slot values are injected into the slot map at call time for any
+  slot not provided by the caller.
 - Practical component convention: use `attrs` as pass-through presentation attributes for the
   outer HTML boundary element, and read named keys from `attrs` only when the component
   intentionally documents them.

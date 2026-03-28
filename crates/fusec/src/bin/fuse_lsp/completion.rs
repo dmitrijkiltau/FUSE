@@ -565,6 +565,23 @@ fn builtin_member_signature_info(base: &str, member: &str) -> Option<SignatureIn
             params: vec!["value: Html".to_string()],
             documentation: Some("Renders Html to a string.".to_string()),
         }),
+        (_, "sum") => Some(SignatureInfo {
+            label: "fn .sum(field: String) -> Int | Float".to_string(),
+            params: vec!["field: String".to_string()],
+            documentation: Some(
+                "Aggregates the numeric column `field` and returns its sum. \
+                 Return type is `Int` if the column is integer-typed, `Float` otherwise."
+                    .to_string(),
+            ),
+        }),
+        (_, "avg") => Some(SignatureInfo {
+            label: "fn .avg(field: String) -> Float".to_string(),
+            params: vec!["field: String".to_string()],
+            documentation: Some(
+                "Aggregates the numeric column `field` and returns its average as `Float`."
+                    .to_string(),
+            ),
+        }),
         _ => None,
     }
 }
@@ -1479,7 +1496,39 @@ pub(crate) fn handle_completion(
     let directly_imported = index.and_then(|idx| idx.imported_module_uris.get(uri.as_str()));
     let transitive_depth = index.and_then(|idx| idx.transitive_import_depth.get(uri.as_str()));
     let in_html_context = cursor_in_html_context(&program, offset);
+    let slot_component = component_call_at_cursor(&program, offset);
+    let db_string_method = db_string_arg_method_at(&text, offset);
     let mut candidates: HashMap<String, CompletionCandidate> = HashMap::new();
+
+    // If cursor is inside a DB method's string argument, offer known table names.
+    if let Some(method) = db_string_method {
+        let tables = collect_db_table_names(&program);
+        let detail = if method == "join_condition" { "table" } else { "db table" };
+        for table in &tables {
+            upsert_completion_candidate(&mut candidates, table, 9, Some(detail.to_string()), 0, 0);
+        }
+    }
+
+    // If cursor is in a slot-fill context, offer slot names with ": " insert suffix.
+    if let Some(ref comp_name) = slot_component {
+        let slots = slot_decls_for_component(&program, comp_name);
+        for (slot_name, slot_ty) in &slots {
+            let detail = slot_ty
+                .as_deref()
+                .map(|t| format!("slot {t}"))
+                .unwrap_or_else(|| "slot".to_string());
+            let insert = format!("{slot_name}: ");
+            upsert_completion_candidate_with_insert(
+                &mut candidates,
+                slot_name,
+                5,
+                Some(detail),
+                Some(insert),
+                0,
+                0,
+            );
+        }
+    }
 
     if let Some(base) = member_base {
         if let Some(index) = index {
@@ -2094,6 +2143,8 @@ fn builtin_receiver_methods(receiver: &str) -> &'static [&'static str] {
             "group_by",
             "having",
             "count",
+            "sum",
+            "avg",
         ],
         "json" => &["encode", "decode"],
         "html" => &["text", "raw", "node", "render"],
@@ -2104,5 +2155,281 @@ fn builtin_receiver_methods(receiver: &str) -> &'static [&'static str] {
         "time" => &["now", "sleep", "format", "parse"],
         "crypto" => &["hash", "hmac", "random_bytes", "constant_time_eq"],
         _ => &[],
+    }
+}
+
+/// Returns the component name being called if the cursor is inside the block body
+/// of a component call (the indented region where slot fills appear).
+pub(crate) fn component_call_at_cursor(program: &Program, cursor: usize) -> Option<String> {
+    for item in &program.items {
+        if let Some(name) = component_call_in_item(item, cursor) {
+            return Some(name);
+        }
+    }
+    None
+}
+
+fn component_call_in_item(item: &Item, cursor: usize) -> Option<String> {
+    match item {
+        Item::Fn(decl) => component_call_in_block(&decl.body, cursor),
+        Item::Component(decl) => component_call_in_block(&decl.body, cursor),
+        Item::App(decl) => component_call_in_block(&decl.body, cursor),
+        _ => None,
+    }
+}
+
+fn component_call_in_block(block: &Block, cursor: usize) -> Option<String> {
+    if !span_contains(block.span, cursor) {
+        return None;
+    }
+    for stmt in &block.stmts {
+        if let Some(name) = component_call_in_stmt(stmt, cursor) {
+            return Some(name);
+        }
+    }
+    None
+}
+
+fn component_call_in_stmt(stmt: &Stmt, cursor: usize) -> Option<String> {
+    match &stmt.kind {
+        StmtKind::Let { expr, .. } | StmtKind::Var { expr, .. } | StmtKind::Expr(expr) => {
+            component_call_in_expr(expr, cursor)
+        }
+        StmtKind::Return { expr: Some(expr) } => component_call_in_expr(expr, cursor),
+        StmtKind::If {
+            cond,
+            then_block,
+            else_if,
+            else_block,
+        } => {
+            component_call_in_expr(cond, cursor)
+                .or_else(|| component_call_in_block(then_block, cursor))
+                .or_else(|| {
+                    else_if.iter().find_map(|(c, b)| {
+                        component_call_in_expr(c, cursor)
+                            .or_else(|| component_call_in_block(b, cursor))
+                    })
+                })
+                .or_else(|| {
+                    else_block
+                        .as_ref()
+                        .and_then(|b| component_call_in_block(b, cursor))
+                })
+        }
+        StmtKind::For { iter, block, .. } => component_call_in_expr(iter, cursor)
+            .or_else(|| component_call_in_block(block, cursor)),
+        _ => None,
+    }
+}
+
+fn component_call_in_expr(expr: &Expr, cursor: usize) -> Option<String> {
+    if !span_contains(expr.span, cursor) {
+        return None;
+    }
+    match &expr.kind {
+        ExprKind::Call {
+            callee,
+            args,
+            slot_fills,
+            ..
+        } => {
+            // Check if cursor is inside a slot-fill area of this component call.
+            // This is a component call if the callee is an uppercase-starting identifier.
+            if let ExprKind::Ident(ident) = &callee.kind {
+                let is_component = ident
+                    .name
+                    .chars()
+                    .next()
+                    .map_or(false, |c| c.is_uppercase());
+                if is_component && span_contains(expr.span, cursor) {
+                    // Check cursor is not inside an arg value or callee span.
+                    let in_arg = args.iter().any(|a| span_contains(a.value.span, cursor));
+                    let in_fill = slot_fills.iter().any(|f| span_contains(f.value.span, cursor));
+                    if !in_arg && !in_fill && !span_contains(callee.span, cursor) {
+                        return Some(ident.name.clone());
+                    }
+                }
+            }
+            // Recurse into args and slot fill values.
+            for arg in args {
+                if let Some(name) = component_call_in_expr(&arg.value, cursor) {
+                    return Some(name);
+                }
+            }
+            for fill in slot_fills {
+                if let Some(name) = component_call_in_expr(&fill.value, cursor) {
+                    return Some(name);
+                }
+            }
+            None
+        }
+        ExprKind::Member { base, .. } | ExprKind::OptionalMember { base, .. } => {
+            component_call_in_expr(base, cursor)
+        }
+        _ => None,
+    }
+}
+
+/// Returns the slot declarations for a named component in the given program.
+pub(crate) fn slot_decls_for_component(
+    program: &Program,
+    name: &str,
+) -> Vec<(String, Option<String>)> {
+    for item in &program.items {
+        if let Item::Component(decl) = item {
+            if decl.name.name == name {
+                return decl
+                    .slots
+                    .iter()
+                    .map(|s| {
+                        let ty = s.ty.as_ref().map(|t| format!("{t:?}"));
+                        (s.name.name.clone(), ty)
+                    })
+                    .collect();
+            }
+        }
+    }
+    Vec::new()
+}
+
+/// Returns the DB method name (`"from"`, `"join"`, `"left_join"`, or `"join_condition"`) if the
+/// cursor is inside the first string argument of a DB query builder call at that position.
+/// Returns `None` if the cursor is not in such a context.
+fn db_string_arg_method_at(text: &str, offset: usize) -> Option<&'static str> {
+    // Scan backwards from offset looking for an unclosed `"` that is preceded by
+    // `.from(`, `.join(`, or `.left_join(` (optionally with a partial string already typed).
+    let before = text.get(..offset)?;
+    // Find the last unmatched opening quote.
+    let last_dquote = before.rfind('"')?;
+    // Content between the quote and offset is the prefix being typed.
+    // Check what's before the quote: should be `from(` or `join(` or `left_join(`.
+    let before_quote = before.get(..last_dquote)?.trim_end();
+    for (method_str, method_name) in &[
+        ("from(", "from"),
+        (".join(", "join"),
+        (".left_join(", "left_join"),
+    ] {
+        if before_quote.ends_with(method_str) {
+            return Some(method_name);
+        }
+    }
+    // Also detect being inside a join condition argument (2nd or 3rd string arg of join/left_join).
+    // Look for `join(` or `left_join(` with a first string arg already closed.
+    for prefix in &[".join(\"", ".left_join(\""] {
+        if let Some(pos) = before_quote.rfind(prefix) {
+            let after = &before[pos + prefix.len()..];
+            // If there's one complete string literal already, we're in the condition args.
+            if after.contains("\",") || after.contains("\", ") {
+                return Some("join_condition");
+            }
+        }
+    }
+    None
+}
+
+/// Collects table names known to the program by scanning:
+/// 1. `CREATE TABLE [IF NOT EXISTS] <name>` in migration block `db.exec()` string arguments
+/// 2. `db.from("<name>")` calls anywhere in the program
+pub(crate) fn collect_db_table_names(program: &Program) -> Vec<String> {
+    let mut tables: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for item in &program.items {
+        match item {
+            Item::Migration(decl) => collect_tables_in_block(&decl.body, &mut tables),
+            Item::Fn(decl) => collect_from_calls_in_block(&decl.body, &mut tables),
+            Item::App(decl) => collect_from_calls_in_block(&decl.body, &mut tables),
+            Item::Component(decl) => collect_from_calls_in_block(&decl.body, &mut tables),
+            _ => {}
+        }
+    }
+    let mut result: Vec<String> = tables.into_iter().collect();
+    result.sort();
+    result
+}
+
+fn collect_tables_in_block(block: &Block, out: &mut std::collections::HashSet<String>) {
+    for stmt in &block.stmts {
+        if let StmtKind::Expr(expr) = &stmt.kind {
+            collect_create_table_from_exec(expr, out);
+        }
+    }
+}
+
+fn collect_create_table_from_exec(expr: &Expr, out: &mut std::collections::HashSet<String>) {
+    if let ExprKind::Call { callee, args, .. } = &expr.kind {
+        if let ExprKind::Member { base, name } = &callee.kind {
+            if let ExprKind::Ident(base_ident) = &base.kind {
+                if base_ident.name == "db" && (name.name == "exec" || name.name == "query") {
+                    if let Some(first_arg) = args.first() {
+                        if let ExprKind::Literal(fusec::ast::Literal::String(sql)) =
+                            &first_arg.value.kind
+                        {
+                            extract_create_table_names(sql, out);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn extract_create_table_names(sql: &str, out: &mut std::collections::HashSet<String>) {
+    let sql_lower = sql.to_ascii_lowercase();
+    let mut rest = sql_lower.as_str();
+    while let Some(pos) = rest.find("create table") {
+        rest = &rest[pos + "create table".len()..];
+        let rest_trimmed = rest.trim_start();
+        let rest_trimmed = if rest_trimmed.starts_with("if not exists") {
+            rest_trimmed["if not exists".len()..].trim_start()
+        } else {
+            rest_trimmed
+        };
+        // Extract table name (identifier chars).
+        let name_end = rest_trimmed
+            .find(|c: char| !c.is_alphanumeric() && c != '_')
+            .unwrap_or(rest_trimmed.len());
+        let name = &rest_trimmed[..name_end];
+        if !name.is_empty() {
+            out.insert(name.to_string());
+        }
+    }
+}
+
+fn collect_from_calls_in_block(block: &Block, out: &mut std::collections::HashSet<String>) {
+    for stmt in &block.stmts {
+        match &stmt.kind {
+            StmtKind::Let { expr, .. }
+            | StmtKind::Var { expr, .. }
+            | StmtKind::Expr(expr) => collect_from_calls_in_expr(expr, out),
+            StmtKind::Return { expr: Some(expr) } => collect_from_calls_in_expr(expr, out),
+            _ => {}
+        }
+    }
+}
+
+fn collect_from_calls_in_expr(expr: &Expr, out: &mut std::collections::HashSet<String>) {
+    match &expr.kind {
+        ExprKind::Call { callee, args, .. } => {
+            if let ExprKind::Member { base, name } = &callee.kind {
+                if let ExprKind::Ident(base_ident) = &base.kind {
+                    if base_ident.name == "db" && name.name == "from" {
+                        if let Some(first_arg) = args.first() {
+                            if let ExprKind::Literal(fusec::ast::Literal::String(table)) =
+                                &first_arg.value.kind
+                            {
+                                out.insert(table.clone());
+                            }
+                        }
+                    }
+                }
+                collect_from_calls_in_expr(base, out);
+            }
+            for arg in args {
+                collect_from_calls_in_expr(&arg.value, out);
+            }
+        }
+        ExprKind::Member { base, .. } | ExprKind::OptionalMember { base, .. } => {
+            collect_from_calls_in_expr(base, out);
+        }
+        _ => {}
     }
 }

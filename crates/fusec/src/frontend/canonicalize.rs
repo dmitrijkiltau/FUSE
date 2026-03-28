@@ -1,9 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
-    Block, CallArg, Expr, ExprKind, Item, Literal, Pattern, PatternKind, Program, Stmt, StmtKind,
-    TypeRef, TypeRefKind,
+    Block, CallArg, Expr, ExprKind, Item, Literal, Pattern, PatternKind, Program, SlotFill, Stmt,
+    StmtKind, TypeRef, TypeRefKind,
 };
+use crate::span::Span;
 use crate::frontend::html_tag_builtin::should_use_html_tag_builtin;
 use crate::html_tags;
 use crate::loader::ModuleRegistry;
@@ -19,6 +20,8 @@ pub fn canonicalize_registry(registry: &mut ModuleRegistry) {
         let mut config_names = HashSet::new();
         let mut component_names = HashSet::new();
         let mut component_params = HashMap::new();
+        let mut component_slot_defaults: HashMap<String, Vec<(String, Expr, Span)>> =
+            HashMap::new();
         for item in &unit.program.items {
             match item {
                 Item::Fn(decl) => {
@@ -36,6 +39,18 @@ pub fn canonicalize_registry(registry: &mut ModuleRegistry) {
                             .map(|param| param.name.name.clone())
                             .collect(),
                     );
+                    let defaults: Vec<(String, Expr, Span)> = decl
+                        .slots
+                        .iter()
+                        .filter_map(|s| {
+                            s.default
+                                .as_ref()
+                                .map(|d| (s.name.name.clone(), d.clone(), s.span))
+                        })
+                        .collect();
+                    if !defaults.is_empty() {
+                        component_slot_defaults.insert(decl.name.name.clone(), defaults);
+                    }
                 }
                 _ => {}
             }
@@ -47,6 +62,7 @@ pub fn canonicalize_registry(registry: &mut ModuleRegistry) {
             config_names,
             component_names,
             component_params,
+            component_slot_defaults,
             import_item_names,
         };
         canonicalizer.canonicalize_program(&mut unit.program.items);
@@ -58,6 +74,7 @@ pub fn canonicalize_program(program: &mut Program) {
     let mut config_names = HashSet::new();
     let mut component_names = HashSet::new();
     let mut component_params = HashMap::new();
+    let mut component_slot_defaults: HashMap<String, Vec<(String, Expr, Span)>> = HashMap::new();
     for item in &program.items {
         match item {
             Item::Fn(decl) => {
@@ -75,6 +92,18 @@ pub fn canonicalize_program(program: &mut Program) {
                         .map(|param| param.name.name.clone())
                         .collect(),
                 );
+                let defaults: Vec<(String, Expr, Span)> = decl
+                    .slots
+                    .iter()
+                    .filter_map(|s| {
+                        s.default
+                            .as_ref()
+                            .map(|d| (s.name.name.clone(), d.clone(), s.span))
+                    })
+                    .collect();
+                if !defaults.is_empty() {
+                    component_slot_defaults.insert(decl.name.name.clone(), defaults);
+                }
             }
             _ => {}
         }
@@ -84,6 +113,7 @@ pub fn canonicalize_program(program: &mut Program) {
         config_names,
         component_names,
         component_params,
+        component_slot_defaults,
         import_item_names: HashSet::new(),
     };
     canonicalizer.canonicalize_program(&mut program.items);
@@ -94,6 +124,8 @@ struct Canonicalizer {
     config_names: HashSet<String>,
     component_names: HashSet<String>,
     component_params: HashMap<String, Vec<String>>,
+    /// Maps component name → list of (slot_name, default_expr) for slots that have defaults.
+    component_slot_defaults: HashMap<String, Vec<(String, Expr, Span)>>,
     import_item_names: HashSet<String>,
 }
 
@@ -302,10 +334,18 @@ impl Canonicalizer {
                 self.canonicalize_expr(right, scope);
             }
             ExprKind::Unary { expr, .. } => self.canonicalize_expr(expr, scope),
-            ExprKind::Call { callee, args, .. } => {
+            ExprKind::Call {
+                callee,
+                args,
+                slot_fills,
+                ..
+            } => {
                 self.canonicalize_expr(callee, scope);
                 for arg in args.iter_mut() {
                     self.canonicalize_expr(&mut arg.value, scope);
+                }
+                for fill in slot_fills.iter_mut() {
+                    self.canonicalize_expr(&mut fill.value, scope);
                 }
                 if let ExprKind::Ident(ident) = &callee.kind {
                     if self.should_use_html_tag_builtin(&ident.name, scope)
@@ -318,7 +358,17 @@ impl Canonicalizer {
                             .get(&ident.name)
                             .map(Vec::as_slice)
                             .unwrap_or(&[]);
-                        canonicalize_component_call_shorthand(args, explicit_params);
+                        let slot_defaults = self
+                            .component_slot_defaults
+                            .get(&ident.name)
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
+                        canonicalize_component_call_shorthand(
+                            args,
+                            explicit_params,
+                            slot_fills,
+                            slot_defaults,
+                        );
                     }
                 }
             }
@@ -434,8 +484,19 @@ fn force_html_input_tag_call(name: &str, args: &[CallArg]) -> bool {
         )
 }
 
-fn canonicalize_component_call_shorthand(args: &mut Vec<CallArg>, explicit_params: &[String]) {
+fn canonicalize_component_call_shorthand(
+    args: &mut Vec<CallArg>,
+    explicit_params: &[String],
+    slot_fills: &mut Vec<SlotFill>,
+    slot_defaults: &[(String, Expr, Span)],
+) {
+    // When there are no named HTML attr args, the parser has already laid out the
+    // args correctly (block_sugar attrs + children args if there is a block body).
+    // In this case just append the slot map without re-canonicalizing.
     if !args.iter().any(|arg| arg.name.is_some()) {
+        if !slot_fills.is_empty() || !slot_defaults.is_empty() {
+            args.push(build_slot_map_arg(slot_fills, slot_defaults));
+        }
         return;
     }
 
@@ -480,6 +541,7 @@ fn canonicalize_component_call_shorthand(args: &mut Vec<CallArg>, explicit_param
         }
     }
 
+    let mut children_was_added = false;
     if !attrs.is_empty() || child_expr.is_some() {
         let map_span = attrs
             .iter()
@@ -507,6 +569,7 @@ fn canonicalize_component_call_shorthand(args: &mut Vec<CallArg>, explicit_param
             is_block_sugar: false,
         });
         if let Some(child) = child_expr {
+            children_was_added = true;
             let span = child.span;
             canonical.push(CallArg {
                 name: None,
@@ -518,7 +581,69 @@ fn canonicalize_component_call_shorthand(args: &mut Vec<CallArg>, explicit_param
         }
     }
 
+    // Append slot map after attrs+children. If children weren't added by the existing
+    // logic (named attrs but no block body), pad with an empty children list first.
+    if !slot_fills.is_empty() || !slot_defaults.is_empty() {
+        if !children_was_added {
+            let dummy_span = if !slot_fills.is_empty() {
+                slot_fills[0].span
+            } else {
+                slot_defaults[0].2
+            };
+            canonical.push(CallArg {
+                name: None,
+                value: Expr {
+                    kind: ExprKind::ListLit(Vec::new()),
+                    span: dummy_span,
+                },
+                span: dummy_span,
+                comma_before: None,
+                is_block_sugar: false,
+            });
+        }
+        canonical.push(build_slot_map_arg(slot_fills, slot_defaults));
+    }
+
     *args = canonical;
+}
+
+fn build_slot_map_arg(slot_fills: &[SlotFill], slot_defaults: &[(String, Expr, Span)]) -> CallArg {
+    let map_span = slot_fills
+        .iter()
+        .map(|fill| fill.span)
+        .reduce(|acc, span| acc.merge(span))
+        .unwrap_or_else(|| slot_defaults.first().map(|(_, _, s)| *s).unwrap_or_default());
+    let provided_names: HashSet<&str> = slot_fills.iter().map(|f| f.name.name.as_str()).collect();
+    let mut map_entries: Vec<(Expr, Expr)> = slot_fills
+        .iter()
+        .map(|fill| {
+            let key_expr = Expr {
+                kind: ExprKind::Literal(Literal::String(fill.name.name.clone())),
+                span: fill.name.span,
+            };
+            (key_expr, fill.value.clone())
+        })
+        .collect();
+    // Inject default values for slots not provided at the call site.
+    for (name, default_expr, span) in slot_defaults {
+        if !provided_names.contains(name.as_str()) {
+            let key_expr = Expr {
+                kind: ExprKind::Literal(Literal::String(name.clone())),
+                span: *span,
+            };
+            map_entries.push((key_expr, default_expr.clone() as Expr));
+        }
+    }
+    CallArg {
+        name: None,
+        value: Expr {
+            kind: ExprKind::MapLit(map_entries),
+            span: map_span,
+        },
+        span: map_span,
+        comma_before: None,
+        is_block_sugar: false,
+    }
 }
 
 fn canonicalize_html_attr_shorthand(args: &mut Vec<CallArg>) {

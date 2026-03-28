@@ -78,7 +78,7 @@ fn chained_group_by_avg_has_no_diagnostics() {
     let src = r#"
 requires db
 
-fn avg_by_category() -> List<Map<String, String>>:
+fn avg_by_category() -> Float:
   return db.from("items").group_by(["category"]).avg("price")
 "#;
     let diags = analyze(src, "group_by_avg");

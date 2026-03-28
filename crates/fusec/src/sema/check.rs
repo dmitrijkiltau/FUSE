@@ -2950,13 +2950,26 @@ impl<'a> Checker<'a> {
                 }],
                 ret: Box::new(Ty::External("query".to_string())),
             }),
-            "sum" | "avg" => Ty::Fn(FnSig {
+            "avg" => Ty::Fn(FnSig {
                 type_params: Vec::new(),
                 params: vec![ParamSig {
                     name: "field".to_string(),
                     ty: Ty::String,
                     has_default: false,
                 }],
+                // .avg() always returns Float regardless of column base type.
+                ret: Box::new(Ty::Float),
+            }),
+            "sum" => Ty::Fn(FnSig {
+                type_params: Vec::new(),
+                params: vec![ParamSig {
+                    name: "field".to_string(),
+                    ty: Ty::String,
+                    has_default: false,
+                }],
+                // .sum() returns a numeric scalar (Int or Float depending on column type).
+                // Without schema information we conservatively accept both Int and Float
+                // by returning Unknown; callers annotating -> Int or -> Float are both valid.
                 ret: Box::new(Ty::Unknown),
             }),
             // count() returns Int for plain count, List<Map<String,Int>> for group_by().count().

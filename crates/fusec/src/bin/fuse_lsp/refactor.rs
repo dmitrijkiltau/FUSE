@@ -589,6 +589,34 @@ pub(crate) fn handle_code_action(
                 }
             }
         }
+
+        if diag.code.as_deref() == Some("FUSE_RAW_QUERY_UNANNOTATED") {
+            if let Some(span) = diag.span {
+                if let Some(edit) = raw_query_annotate_workspace_edit(&uri, &text, span) {
+                    let title = "Add @raw_query annotation";
+                    let key = format!("quickfix:{title}:{}:{}", span.start, span.end);
+                    if seen.insert(key) {
+                        actions.push(code_action_json(title, "quickfix", edit));
+                    }
+                }
+            }
+        }
+
+        if diag.code.as_deref() == Some("FUSE_SLOT_MISSING") {
+            if let Some(span) = diag.span {
+                if let Some(slot_name) = parse_missing_slot_name(&diag.message) {
+                    if let Some(edit) =
+                        slot_fill_insert_workspace_edit(&uri, &text, span, &slot_name)
+                    {
+                        let title = format!("Add slot fill: {slot_name}");
+                        let key = format!("quickfix:{title}:{}:{}", span.start, span.end);
+                        if seen.insert(key) {
+                            actions.push(code_action_json(&title, "quickfix", edit));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if let Some(edit) = organize_imports_workspace_edit(&uri, &text, &imports) {
@@ -1080,6 +1108,55 @@ fn wrong_arity_trim_workspace_edit(
 
 /// Generates a workspace edit that wraps a bare `spawn { ... }` expression in
 /// `let _task = spawn { ... }; await _task`, turning a detached task into an awaited one.
+fn raw_query_annotate_workspace_edit(uri: &str, text: &str, span: Span) -> Option<JsonValue> {
+    let line_start = line_start_offset(text, span.start);
+    let indent = line_indent_at(text, span.start);
+    let insert_text = format!("{indent}@raw_query(\"TODO: add justification\")\n");
+    Some(workspace_edit_with_single_span(
+        uri,
+        text,
+        Span::new(line_start, line_start),
+        &insert_text,
+    ))
+}
+
+fn parse_missing_slot_name(message: &str) -> Option<String> {
+    // "component `X` requires slot `NAME` but it was not provided"
+    let rest = message.strip_prefix("component `")?;
+    let (_, rest) = rest.split_once("` requires slot `")?;
+    let (slot_name, _) = rest.split_once("` but it was not provided")?;
+    if slot_name.is_empty() {
+        return None;
+    }
+    Some(slot_name.to_string())
+}
+
+fn slot_fill_insert_workspace_edit(
+    uri: &str,
+    text: &str,
+    span: Span,
+    slot_name: &str,
+) -> Option<JsonValue> {
+    let call_text = text.get(span.start..span.end)?;
+    // Find the first newline within the call span (after `ComponentName(...):`).
+    let newline_rel = call_text.find('\n')?;
+    let after_newline_abs = span.start + newline_rel + 1;
+    let body_indent = line_indent_at(text, after_newline_abs);
+    let indent = if body_indent.is_empty() {
+        let call_indent = line_indent_at(text, span.start);
+        format!("{call_indent}  ")
+    } else {
+        body_indent
+    };
+    let insert_text = format!("{indent}{slot_name}: \"TODO\"\n");
+    Some(workspace_edit_with_single_span(
+        uri,
+        text,
+        Span::new(after_newline_abs, after_newline_abs),
+        &insert_text,
+    ))
+}
+
 fn detached_task_wrap_workspace_edit(uri: &str, text: &str, span: Span) -> Option<JsonValue> {
     let expr_text = text.get(span.start..span.end)?;
     let indent = line_indent_at(text, span.start);

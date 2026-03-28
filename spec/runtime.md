@@ -663,6 +663,13 @@ Compile-time sugar affecting HTML builtins:
 - attribute shorthand (`div(class=expr)`) lowers to attrs maps
 - comma-separated HTML attrs and map-literal HTML attrs are compile-time parser errors
   (`FUSE_HTML_ATTR_COMMA`, `FUSE_HTML_ATTR_MAP`); runtime semantics are unchanged
+- component slot fills (`header: "value"` in the indented call body) lower to a `Map<String, String>`
+  argument passed as the third implicit parameter `slot` of the component function; slot fills are
+  evaluated eagerly at call time, not lazily
+- slot default values declared as `slot Name: Type = expr` in the component body are injected into the
+  `slot` map at call time for any slot not provided by the caller, before the component body executes
+- `slot.Name` inside a component body is equivalent to `slot["Name"]`; if the slot map has no entry for
+  `Name` and no default was declared, the result is `null`
 
 ### Compile-time capability requirements
 
@@ -737,6 +744,26 @@ Typed query constraints:
 - typed-query compiler diagnostics use codes `FUSE_TYPED_QUERY_CALL`,
   `FUSE_TYPED_QUERY_TYPE_ARG`, `FUSE_TYPED_QUERY_SELECT`, and
   `FUSE_TYPED_QUERY_FIELD_MISMATCH` in JSON diagnostics output
+
+Join query methods:
+
+- `Query.join(table, left_col, right_col)` emits `INNER JOIN table ON left_col = right_col`
+- `Query.left_join(table, left_col, right_col)` emits `LEFT JOIN table ON left_col = right_col`
+- Join methods may be chained before `.select([...]).all()` / `.one()`
+- Column references use the form `table.column` (string literals)
+
+Aggregation methods:
+
+- `Query.group_by([fields])` adds a `GROUP BY` clause; returns modified `Query`
+- `Query.count()` executes `COUNT(*)` and returns `Int`; after `group_by`, returns `List<Map<String, Int>>`
+- `Query.sum(field)` executes `SUM(field)` and returns the column's numeric value (`Int` or `Float`)
+- `Query.avg(field)` executes `AVG(field)` and always returns `Float`
+- Aggregation functions without a preceding `group_by` return a scalar value
+
+`@raw_query` annotation:
+
+- `@raw_query("justification")` applied to a statement containing `db.exec()` or `db.query()` suppresses `FUSE_RAW_QUERY_UNANNOTATED`
+- The annotation is purely a compiler directive and has **no runtime effect**; the annotated call executes identically to an unannotated one
 
 Parameter binding:
 

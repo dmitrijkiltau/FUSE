@@ -680,6 +680,12 @@ fn collect_component(
         has_default: true,
         span,
     });
+    params.push(ParamRef {
+        name: "slot".to_string(),
+        ty: mk_generic("Map", vec![mk_simple("String"), mk_simple("String")]),
+        has_default: true,
+        span,
+    });
     functions.insert(
         decl.name.name.clone(),
         FnSigRef {

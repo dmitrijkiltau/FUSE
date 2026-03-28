@@ -4261,6 +4261,10 @@ impl Interpreter {
                 .get(field)
                 .cloned()
                 .ok_or_else(|| ExecError::Runtime(format!("unknown field {field}"))),
+            Value::Map(map) => Ok(map
+                .get(field)
+                .cloned()
+                .unwrap_or(Value::Null)),
             _ => Err(ExecError::Runtime(
                 "member access not supported on this value".to_string(),
             )),
@@ -5635,9 +5639,19 @@ fn component_decl_to_fn(decl: &ComponentDecl) -> FnDecl {
         }),
         span,
     };
+    let slot_param = Param {
+        name: mk_ident("slot"),
+        ty: mk_generic("Map", vec![mk_simple("String"), mk_simple("String")]),
+        default: Some(Expr {
+            kind: ExprKind::MapLit(Vec::new()),
+            span,
+        }),
+        span,
+    };
     let mut params = decl.params.clone();
     params.push(attrs_param);
     params.push(children_param);
+    params.push(slot_param);
     FnDecl {
         name: decl.name.clone(),
         type_params: decl.type_params.clone(),

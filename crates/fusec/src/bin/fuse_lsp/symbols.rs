@@ -572,6 +572,8 @@ pub(crate) struct IndexBuilder<'a> {
     enum_variants: HashMap<String, usize>,
     enum_variant_ambiguous: HashSet<String>,
     enum_variants_by_enum: HashMap<String, HashMap<String, usize>>,
+    /// Maps (component_name, slot_name) → def_id for go-to-definition on slot fills.
+    component_slot_defs: HashMap<(String, String), usize>,
     current_callable: Option<usize>,
 }
 
@@ -592,6 +594,7 @@ impl<'a> IndexBuilder<'a> {
             enum_variants: HashMap::new(),
             enum_variant_ambiguous: HashSet::new(),
             enum_variants_by_enum: HashMap::new(),
+            component_slot_defs: HashMap::new(),
             current_callable: None,
         }
     }
@@ -677,13 +680,44 @@ impl<'a> IndexBuilder<'a> {
                     self.test_defs.insert(decl.name.value.clone(), def_id);
                 }
                 Item::Component(decl) => {
+                    let mut detail = format!("component {}", decl.name.name);
+                    for slot in &decl.slots {
+                        detail.push_str("\n  slot ");
+                        detail.push_str(&slot.name.name);
+                        if let Some(ty) = &slot.ty {
+                            detail.push_str(": ");
+                            detail.push_str(&self.type_ref_text(ty));
+                        }
+                        if slot.default.is_some() {
+                            detail.push_str("  (optional)");
+                        }
+                    }
                     self.define_global(
                         &decl.name,
                         SymbolKind::Function,
-                        format!("component {}", decl.name.name),
+                        detail,
                         decl.doc.as_ref(),
                         None,
                     );
+                    // Register slot declarations for go-to-definition on slot fills.
+                    for slot in &decl.slots {
+                        let slot_detail = if let Some(ty) = &slot.ty {
+                            format!("slot {}: {}", slot.name.name, self.type_ref_text(ty))
+                        } else {
+                            format!("slot {}", slot.name.name)
+                        };
+                        let def_id = self.defs.len();
+                        self.defs.push(SymbolDef {
+                            name: slot.name.name.clone(),
+                            kind: SymbolKind::Field,
+                            detail: slot_detail,
+                            span: slot.name.span,
+                            doc: None,
+                            container: Some(decl.name.name.clone()),
+                        });
+                        self.component_slot_defs
+                            .insert((decl.name.name.clone(), slot.name.name.clone()), def_id);
+                    }
                 }
                 Item::Interface(decl) => {
                     self.define_global(
@@ -1108,6 +1142,7 @@ impl<'a> IndexBuilder<'a> {
                 callee,
                 args,
                 type_args,
+                slot_fills,
                 ..
             } => {
                 self.record_call(callee);
@@ -1122,6 +1157,19 @@ impl<'a> IndexBuilder<'a> {
                 }
                 for ty in type_args {
                     self.visit_type_ref(ty);
+                }
+                // Add references for slot fill names → their slot declarations.
+                if !slot_fills.is_empty() {
+                    if let ExprKind::Ident(callee_ident) = &callee.kind {
+                        let comp_name = callee_ident.name.clone();
+                        for fill in slot_fills {
+                            let key = (comp_name.clone(), fill.name.name.clone());
+                            if let Some(&def_id) = self.component_slot_defs.get(&key) {
+                                self.add_ref(fill.name.span, def_id);
+                            }
+                            self.visit_expr(&fill.value);
+                        }
+                    }
                 }
             }
             ExprKind::Member { base, name } | ExprKind::OptionalMember { base, name } => {
