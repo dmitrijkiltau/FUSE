@@ -722,13 +722,16 @@ impl<'a> Checker<'a> {
             if let Some(ret) = &decl.ret {
                 this.validate_return_error_domains(ret.span, sig.ret.as_ref(), "function return type");
             }
+            let prev_html = this.in_html_context;
             this.current_return = Some(*sig.ret.clone());
+            this.in_html_context = sig.ret.as_ref() == &Ty::Html;
             this.env.push();
             for param in &sig.params {
                 this.insert_var(&param.name, param.ty.clone(), false, decl.span);
             }
             let _ = this.check_block(&decl.body);
             this.env.pop();
+            this.in_html_context = prev_html;
             this.current_return = None;
         });
     }

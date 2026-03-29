@@ -963,8 +963,9 @@ fn home_page() -> Html:
 - A component that uses capability-gated APIs must declare those capabilities, and callers
   of imported components must declare the same capabilities; missing ones emit
   `FUSE_COMPONENT_CAPABILITY_MISSING`.
-- Component calls must appear in an HTML rendering context (`app`, `service`, or another
-  `component`). Calling a component from a plain `fn` emits `FUSE_COMPONENT_WRONG_CONTEXT`.
+- Component calls must appear in an HTML rendering context (`app`, `service`, another
+  `component`, or a `fn` whose return type is `Html`). Calling a component from a non-HTML
+  function still emits `FUSE_COMPONENT_WRONG_CONTEXT`.
 
 ### Typed slot declarations
 

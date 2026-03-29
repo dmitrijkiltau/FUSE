@@ -686,7 +686,7 @@ fallback behavior.
 - calls to imported components require the caller to declare the callee component module's capabilities
 - `transaction:` blocks require `requires db`, forbid non-`db` module capabilities, and reject
   non-`db` capability usage inside the block
-- component calls outside `app`, `service`, or `component` HTML-rendering context emit
+- component calls outside `app`, `service`, `component`, or `fn ... -> Html` HTML-rendering context emit
   `FUSE_COMPONENT_WRONG_CONTEXT` during semantic analysis
 - `--strict-architecture` enables additional compile-time checks:
   - capability purity (no unused declared capabilities)

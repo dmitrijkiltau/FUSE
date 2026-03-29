@@ -199,13 +199,26 @@ app "TestApp":
 // ---------------------------------------------------------------------------
 
 #[test]
+fn component_called_in_html_returning_fn_no_context_warning() {
+    assert_no_diags(
+        r#"
+component Greeting:
+  return div(): "Hello"
+
+fn build_page() -> Html:
+  return Greeting()
+"#,
+    );
+}
+
+#[test]
 fn component_called_outside_html_context_emits_wrong_context() {
     assert_codes_include(
         r#"
 component Greeting:
   return div(): "Hello"
 
-fn build_page() -> Html:
+fn build_page() -> String:
   return Greeting()
 "#,
         &["FUSE_COMPONENT_WRONG_CONTEXT"],

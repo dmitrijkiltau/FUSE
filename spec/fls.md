@@ -319,7 +319,7 @@ Notes:
   slot not provided by the caller.
 - Calls to imported components require the caller to declare every capability required by the
   callee component's module; missing capabilities produce `FUSE_COMPONENT_CAPABILITY_MISSING`.
-- Component calls outside `app`, `service`, or `component` HTML-rendering context produce
+- Component calls outside `app`, `service`, `component`, or `fn ... -> Html` HTML-rendering context produce
   `FUSE_COMPONENT_WRONG_CONTEXT`.
 - Practical component convention: use `attrs` as pass-through presentation attributes for the
   outer HTML boundary element, and read named keys from `attrs` only when the component
