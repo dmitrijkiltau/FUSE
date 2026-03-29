@@ -1142,3 +1142,21 @@ type Input:
         &["Error: regex() constraint is only supported for string-like refined bases, found Int"],
     );
 }
+
+#[test]
+fn raw_query_inside_transaction_block_is_valid() {
+    let src = r#"
+requires db
+
+fn foo():
+  transaction:
+    @raw_query("reason") let rows = db.query("select 1 as c")
+    for row in rows:
+      print(row["c"])
+"#;
+    let codes = analyze_codes(src);
+    assert!(
+        !codes.contains(&"FUSE_RAW_QUERY_UNANNOTATED".to_string()),
+        "expected annotation inside transaction to suppress warning, got: {codes:?}"
+    );
+}

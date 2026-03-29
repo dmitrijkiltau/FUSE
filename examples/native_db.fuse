@@ -7,21 +7,24 @@ type User:
   id: Int
   name: String
 
+type NameRow:
+  name: String
+
 fn db_init() -> Int:
-  db.exec("""create table if not exists users (
+  @raw_query("DDL schema setup for demo") db.exec("""create table if not exists users (
   id int primary key,
   name text
 )""")
-  db.exec("delete from users")
-  db.exec("insert into users (id, name) values (1, 'Ada')")
-  db.exec("insert into users (id, name) values (2, 'Bob')")
+  db.from("users").delete().exec()
+  db.from("users").insert(User(id=1, name="Ada")).exec()
+  db.from("users").insert(User(id=2, name="Bob")).exec()
   return 1
 
-fn db_one_name() -> Map<String, String>?:
-  return db.one("select name from users where id = 1")
+fn db_one_name() -> NameRow?:
+  return db.from("users").select(["name"]).where("id", "=", 1).one<NameRow>()
 
-fn db_query_names() -> List<Map<String, String>>:
-  return db.query("select name from users order by id")
+fn db_query_names() -> List<NameRow>:
+  return db.from("users").select(["name"]).order_by("id", "asc").all<NameRow>()
 
 fn db_query_typed_users() -> List<User>:
   return db.from("users").select(["id", "name"]).order_by("id", "asc").all<User>()
@@ -29,9 +32,9 @@ fn db_query_typed_users() -> List<User>:
 fn db_one_typed_user(id: Int) -> User?:
   return db.from("users").select(["id", "name"]).where("id", "=", id).one<User>()
 
-fn db_upsert_name() -> Map<String, String>?:
+fn db_upsert_name() -> NameRow?:
   db.from("users").upsert(User(id=2, name="Bobby")).exec()
-  return db.one("select name from users where id = 2")
+  return db.from("users").select(["name"]).where("id", "=", 2).one<NameRow>()
 
 app "demo":
   db_init()

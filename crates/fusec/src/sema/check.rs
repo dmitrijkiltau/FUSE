@@ -5318,7 +5318,8 @@ fn extract_raw_query_sql(expr: &Expr) -> Option<String> {
     }
 }
 
-/// Heuristic: a raw query is avoidable if it looks like a simple SELECT without JOIN/GROUP BY.
+//// Heuristic: a raw query is avoidable if it looks like a simple SELECT without JOIN/GROUP BY,
+// OR conditions, SQL function calls, or subqueries — all of which the typed builder cannot express.
 fn is_avoidable_raw_query(sql: &str) -> bool {
     let s = sql.trim().to_ascii_lowercase();
     if !s.starts_with("select") {
@@ -5327,6 +5328,24 @@ fn is_avoidable_raw_query(sql: &str) -> bool {
     // If it contains JOIN or GROUP BY, it's not avoidable via the basic typed builder.
     if s.contains("join") || s.contains("group by") || s.contains("having") {
         return false;
+    }
+    // OR conditions cannot be expressed via the typed builder's where() chain.
+    if s.contains(" or ") {
+        return false;
+    }
+    // SQL function calls indicate SQLite-specific logic the builder cannot express.
+    let sql_fns = [
+        "lower(", "upper(", "hex(", "randomblob(", "instr(", "substr(",
+        "coalesce(", "nullif(", "cast(", "case when", "exists(", "count(*)",
+    ];
+    if sql_fns.iter().any(|f| s.contains(f)) {
+        return false;
+    }
+    // Subqueries (nested SELECT) cannot be expressed via the builder.
+    if let Some(pos) = s.find("select") {
+        if s[pos + 6..].contains("select") {
+            return false;
+        }
     }
     true
 }
