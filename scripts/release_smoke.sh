@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
 ROOT="$(fuse_repo_root "${BASH_SOURCE[0]}")"
@@ -9,6 +9,19 @@ SKIP_BENCH=0
 
 TOTAL_STEPS=23
 STEP_INDEX=0
+CURRENT_STEP="initialization"
+
+release_smoke_err() {
+  local exit_code=$?
+  local line_no="${BASH_LINENO[0]:-unknown}"
+  local command="${BASH_COMMAND:-unknown}"
+  echo >&2
+  echo "[release-smoke] failed during step ${STEP_INDEX}/${TOTAL_STEPS}: ${CURRENT_STEP}" >&2
+  echo "[release-smoke] line ${line_no}: ${command}" >&2
+  exit "$exit_code"
+}
+
+trap 'release_smoke_err' ERR
 
 usage() {
   cat <<'USAGE'
@@ -60,6 +73,7 @@ fi
 
 run_step() {
   STEP_INDEX=$((STEP_INDEX + 1))
+  CURRENT_STEP="$1"
   step "${STEP_INDEX}/${TOTAL_STEPS}" "$1"
 }
 
@@ -104,10 +118,12 @@ FUSE_DB_URL=sqlite::memory: "$ROOT/scripts/cargo_env.sh" cargo run -p fusec -- -
 FUSE_DB_URL=sqlite::memory: "$ROOT/scripts/cargo_env.sh" cargo run -p fusec -- --run "$ROOT/examples/db_query_builder.fuse" --backend native
 
 run_step "Native spawn error propagation smoke"
+trap - ERR
 set +e
 native_spawn_output="$("$ROOT/scripts/cargo_env.sh" cargo run -p fusec -- --run "$ROOT/examples/spawn_error.fuse" --backend native 2>&1)"
 native_spawn_status=$?
 set -e
+trap 'release_smoke_err' ERR
 if [[ "$native_spawn_status" -eq 0 ]]; then
   echo "expected native spawn error smoke to fail"
   exit 1
@@ -127,10 +143,12 @@ else
   run_step "Enforce benchmark regression thresholds"
   bench_attempt=1
   while true; do
+    trap - ERR
     set +e
     "$ROOT/scripts/check_use_case_bench_regression.sh"
     bench_status=$?
     set -e
+    trap 'release_smoke_err' ERR
     if [[ "$bench_status" -eq 0 ]]; then
       break
     fi
@@ -146,10 +164,12 @@ else
   "$ROOT/scripts/aot_perf_bench.sh"
 
   run_step "Enforce AOT cold-start SLO thresholds"
+  trap - ERR
   set +e
   "$ROOT/scripts/check_aot_perf_slo.sh"
   aot_perf_status=$?
   set -e
+  trap 'release_smoke_err' ERR
   if [[ "$aot_perf_status" -ne 0 ]]; then
     echo "AOT performance SLO gate failed; retrying benchmark once to filter transient host jitter"
     "$ROOT/scripts/aot_perf_bench.sh"
