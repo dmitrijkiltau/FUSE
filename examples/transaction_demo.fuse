@@ -7,16 +7,15 @@ type TxError:
   message: String
 
 fn setup():
-  db.exec("create table if not exists ledger (id integer primary key autoincrement, amount int not null)")
-  db.exec("delete from ledger")
+  @raw_query("DDL setup, no typed builder for create/delete") db.exec("create table if not exists ledger (id integer primary key autoincrement, amount int not null)")
+  @raw_query("truncate for demo reset, no typed builder for delete-all") db.exec("delete from ledger")
 
 fn row_count() -> Int:
-  let rows = db.query("select count(*) as c from ledger")
-  return rows[0]["c"]
+  return db.from("ledger").count()
 
 fn insert_with_optional_rollback(amount: Int) -> Int!TxError:
   transaction:
-    db.exec("insert into ledger (amount) values (?)", [amount])
+    @raw_query("single-column insert into append-only ledger") db.exec("insert into ledger (amount) values (?)", [amount])
     if amount < 0:
       null ?! TxError(message="negative amount triggers rollback")
   return row_count()

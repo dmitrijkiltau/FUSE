@@ -11,8 +11,8 @@ type NoteTitleRow:
   title: String
 
 fn seed():
-  db.exec("create table if not exists notes (id text primary key, title text not null)")
-  db.exec("delete from notes")
+  @raw_query("DDL schema setup for demo") db.exec("create table if not exists notes (id text primary key, title text not null)")
+  db.from("notes").delete().exec()
   db.from("notes").insert(Note(id="n1", title="Ada")).exec()
   db.from("notes").insert(Note(id="n2", title="Bob")).exec()
 

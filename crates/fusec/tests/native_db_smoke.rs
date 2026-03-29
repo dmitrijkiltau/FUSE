@@ -31,6 +31,19 @@ fn temp_db_url() -> String {
     format!("sqlite://{}", path.display())
 }
 
+fn assert_name_row(value: &Value, expected_name: &str) {
+    match value {
+        Value::Struct { name, fields } => {
+            assert_eq!(name, "NameRow");
+            match fields.get("name") {
+                Some(Value::String(v)) => assert_eq!(v, expected_name),
+                other => panic!("unexpected NameRow.name value: {other:?}"),
+            }
+        }
+        other => panic!("expected NameRow struct, got {other:?}"),
+    }
+}
+
 fn assert_user_struct(value: &Value, expected_id: i64, expected_name: &str) {
     match value {
         Value::Struct { name, fields } => {
@@ -68,13 +81,7 @@ fn native_db_smoke() {
         .call_function("db_one_name", vec![])
         .expect("db_one_name failed");
     assert!(vm.has_jit_function("db_one_name"));
-    match one {
-        Value::Map(map) => match map.get("name") {
-            Some(Value::String(text)) => assert_eq!(text, "Ada"),
-            other => panic!("unexpected db_one_name map value: {other:?}"),
-        },
-        other => panic!("unexpected db_one_name value: {other:?}"),
-    }
+    assert_name_row(&one, "Ada");
 
     let list = vm
         .call_function("db_query_names", vec![])
@@ -85,20 +92,8 @@ fn native_db_smoke() {
             assert_eq!(items.len(), 2);
             let first = items.get(0).expect("missing first row");
             let second = items.get(1).expect("missing second row");
-            match first {
-                Value::Map(map) => match map.get("name") {
-                    Some(Value::String(text)) => assert_eq!(text, "Ada"),
-                    other => panic!("unexpected first row name: {other:?}"),
-                },
-                other => panic!("unexpected first row: {other:?}"),
-            }
-            match second {
-                Value::Map(map) => match map.get("name") {
-                    Some(Value::String(text)) => assert_eq!(text, "Bob"),
-                    other => panic!("unexpected second row name: {other:?}"),
-                },
-                other => panic!("unexpected second row: {other:?}"),
-            }
+            assert_name_row(first, "Ada");
+            assert_name_row(second, "Bob");
         }
         other => panic!("unexpected db_query_names value: {other:?}"),
     }
@@ -107,13 +102,7 @@ fn native_db_smoke() {
         .call_function("db_upsert_name", vec![])
         .expect("db_upsert_name failed");
     assert!(vm.has_jit_function("db_upsert_name"));
-    match upsert {
-        Value::Map(map) => match map.get("name") {
-            Some(Value::String(text)) => assert_eq!(text, "Bobby"),
-            other => panic!("unexpected db_upsert_name map value: {other:?}"),
-        },
-        other => panic!("unexpected db_upsert_name value: {other:?}"),
-    }
+    assert_name_row(&upsert, "Bobby");
 
     let typed_list = vm
         .call_function("db_query_typed_users", vec![])

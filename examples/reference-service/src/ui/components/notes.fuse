@@ -25,7 +25,7 @@ fn public_note_rows(ctx: RequestContext) -> List<Map<String, String>>:
   let viewer_id = request_context_user_id(ctx)
   transaction:
     if viewer_id == "":
-      rows = db.query("""select n.id, n.title, n.content, n.owner_id,
+      @raw_query("multi-join with correlated subquery for likes, no typed builder path") rows = db.query("""select n.id, n.title, n.content, n.owner_id,
   coalesce(nullif(u.username, ''), n.owner_id) as owner_name,
   cast((select count(*) from note_likes l where l.note_id = n.id) as text) as likes,
   "0" as liked
@@ -33,7 +33,7 @@ from notes n
 left join users u on u.id = n.owner_id
 where n.is_public = "1" order by n.id desc""")
     else:
-      rows = db.query("""select n.id, n.title, n.content, n.owner_id,
+      @raw_query("multi-join with liked-by-viewer case subquery, no typed builder path") rows = db.query("""select n.id, n.title, n.content, n.owner_id,
   coalesce(nullif(u.username, ''), n.owner_id) as owner_name,
   cast((select count(*) from note_likes l where l.note_id = n.id) as text) as likes
   , case when exists(
@@ -47,7 +47,7 @@ where n.is_public = "1" order by n.id desc""")
 fn liked_note_rows(user_id: String) -> List<Map<String, String>>:
   var rows: List<Map<String, String>> = []
   transaction:
-    rows = db.query("""select n.id, n.title, n.content, n.owner_id,
+    @raw_query("multi-join with likes filter, no typed builder path") rows = db.query("""select n.id, n.title, n.content, n.owner_id,
   coalesce(nullif(u.username, ''), n.owner_id) as owner_name,
   cast((select count(*) from note_likes l where l.note_id = n.id) as text) as likes,
   "1" as liked

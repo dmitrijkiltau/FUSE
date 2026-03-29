@@ -402,9 +402,13 @@ fn main() -> Int:
     let (registry, diags) = fusec::load_program_with_modules(&main_path, &src);
     assert!(diags.is_empty(), "unexpected loader diagnostics: {diags:?}");
     let (_analysis, sema_diags) = fusec::sema::analyze_registry(&registry);
+    let errors: Vec<_> = sema_diags
+        .iter()
+        .filter(|d| matches!(d.level, fusec::diag::Level::Error))
+        .collect();
     assert!(
-        sema_diags.is_empty(),
-        "unexpected sema diagnostics: {sema_diags:?}"
+        errors.is_empty(),
+        "unexpected sema errors: {errors:?}"
     );
 
     let _ = fs::remove_dir_all(&dir);

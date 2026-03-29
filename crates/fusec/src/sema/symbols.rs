@@ -19,6 +19,7 @@ pub struct ModuleSymbols {
     pub services: HashMap<String, ServiceInfo>,
     pub imports: HashMap<String, ImportInfo>,
     pub impls: Vec<ImplInfo>,
+    pub components: HashMap<String, ComponentInfo>,
 }
 
 impl ModuleSymbols {
@@ -149,6 +150,21 @@ pub struct RouteSig {
 }
 
 #[derive(Clone, Debug)]
+pub struct SlotInfo {
+    pub name: String,
+    pub ty: Option<crate::ast::TypeRef>,
+    pub has_default: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct ComponentInfo {
+    pub name: String,
+    pub slots: Vec<SlotInfo>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
 pub struct ImportInfo {
     pub name: String,
     pub kind: ImportKind,
@@ -173,6 +189,7 @@ pub fn collect(program: &Program, diags: &mut Diagnostics) -> ModuleSymbols {
     let mut services = HashMap::new();
     let mut imports = HashMap::new();
     let mut impls = Vec::new();
+    let mut components = HashMap::new();
     let mut names: HashMap<String, Span> = HashMap::new();
 
     for item in &program.items {
@@ -182,7 +199,9 @@ pub fn collect(program: &Program, diags: &mut Diagnostics) -> ModuleSymbols {
             Item::Enum(decl) => collect_enum(decl, &mut enums, &mut names, diags),
             Item::Interface(decl) => collect_interface(decl, &mut interfaces, &mut names, diags),
             Item::Fn(decl) => collect_fn(decl, &mut functions, &mut names, diags),
-            Item::Component(decl) => collect_component(decl, &mut functions, &mut names, diags),
+            Item::Component(decl) => {
+                collect_component(decl, &mut functions, &mut components, &mut names, diags)
+            }
             Item::Config(decl) => collect_config(decl, &mut configs, &mut names, diags),
             Item::Service(decl) => collect_service(decl, &mut services, &mut names, diags),
             Item::Impl(decl) => impls.push(collect_impl(decl)),
@@ -199,6 +218,7 @@ pub fn collect(program: &Program, diags: &mut Diagnostics) -> ModuleSymbols {
         services,
         imports,
         impls,
+        components,
     }
 }
 
@@ -534,7 +554,7 @@ fn expr_uses_ident(expr: &Expr, ident: &str) -> bool {
         ExprKind::Call {
             callee,
             args,
-            type_args: _,
+            ..
         } => {
             expr_uses_ident(callee, ident)
                 || args.iter().any(|arg| {
@@ -605,12 +625,32 @@ fn pattern_uses_ident(pattern: &Pattern, ident: &str) -> bool {
 fn collect_component(
     decl: &ComponentDecl,
     functions: &mut HashMap<String, FnSigRef>,
+    components: &mut HashMap<String, ComponentInfo>,
     names: &mut HashMap<String, Span>,
     diags: &mut Diagnostics,
 ) {
     if !register_name(&decl.name.name, decl.name.span, names, diags) {
         return;
     }
+    // Collect slot declarations into ComponentInfo.
+    let slots = decl
+        .slots
+        .iter()
+        .map(|s| SlotInfo {
+            name: s.name.name.clone(),
+            ty: s.ty.clone(),
+            has_default: s.default.is_some(),
+            span: s.span,
+        })
+        .collect();
+    components.insert(
+        decl.name.name.clone(),
+        ComponentInfo {
+            name: decl.name.name.clone(),
+            slots,
+            span: decl.span,
+        },
+    );
     let span = decl.span;
     let mk_ident = |name: &str| Ident {
         name: name.to_string(),
@@ -637,6 +677,12 @@ fn collect_component(
     params.push(ParamRef {
         name: "children".to_string(),
         ty: mk_generic("List", vec![mk_simple("Html")]),
+        has_default: true,
+        span,
+    });
+    params.push(ParamRef {
+        name: "slot".to_string(),
+        ty: mk_generic("Map", vec![mk_simple("String"), mk_simple("String")]),
         has_default: true,
         span,
     });

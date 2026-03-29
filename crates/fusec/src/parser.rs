@@ -446,17 +446,73 @@ impl<'a> Parser<'a> {
         };
         let where_clause = self.parse_where_clause();
         self.expect_punct(Punct::Colon);
-        let body = self.parse_block();
+        let (slots, body) = self.parse_component_body();
         let span = name.span.merge(body.span);
         ComponentDecl {
             name,
             type_params,
             params,
             where_clause,
+            slots,
             body,
             doc,
             span,
         }
+    }
+
+    /// Parse a component body: collect leading `slot` declarations, then parse the block.
+    fn parse_component_body(&mut self) -> (Vec<SlotDecl>, Block) {
+        self.expect_newline();
+        let indent = self.expect_indent();
+        let mut slots = Vec::new();
+        // Consume leading `slot` declarations before other statements.
+        loop {
+            self.consume_newlines();
+            if self.at_dedent() || self.at_eof() {
+                break;
+            }
+            // Check for contextual `slot` keyword: identifier named "slot"
+            if self.peek_ident_name() == Some("slot") {
+                slots.push(self.parse_slot_decl());
+            } else {
+                break;
+            }
+        }
+        // Parse remaining statements as the body block.
+        let mut stmts = Vec::new();
+        while !self.at_dedent() && !self.at_eof() {
+            self.consume_newlines();
+            if self.at_dedent() || self.at_eof() {
+                break;
+            }
+            stmts.push(self.parse_stmt());
+        }
+        let end = self.expect_dedent();
+        let block = Block {
+            stmts,
+            span: indent.merge(end),
+        };
+        (slots, block)
+    }
+
+    fn parse_slot_decl(&mut self) -> SlotDecl {
+        let start = self.peek_span();
+        // Consume the contextual "slot" identifier.
+        self.bump();
+        let name = self.expect_ident();
+        let ty = if self.eat_punct(Punct::Colon).is_some() {
+            Some(self.parse_type_ref())
+        } else {
+            None
+        };
+        let default = if self.eat_punct(Punct::Assign).is_some() {
+            Some(self.parse_expr())
+        } else {
+            None
+        };
+        self.expect_newline();
+        let span = start.merge(self.prev_span());
+        SlotDecl { name, ty, default, span }
     }
 
     fn parse_service_decl(&mut self, doc: Option<Doc>) -> ServiceDecl {
@@ -708,6 +764,12 @@ impl<'a> Parser<'a> {
 
     fn parse_stmt(&mut self) -> Stmt {
         let start = self.peek_span();
+        // Parse optional @annotation before the statement.
+        let annotation = if self.at_punct(Punct::At) {
+            Some(self.parse_stmt_annotation())
+        } else {
+            None
+        };
         let kind = match self.peek_kind() {
             TokenKind::Keyword(Keyword::Let) => {
                 self.bump();
@@ -796,6 +858,33 @@ impl<'a> Parser<'a> {
         Stmt {
             kind,
             span: start.merge(end),
+            annotation,
+        }
+    }
+
+    fn parse_stmt_annotation(&mut self) -> StmtAnnotation {
+        let at_span = self.peek_span();
+        self.expect_punct(Punct::At);
+        let name_ident = self.expect_ident();
+        let arg = if self.eat_punct(Punct::LParen).is_some() {
+            let arg = match self.peek_kind() {
+                TokenKind::String(s) => {
+                    let s = s.clone();
+                    self.bump();
+                    Some(s)
+                }
+                _ => None,
+            };
+            self.expect_punct(Punct::RParen);
+            arg
+        } else {
+            None
+        };
+        let span = at_span.merge(self.prev_span());
+        StmtAnnotation {
+            name: name_ident.name,
+            arg,
+            span,
         }
     }
 
@@ -804,26 +893,42 @@ impl<'a> Parser<'a> {
         self.parse_html_block_suffix(expr)
     }
 
+    /// Returns true if the callee expression refers to a component name.
+    fn is_component_callee(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Ident(ident) => self.component_names.contains(&ident.name),
+            ExprKind::Call { callee, .. } => self.is_component_callee(callee),
+            _ => false,
+        }
+    }
+
     fn parse_html_block_suffix(&mut self, expr: Expr) -> Expr {
         if !self.at_punct(Punct::Colon) {
             return expr;
         }
         let colon = self.expect_punct(Punct::Colon);
-        let (children, block_span, output_span) = if self.at_newline() {
-            let block = self.parse_block();
-            let children = self.lower_html_block_children(block.stmts);
-            (children, block.span, expr.span.merge(block.span))
+        let is_component = self.is_component_callee(&expr);
+        let (slot_fills, children, block_span, output_span) = if self.at_newline() {
+            if is_component {
+                let (fills, children, span) = self.parse_component_call_body();
+                (fills, children, span, expr.span.merge(span))
+            } else {
+                let block = self.parse_block();
+                let children = self.lower_html_block_children(block.stmts);
+                (Vec::new(), children, block.span, expr.span.merge(block.span))
+            }
         } else {
             let child_expr = self.parse_expr_with_html_block();
             let child = self.lower_html_block_child(child_expr);
             let child_span = child.span;
-            (vec![child], child_span, expr.span.merge(child_span))
+            (Vec::new(), vec![child], child_span, expr.span.merge(child_span))
         };
         match expr.kind {
             ExprKind::Call {
                 callee,
                 mut args,
                 type_args,
+                slot_fills: _,
             } => {
                 let all_named_attrs = !args.is_empty() && args.iter().all(|arg| arg.name.is_some());
                 if args.len() > 1 && !all_named_attrs {
@@ -861,6 +966,7 @@ impl<'a> Parser<'a> {
                         callee,
                         args,
                         type_args,
+                        slot_fills,
                     },
                     span: output_span,
                 }
@@ -909,6 +1015,7 @@ impl<'a> Parser<'a> {
                         callee: Box::new(callee),
                         args,
                         type_args: Vec::new(),
+                        slot_fills,
                     },
                     span: output_span,
                 }
@@ -924,6 +1031,66 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+    }
+
+    /// Parse a component call body: extracts leading slot fills, then HTML children.
+    fn parse_component_call_body(&mut self) -> (Vec<SlotFill>, Vec<Expr>, Span) {
+        self.expect_newline();
+        let indent = self.expect_indent();
+        let mut slot_fills = Vec::new();
+        let mut child_stmts = Vec::new();
+        while !self.at_dedent() && !self.at_eof() {
+            self.consume_newlines();
+            if self.at_dedent() || self.at_eof() {
+                break;
+            }
+            // Check for `IDENT ":"` without a block following it (i.e., slot fill).
+            // A slot fill is `name: expr NEWLINE`, not `name: NEWLINE INDENT`.
+            if self.is_slot_fill_line() {
+                slot_fills.push(self.parse_slot_fill_line());
+            } else {
+                child_stmts.push(self.parse_stmt());
+            }
+        }
+        let end = self.expect_dedent();
+        let span = indent.merge(end);
+        let children = self.lower_html_block_children(child_stmts);
+        (slot_fills, children, span)
+    }
+
+    /// Returns true if the current position looks like `IDENT ":" expr NEWLINE` (a slot fill).
+    fn is_slot_fill_line(&self) -> bool {
+        // A slot fill is: `IDENT ":" expr NEWLINE` where the expr is on the same line.
+        // Component names must not be treated as slot fills (they are child component calls).
+        // HTML tag names ARE allowed as slot names — the n+2 check below already correctly
+        // distinguishes `header: "Title"` (slot fill, n+2 is a non-newline token) from
+        // `header:\n  children` (HTML block, n+2 is Newline/Indent).
+        match self.peek_kind() {
+            TokenKind::Ident(name) => {
+                let name = name.clone();
+                // Skip if this is a known component name (would be a child component call).
+                if self.component_names.contains(&name) {
+                    return false;
+                }
+                // ":" at position + 1, and the value token after ":" is NOT a newline/indent.
+                matches!(self.peek_kind_n(1), TokenKind::Punct(Punct::Colon))
+                    && !matches!(
+                        self.peek_kind_n(2),
+                        TokenKind::Newline | TokenKind::Indent | TokenKind::Eof
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    fn parse_slot_fill_line(&mut self) -> SlotFill {
+        let start = self.peek_span();
+        let name = self.expect_ident();
+        self.expect_punct(Punct::Colon);
+        let value = self.parse_expr();
+        self.expect_newline();
+        let span = start.merge(self.prev_span());
+        SlotFill { name, value, span }
     }
 
     fn lower_html_block_children(&mut self, stmts: Vec<Stmt>) -> Vec<Expr> {
@@ -1014,6 +1181,7 @@ impl<'a> Parser<'a> {
                             is_block_sugar: false,
                         }],
                         type_args: Vec::new(),
+                        slot_fills: Vec::new(),
                     },
                     span,
                 }
@@ -1086,6 +1254,7 @@ impl<'a> Parser<'a> {
                         expr: Some(expr.clone()),
                     },
                     span: expr.span,
+                    annotation: None,
                 };
                 Block {
                     stmts: vec![stmt],
@@ -1554,6 +1723,7 @@ impl<'a> Parser<'a> {
                             callee: Box::new(expr),
                             args,
                             type_args,
+                            slot_fills: Vec::new(),
                         },
                         span,
                     };
@@ -2395,6 +2565,13 @@ impl<'a> Parser<'a> {
 
     fn peek_kind(&self) -> &TokenKind {
         &self.peek().kind
+    }
+
+    fn peek_ident_name(&self) -> Option<&str> {
+        match self.peek_kind() {
+            TokenKind::Ident(name) => Some(name.as_str()),
+            _ => None,
+        }
     }
 
     fn peek_kind_n(&self, n: usize) -> &TokenKind {

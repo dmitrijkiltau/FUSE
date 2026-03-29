@@ -806,7 +806,12 @@ pub(crate) fn compile_artifacts(
     );
     if !sema_diags.is_empty() {
         super::emit_diags(&sema_diags);
-        return Err("build failed".to_string());
+        let has_errors = sema_diags
+            .iter()
+            .any(|d| matches!(d.level, fusec::diag::Level::Error));
+        if has_errors {
+            return Err("build failed".to_string());
+        }
     }
     let ir = fusec::ir::lower::lower_registry(&registry).map_err(|errors| {
         let mut out = String::new();

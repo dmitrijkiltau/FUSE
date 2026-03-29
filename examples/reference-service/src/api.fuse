@@ -13,6 +13,13 @@ type NoteIdRow:
 type NoteOwnerRow:
   owner_id: String
 
+type NoteRow:
+  id: String
+  owner_id: String
+  title: String
+  content: String
+  is_public: String
+
 type OwnedNoteRow:
   id: String
   title: String
@@ -51,7 +58,7 @@ fn note_draft_to_note(row: NoteDraftRow, published: Bool) -> Note:
 fn new_note_id() -> NoteId!BadRequest:
   var seed = ""
   transaction:
-    let row = db.one("select lower(hex(randomblob(12))) as id") ?! BadRequest(message="failed to allocate note id")
+    @raw_query("SQLite randomblob id generation, no typed builder path") let row = db.one("select lower(hex(randomblob(12))) as id") ?! BadRequest(message="failed to allocate note id")
     seed = row["id"]
   return NoteId(value="note-${seed}")
 
@@ -117,10 +124,7 @@ service ReferenceService at "/":
         .where("id", "=", id)
         .one<NoteIdRow>()
         ?! NotFound(message="not found")
-      db.exec(
-        "update notes set title = ?, content = ? where id = ? and owner_id = ?",
-        [body.title, body.content, id, request_context_user_id(ctx)]
-      )
+      db.from("notes").update("title", body.title).update("content", body.content).where("id", "=", id).where("owner_id", "=", request_context_user_id(ctx)).exec()
       row = db
         .from("notes")
         .select(["id", "title", "content", "is_public"])
@@ -135,10 +139,7 @@ service ReferenceService at "/":
     let ctx = scoped_context(token, "notes:write") ?!
     let id = new_note_id() ?!
     transaction:
-      db.exec(
-        "insert into notes (id, owner_id, title, content, is_public) values (?, ?, ?, ?, '0')",
-        [id.value, request_context_user_id(ctx), body.title, body.content]
-      )
+      db.from("notes").insert(NoteRow(id=id.value, owner_id=request_context_user_id(ctx), title=body.title, content=body.content, is_public="0")).exec()
     return Note(id=id, title=body.title, content=body.content, published=false)
 
   # Set note visibility for the authenticated session owner.
@@ -192,10 +193,7 @@ service ReferenceService at "/":
         ?! NotFound(message="not found")
       if note.owner_id == request_context_user_id(ctx):
         null ?! Forbidden(message="cannot like your own note")
-      db.exec(
-        "insert or ignore into note_likes (note_id, user_id) values (?, ?)",
-        [id, request_context_user_id(ctx)]
-      )
+      @raw_query("insert or ignore for idempotent like, no builder equivalent") db.exec("insert or ignore into note_likes (note_id, user_id) values (?, ?)", [id, request_context_user_id(ctx)])
 
   delete "/api/sessions/{token: String}/public/notes/{id: String}/likes" -> Unit!NotFound!Unauthorized!Forbidden:
     let ctx = scoped_context(token, "notes:read") ?!
@@ -209,16 +207,13 @@ service ReferenceService at "/":
         ?! NotFound(message="not found")
       if note.owner_id == request_context_user_id(ctx):
         null ?! Forbidden(message="cannot unlike your own note")
-      db.exec(
-        "delete from note_likes where note_id = ? and user_id = ?",
-        [id, request_context_user_id(ctx)]
-      )
+      db.from("note_likes").delete().where("note_id", "=", id).where("user_id", "=", request_context_user_id(ctx)).exec()
 
   # List notes that are published and readable without authentication.
   get "/api/public/notes" -> List<Map<String, String>>:
     var rows: List<Map<String, String>> = []
     transaction:
-      rows = db.query("""select n.id, n.title, n.content, n.owner_id, cast((select count(*) from note_likes l where l.note_id = n.id) as text) as likes
+      @raw_query("JOIN with correlated subquery for likes count, no typed builder path") rows = db.query("""select n.id, n.title, n.content, n.owner_id, cast((select count(*) from note_likes l where l.note_id = n.id) as text) as likes
 from notes n where n.is_public = "1" order by n.id desc""")
     return rows
 
@@ -226,12 +221,8 @@ from notes n where n.is_public = "1" order by n.id desc""")
   get "/api/public/notes/{id: String}" -> Map<String, String>!NotFound:
     var row = {"id": "", "title": "", "content": "", "owner_id": "", "likes": "0"}
     transaction:
-      row = db.one(
-        """select n.id, n.title, n.content, n.owner_id, cast((select count(*) from note_likes l where l.note_id = n.id) as text) as likes
-from notes n where n.is_public = "1" and n.id = ?""",
-        [id]
-      )
-        ?! NotFound(message="not found")
+      @raw_query("JOIN with correlated subquery for likes count on single note") row = db.one("""select n.id, n.title, n.content, n.owner_id, cast((select count(*) from note_likes l where l.note_id = n.id) as text) as likes
+from notes n where n.is_public = "1" and n.id = ?""", [id]) ?! NotFound(message="not found")
     return row
 
   # Server-rendered UI entry point.
@@ -278,10 +269,7 @@ from notes n where n.is_public = "1" and n.id = ?""",
     let ctx = scoped_request_context("notes:write") ?!
     let id = new_note_id() ?!
     transaction:
-      db.exec(
-        "insert into notes (id, owner_id, title, content, is_public) values (?, ?, ?, ?, '0')",
-        [id.value, request_context_user_id(ctx), body.title, body.content]
-      )
+      db.from("notes").insert(NoteRow(id=id.value, owner_id=request_context_user_id(ctx), title=body.title, content=body.content, is_public="0")).exec()
     return Home.render_shell(ctx)
 
   put "/ui/notes/{id: String}" body NoteCreate -> Html!NotFound!Unauthorized!Forbidden!BadRequest:
@@ -349,10 +337,7 @@ from notes n where n.is_public = "1" and n.id = ?""",
         ?! NotFound(message="not found")
       if note.owner_id == request_context_user_id(ctx):
         null ?! Forbidden(message="cannot like your own note")
-      db.exec(
-        "insert or ignore into note_likes (note_id, user_id) values (?, ?)",
-        [id, request_context_user_id(ctx)]
-      )
+      @raw_query("insert or ignore for idempotent like, no builder equivalent") db.exec("insert or ignore into note_likes (note_id, user_id) values (?, ?)", [id, request_context_user_id(ctx)])
     return Home.render_shell(ctx)
 
   delete "/ui/public/notes/{id: String}/likes" -> Html!NotFound!Unauthorized!Forbidden:
@@ -367,8 +352,5 @@ from notes n where n.is_public = "1" and n.id = ?""",
         ?! NotFound(message="not found")
       if note.owner_id == request_context_user_id(ctx):
         null ?! Forbidden(message="cannot unlike your own note")
-      db.exec(
-        "delete from note_likes where note_id = ? and user_id = ?",
-        [id, request_context_user_id(ctx)]
-      )
+      db.from("note_likes").delete().where("note_id", "=", id).where("user_id", "=", request_context_user_id(ctx)).exec()
     return Home.render_shell(ctx)

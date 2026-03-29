@@ -192,9 +192,14 @@ fn first_dev_compile_error(
         },
     );
     if !sema_diags.is_empty() {
-        let first = format_diag_summary(&sema_diags[0], Some((entry, &src)));
         super::emit_diags_with_fallback(&sema_diags, Some((entry, &src)));
-        return Some(first);
+        let has_errors = sema_diags
+            .iter()
+            .any(|d| matches!(d.level, fusec::diag::Level::Error));
+        if has_errors {
+            let first = format_diag_summary(&sema_diags[0], Some((entry, &src)));
+            return Some(first);
+        }
     }
     None
 }

@@ -200,4 +200,5 @@ pub enum Punct {
     Bang,
     QuestionQuestion,
     QuestionBang,
+    At,
 }

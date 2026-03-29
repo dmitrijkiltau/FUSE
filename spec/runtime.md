@@ -663,6 +663,13 @@ Compile-time sugar affecting HTML builtins:
 - attribute shorthand (`div(class=expr)`) lowers to attrs maps
 - comma-separated HTML attrs and map-literal HTML attrs are compile-time parser errors
   (`FUSE_HTML_ATTR_COMMA`, `FUSE_HTML_ATTR_MAP`); runtime semantics are unchanged
+- component slot fills (`header: "value"` in the indented call body) lower to a map keyed by slot
+  name and passed as the third implicit parameter `slot` of the component function; slot fills are
+  evaluated eagerly at call time, not lazily
+- slot default values declared as `slot Name: Type = expr` in the component body are injected into the
+  `slot` map at call time for any slot not provided by the caller, before the component body executes
+- `slot.Name` inside a component body is equivalent to `slot["Name"]`; if the slot map has no entry for
+  `Name` and no default was declared, the result is `null`
 
 ### Compile-time capability requirements
 
@@ -676,8 +683,11 @@ fallback behavior.
 - `time.*` calls require `requires time`
 - `crypto.*` calls require `requires crypto`
 - calls to imported module functions require the caller to declare the callee module's capabilities
+- calls to imported components require the caller to declare the callee component module's capabilities
 - `transaction:` blocks require `requires db`, forbid non-`db` module capabilities, and reject
   non-`db` capability usage inside the block
+- component calls outside `app`, `service`, `component`, or `fn ... -> Html` HTML-rendering context emit
+  `FUSE_COMPONENT_WRONG_CONTEXT` during semantic analysis
 - `--strict-architecture` enables additional compile-time checks:
   - capability purity (no unused declared capabilities)
   - cross-layer import-cycle rejection
@@ -728,15 +738,40 @@ Query builder methods (immutable style; each returns a new `Query`):
 
 Typed query constraints:
 
-- typed query forms are valid only on `one<T>()` and `all<T>()`
+- typed query forms are valid only on `one<T>()`, `all<T>()`, and grouped `count_into<T>()`
 - the type argument must be a declared `type`
-- typed query forms require `select([...])` with string-literal columns before `one<T>()`/`all<T>()`
+- typed query reads require `select([...])` with string-literal columns before `one<T>()`/`all<T>()`
+- `count_into<T>()` requires a preceding `group_by([...])` call and a target type containing
+  `count: Int` plus every group-by field
 - selected column names must match the target type field names at compile time
 - qualified column names are matched by their final segment (`users.id` -> `id`) during typed
   field validation
 - typed-query compiler diagnostics use codes `FUSE_TYPED_QUERY_CALL`,
   `FUSE_TYPED_QUERY_TYPE_ARG`, `FUSE_TYPED_QUERY_SELECT`, and
   `FUSE_TYPED_QUERY_FIELD_MISMATCH` in JSON diagnostics output
+
+Join query methods:
+
+- `Query.join(table, left_col, right_col)` emits `INNER JOIN table ON left_col = right_col`
+- `Query.left_join(table, left_col, right_col)` emits `LEFT JOIN table ON left_col = right_col`
+- Join methods may be chained before untyped `.all()` / `.one()` or typed `.all<T>()` / `.one<T>()`
+- Column references use the form `table.column` (string literals)
+
+Aggregation methods:
+
+- `Query.group_by([fields])` adds a `GROUP BY` clause; returns modified `Query`
+- `Query.count()` executes `COUNT(*)` and returns `Int`; after `group_by`, returns `List<Map<String, Int>>`
+- `Query.count_into<T>()` executes grouped `COUNT(*)` and projects rows into `T`
+- `Query.sum(field)` executes `SUM(field)`; without `group_by`, returns the column's numeric value
+  (`Int` or `Float`), and after `group_by`, returns grouped row maps
+- `Query.avg(field)` executes `AVG(field)`; without `group_by`, returns `Float`, and after
+  `group_by`, returns grouped row maps
+- Aggregation functions without a preceding `group_by` return a scalar value
+
+`@raw_query` annotation:
+
+- `@raw_query("justification")` applied to a statement containing `db.exec()` or `db.query()` suppresses `FUSE_RAW_QUERY_UNANNOTATED`
+- The annotation is purely a compiler directive and has **no runtime effect**; the annotated call executes identically to an unannotated one
 
 Parameter binding:
 

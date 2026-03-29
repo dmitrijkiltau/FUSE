@@ -35,6 +35,7 @@ fn is_query_method(name: &str) -> bool {
             | "update"
             | "delete"
             | "count"
+            | "count_into"
             | "one"
             | "all"
             | "exec"
@@ -98,6 +99,7 @@ fn rewrite_predicate_name_in_refined_arg(
         callee,
         args,
         type_args,
+        ..
     } = &mut expr.kind
     else {
         return;
@@ -1636,6 +1638,7 @@ impl FuncBuilder {
                 callee,
                 args,
                 type_args,
+                ..
             } => match &callee.kind {
                 ExprKind::Ident(ident) => {
                     if !type_args.is_empty() {
@@ -1711,9 +1714,9 @@ impl FuncBuilder {
                     }
                     if is_query_method(&name.name) {
                         if !type_args.is_empty() {
-                            if !matches!(name.name.as_str(), "one" | "all") {
+                            if !matches!(name.name.as_str(), "one" | "all" | "count_into") {
                                 self.errors.push(
-                                    "type arguments are only supported on query.one<T>() and query.all<T>()"
+                                    "type arguments are only supported on query.one<T>(), query.all<T>(), and query.count_into<T>()"
                                         .to_string(),
                                 );
                             } else if type_args.len() != 1 {

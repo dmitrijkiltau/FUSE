@@ -197,6 +197,25 @@ pub struct Param {
     pub span: Span,
 }
 
+/// A named slot declared inside a component body.
+/// `slot header: String = "default"?`
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SlotDecl {
+    pub name: Ident,
+    pub ty: Option<TypeRef>,
+    pub default: Option<Expr>,
+    pub span: Span,
+}
+
+/// A slot fill provided at a component call site.
+/// `header: "User Profile"` inside the indented call body.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SlotFill {
+    pub name: Ident,
+    pub value: Expr,
+    pub span: Span,
+}
+
 /// A component declaration: `component Name: Block`
 ///
 /// The body has implicit bindings `attrs: Map<String, String>` and
@@ -209,6 +228,7 @@ pub struct ComponentDecl {
     pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
     pub where_clause: Vec<WhereConstraint>,
+    pub slots: Vec<SlotDecl>,
     pub body: Block,
     pub doc: Option<Doc>,
     pub span: Span,
@@ -289,10 +309,20 @@ pub struct Block {
     pub span: Span,
 }
 
+/// An annotation applied to a statement, e.g. `@raw_query("justification")`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StmtAnnotation {
+    pub name: String,
+    pub arg: Option<String>,
+    pub span: Span,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Stmt {
     pub kind: StmtKind,
     pub span: Span,
+    #[serde(default)]
+    pub annotation: Option<StmtAnnotation>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -365,6 +395,8 @@ pub enum ExprKind {
         args: Vec<CallArg>,
         #[serde(default)]
         type_args: Vec<TypeRef>,
+        #[serde(default)]
+        slot_fills: Vec<SlotFill>,
     },
     Member {
         base: Box<Expr>,

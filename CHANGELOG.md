@@ -2,6 +2,39 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.2.0] - 2026-03-29
+
+### Added
+
+- Query-builder joins:
+  - `.join(table, left_col, right_col)` for `INNER JOIN`
+  - `.left_join(table, left_col, right_col)` for `LEFT JOIN`
+  - diagnostics: `FUSE_JOIN_TYPE_MISMATCH`, `FUSE_JOIN_UNKNOWN_COLUMN`,
+    `FUSE_JOIN_UNSUPPORTED_TYPE`
+- Typed aggregation depth:
+  - `.group_by([fields]).count()`
+  - `.group_by([fields]).count_into<T>()` for typed grouped-count projection
+  - `.sum(field)` and `.avg(field)` with numeric-column validation
+  - diagnostic: `FUSE_AGG_TYPE_MISMATCH`
+- `@raw_query("justification")` annotation for `db.exec()` / `db.query()` call sites, with
+  warnings `FUSE_RAW_QUERY_UNANNOTATED`, `FUSE_RAW_QUERY_NO_JUSTIFICATION`, and
+  `FUSE_RAW_QUERY_AVOIDABLE`
+- Component boundary contracts:
+  - typed slot declarations and slot fills
+  - component capability propagation across module boundaries
+  - context validation for component calls
+  - diagnostics: `FUSE_COMPONENT_CAPABILITY_MISSING`, `FUSE_SLOT_MISSING`,
+    `FUSE_SLOT_UNKNOWN`, `FUSE_SLOT_TYPE_MISMATCH`, `FUSE_COMPONENT_WRONG_CONTEXT`
+- LSP support for the v1.2 surfaces, including join-condition completion, slot completion and
+  navigation, and quick fixes for missing `@raw_query` annotations and missing slot fills.
+
+### Migration
+
+- No language/runtime migration is required from `1.1.0` to `1.2.0`.
+- Unannotated `db.exec()` / `db.query()` remain valid in `1.2.0`, but they now emit
+  `FUSE_RAW_QUERY_UNANNOTATED`. Add `@raw_query("justification")` where raw SQL remains
+  necessary, or migrate to the typed query builder.
+
 ## [1.1.0] - 2026-03-25
 
 ### Added

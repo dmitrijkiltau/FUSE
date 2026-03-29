@@ -604,7 +604,14 @@ fn main():
   let first = db.one("select 1")
   db.exec(1)
 "#;
-    assert_diags(src, &["Error: type mismatch: expected String, found Int"]);
+    assert_diags(
+        src,
+        &[
+            "Error: type mismatch: expected String, found Int",
+            "Warning: db.exec/db.query call is missing @raw_query annotation; add @raw_query(\"justification\") or migrate to the typed query builder",
+            "Warning: db.exec/db.query call is missing @raw_query annotation; add @raw_query(\"justification\") or migrate to the typed query builder",
+        ],
+    );
 }
 
 #[test]
@@ -742,7 +749,10 @@ fn main():
 "#;
     assert_diags(
         src,
-        &["Error: db call requires capability db; add `requires db` at module top-level"],
+        &[
+            "Error: db call requires capability db; add `requires db` at module top-level",
+            "Warning: db.exec/db.query call is missing @raw_query annotation; add @raw_query(\"justification\") or migrate to the typed query builder",
+        ],
     );
 }
 
@@ -799,7 +809,10 @@ fn main():
 "#;
     assert_diags(
         src,
-        &["Error: transaction blocks require db-only modules; remove non-db capabilities: network"],
+        &[
+            "Error: transaction blocks require db-only modules; remove non-db capabilities: network",
+            "Warning: db.exec/db.query call is missing @raw_query annotation; add @raw_query(\"justification\") or migrate to the typed query builder",
+        ],
     );
 }
 
@@ -859,6 +872,7 @@ fn main():
         &[
             "Error: duplicate requires declaration for db",
             "Error: previous requires db here",
+            "Warning: db.exec/db.query call is missing @raw_query annotation; add @raw_query(\"justification\") or migrate to the typed query builder",
         ],
     );
 }
@@ -1023,6 +1037,100 @@ type Input:
     );
 }
 
+// --- @raw_query diagnostic code tests ---
+
+#[test]
+fn raw_query_unannotated_emits_fuse_raw_query_unannotated() {
+    let src = r#"
+requires db
+
+fn main():
+  db.exec("delete from users")
+"#;
+    assert_diag_codes(src, &["FUSE_RAW_QUERY_UNANNOTATED"]);
+}
+
+#[test]
+fn raw_query_annotated_suppresses_fuse_raw_query_unannotated() {
+    let src = r#"
+requires db
+
+fn main():
+  @raw_query("legacy schema cleanup") db.exec("delete from users")
+"#;
+    // FUSE_RAW_QUERY_UNANNOTATED must not appear; FUSE_RAW_QUERY_AVOIDABLE may appear.
+    let codes = analyze_codes(src);
+    assert!(
+        !codes.contains(&"FUSE_RAW_QUERY_UNANNOTATED".to_string()),
+        "expected no FUSE_RAW_QUERY_UNANNOTATED, got: {codes:?}"
+    );
+}
+
+#[test]
+fn raw_query_missing_justification_emits_fuse_raw_query_no_justification() {
+    let src = r#"
+requires db
+
+fn main():
+  @raw_query db.exec("delete from users")
+"#;
+    assert_diag_codes(src, &["FUSE_RAW_QUERY_NO_JUSTIFICATION"]);
+}
+
+#[test]
+fn raw_query_empty_justification_emits_fuse_raw_query_no_justification() {
+    let src = r#"
+requires db
+
+fn main():
+  @raw_query("") db.exec("delete from users")
+"#;
+    assert_diag_codes(src, &["FUSE_RAW_QUERY_NO_JUSTIFICATION"]);
+}
+
+#[test]
+fn raw_query_avoidable_simple_select_emits_fuse_raw_query_avoidable() {
+    let src = r#"
+requires db
+
+fn main():
+  @raw_query("fetching users") let _ = db.query("select id, name from users")
+"#;
+    assert_diag_codes(src, &["FUSE_RAW_QUERY_AVOIDABLE"]);
+}
+
+#[test]
+fn raw_query_annotated_suppresses_unannotated_warning() {
+    let src = r#"
+requires db
+
+fn main():
+  @raw_query("complex join") let _ = db.query("select u.id, p.title from users u join posts p on u.id = p.user_id")
+"#;
+    // Join query is not avoidable; no diagnostic expected.
+    let codes = analyze_codes(src);
+    assert!(
+        codes.is_empty(),
+        "expected no diagnostics, got: {codes:?}"
+    );
+}
+
+#[test]
+fn raw_query_in_migration_block_no_diagnostic() {
+    let src = r#"
+requires db
+
+migration "create_users":
+  db.exec("create table if not exists users (id integer primary key, name text not null)")
+"#;
+    // Migration blocks legitimately use db.exec(); no warning expected.
+    let codes = analyze_codes(src);
+    assert!(
+        !codes.contains(&"FUSE_RAW_QUERY_UNANNOTATED".to_string()),
+        "migration block must not emit FUSE_RAW_QUERY_UNANNOTATED, got: {codes:?}"
+    );
+}
+
 #[test]
 fn refined_regex_requires_string_like_base() {
     let src = r#"
@@ -1032,5 +1140,23 @@ type Input:
     assert_diags(
         src,
         &["Error: regex() constraint is only supported for string-like refined bases, found Int"],
+    );
+}
+
+#[test]
+fn raw_query_inside_transaction_block_is_valid() {
+    let src = r#"
+requires db
+
+fn foo():
+  transaction:
+    @raw_query("reason") let rows = db.query("select 1 as c")
+    for row in rows:
+      print(row["c"])
+"#;
+    let codes = analyze_codes(src);
+    assert!(
+        !codes.contains(&"FUSE_RAW_QUERY_UNANNOTATED".to_string()),
+        "expected annotation inside transaction to suppress warning, got: {codes:?}"
     );
 }

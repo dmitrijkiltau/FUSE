@@ -138,3 +138,57 @@ fn main():
     lsp.shutdown();
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn lsp_join_condition_string_offers_column_ref_completions() {
+    // When the cursor is inside the 2nd or 3rd string arg of .join() / .left_join(),
+    // completions should offer "table.column" references derived from migration schema,
+    // not bare table names.
+    let dir = temp_project_dir("fuse_lsp_completion_join_col");
+    fs::create_dir_all(&dir).expect("create temp dir");
+    write_project_file(
+        &dir.join("fuse.toml"),
+        "[package]\nentry = \"main.fuse\"\napp = \"Demo\"\n",
+    );
+
+    // Test join condition column name completion.
+    // Source has a migration that creates both tables, then a join query.
+    // Cursor placed inside the second arg of .join() (the join condition string).
+    let main_src = r#"requires db
+
+migration "setup":
+  db.exec("create table if not exists posts (id integer primary key, title text not null)")
+  db.exec("create table if not exists users (id integer primary key, email text not null)")
+
+fn get_posts() -> List<Map<String, String>>:
+  return db.from("posts")
+    .join("users", "
+"#;
+    let main_path = dir.join("main.fuse");
+    write_project_file(&main_path, main_src);
+
+    let root_uri = path_to_uri(&dir);
+    let main_uri = path_to_uri(&main_path);
+
+    let mut lsp = LspClient::spawn_with_root(&root_uri);
+    lsp.open_document(&main_uri, main_src, 1);
+    let _ = lsp.wait_diagnostics(&main_uri);
+
+    // Position cursor right after the opening `"` of the second join arg.
+    let needle = r#".join("users", ""#;
+    let (line, col) = line_col_of(main_src, needle);
+    let completion = lsp.request(
+        "textDocument/completion",
+        completion_params(&main_uri, line, col + needle.len()),
+    );
+    let text = json::encode(&completion);
+
+    // Should offer "table.column" references for join condition args.
+    assert!(
+        text.contains("posts.id") && text.contains("users.email"),
+        "expected table.column column ref completions in join condition, got: {text}"
+    );
+
+    lsp.shutdown();
+    let _ = fs::remove_dir_all(dir);
+}

@@ -2,7 +2,7 @@ requires db
 
 import { Unauthorized, Forbidden } from "std.Error"
 import { RequestContext, request_context } from "./domain"
-import { require_auth, require_scope, auth_user_id } from "./auth"
+import { require_auth, require_scope, auth_user_id, SessionUserRow } from "./auth"
 
 fn anonymous_context() -> RequestContext:
   return request_context("", "")
@@ -19,9 +19,8 @@ fn request_context_or_anonymous() -> RequestContext:
     return anonymous_context()
   var user_id = ""
   transaction:
-    let rows = db.query("select user_id from sessions where token = ? limit 1", [token])
-    for row in rows:
-      user_id = row["user_id"]
+    let row = db.from("sessions").select(["user_id"]).where("token", "=", token).one<SessionUserRow>()
+    user_id = row?.user_id ?? ""
   if user_id == "":
     return anonymous_context()
   return request_context(token, user_id)

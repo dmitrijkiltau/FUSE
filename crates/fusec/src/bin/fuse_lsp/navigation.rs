@@ -4,9 +4,10 @@ use fuse_rt::json::JsonValue;
 
 use super::super::{
     LspState, SymbolKind, WorkspaceDef, WorkspaceIndex, build_workspace_index_cached,
-    extract_include_declaration, extract_position, is_callable_def_kind, location_json,
-    range_json, span_range_json,
+    extract_include_declaration, extract_position, is_callable_def_kind, line_col_to_offset,
+    line_offsets, location_json, range_json, span_range_json,
 };
+use super::tokens::load_text_for_uri;
 
 pub(crate) fn handle_definition(
     state: &mut LspState,
@@ -44,6 +45,10 @@ pub(crate) fn handle_hover(state: &mut LspState, obj: &BTreeMap<String, JsonValu
         None => return JsonValue::Null,
     };
     let Some(def) = index.definition_at(&uri, line, character) else {
+        // Fallback: provide hover for known DB query builder methods.
+        if let Some(hover) = db_query_method_hover(state, &uri, line, character) {
+            return hover;
+        }
         return JsonValue::Null;
     };
     let mut value = format!(
@@ -291,4 +296,67 @@ fn zero_location_json(uri: &str) -> JsonValue {
     out.insert("uri".to_string(), JsonValue::String(uri.to_string()));
     out.insert("range".to_string(), range_json(0, 0, 0, 0));
     JsonValue::Object(out)
+}
+
+fn db_query_method_hover(
+    state: &mut LspState,
+    uri: &str,
+    line: usize,
+    character: usize,
+) -> Option<JsonValue> {
+    let text = load_text_for_uri(state, uri)?;
+    let offsets = line_offsets(&text);
+    let offset = line_col_to_offset(&text, &offsets, line, character);
+    // Extract the word at cursor.
+    let bytes = text.as_bytes();
+    let mut start = offset;
+    while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+        start -= 1;
+    }
+    let mut end = offset;
+    while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+        end += 1;
+    }
+    let word = text.get(start..end)?;
+    let (label, doc): (&str, &str) = match word {
+        "sum" => (
+            "fn .sum(field: String) -> Int | Float",
+            "Aggregates the numeric column `field` and returns its sum. \
+             Return type is `Int` if the column is integer-typed, `Float` otherwise.",
+        ),
+        "avg" => (
+            "fn .avg(field: String) -> Float",
+            "Aggregates the numeric column `field` and returns its average as `Float`.",
+        ),
+        "join" => (
+            "fn .join(table: String, left_col: String, right_col: String) -> QueryBuilder",
+            "Adds an `INNER JOIN` clause to the query.",
+        ),
+        "left_join" => (
+            "fn .left_join(table: String, left_col: String, right_col: String) -> QueryBuilder",
+            "Adds a `LEFT JOIN` clause to the query.",
+        ),
+        "group_by" => (
+            "fn .group_by(fields: List<String>) -> QueryBuilder",
+            "Adds a `GROUP BY` clause to the query.",
+        ),
+        "count" => (
+            "fn .count() -> Int | List<Map<String, Int>>",
+            "Counts rows. After `group_by`, returns `List<Map<String, Int>>`; otherwise `Int`.",
+        ),
+        _ => return None,
+    };
+    // Only show hover if preceded by `.` (i.e., it's a method call).
+    let before = text.get(..start)?;
+    let before_trimmed = before.trim_end();
+    if !before_trimmed.ends_with(')') && !before_trimmed.ends_with(']') && !before_trimmed.ends_with('"') && !before_trimmed.ends_with('.') {
+        return None;
+    }
+    let value = format!("**DB query builder**\n\n```fuse\n{label}\n```\n\n{doc}");
+    let mut contents = BTreeMap::new();
+    contents.insert("kind".to_string(), JsonValue::String("markdown".to_string()));
+    contents.insert("value".to_string(), JsonValue::String(value));
+    let mut out = BTreeMap::new();
+    out.insert("contents".to_string(), JsonValue::Object(contents));
+    Some(JsonValue::Object(out))
 }

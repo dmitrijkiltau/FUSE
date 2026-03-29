@@ -504,7 +504,7 @@ impl<'a> InterfaceRewriter<'a> {
             ExprKind::Call {
                 callee,
                 args,
-                type_args: _,
+                ..
             } => {
                 self.rewrite_expr(callee);
                 for arg in args {
@@ -602,6 +602,7 @@ impl<'a> InterfaceRewriter<'a> {
             callee,
             args,
             type_args,
+            ..
         } = &expr.kind
         else {
             return None;
@@ -635,6 +636,7 @@ impl<'a> InterfaceRewriter<'a> {
             }),
             args: new_args,
             type_args: Vec::new(),
+            slot_fills: Vec::new(),
         };
         Some(*synth.sig.ret.clone())
     }
@@ -663,8 +665,7 @@ impl<'a> InterfaceRewriter<'a> {
             ExprKind::Unary { expr, .. } => self.expr_ty(expr),
             ExprKind::Call {
                 callee,
-                args: _,
-                type_args: _,
+                ..
             } => match self.expr_ty(callee) {
                 Ty::Fn(sig) => *sig.ret,
                 Ty::External(name) if name == "query.one" => Ty::Option(Box::new(Ty::Map(Box::new(Ty::String), Box::new(Ty::Unknown)))),
@@ -1565,7 +1566,7 @@ fn rewrite_self_in_expr(expr: &mut Expr, target: &Ident) {
         ExprKind::Call {
             callee,
             args,
-            type_args: _,
+            ..
         } => {
             rewrite_self_in_expr(callee, target);
             for arg in args {

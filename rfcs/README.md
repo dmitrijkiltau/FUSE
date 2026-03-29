@@ -34,3 +34,6 @@ See `CONTRIBUTING.md` for criteria on when RFCs are required.
 - `0005-aot-build-profiles-and-symbols.md` (`Implemented`)
 - `0006-aot-semantic-contract-and-slos.md` (`Implemented`)
 - `0007-vm-backend-deprecation.md` (`Implemented`)
+- `0008-query-builder-depth.md` (`Implemented`)
+- `0009-raw-query-annotation.md` (`Implemented`)
+- `0010-component-boundary-contracts.md` (`Implemented`)
