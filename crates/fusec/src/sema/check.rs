@@ -3158,28 +3158,46 @@ impl<'a> Checker<'a> {
                 }],
                 ret: Box::new(Ty::External("query".to_string())),
             }),
-            "avg" => Ty::Fn(FnSig {
-                type_params: Vec::new(),
-                params: vec![ParamSig {
-                    name: "field".to_string(),
-                    ty: Ty::String,
-                    has_default: false,
-                }],
-                // .avg() always returns Float regardless of column base type.
-                ret: Box::new(Ty::Float),
-            }),
-            "sum" => Ty::Fn(FnSig {
-                type_params: Vec::new(),
-                params: vec![ParamSig {
-                    name: "field".to_string(),
-                    ty: Ty::String,
-                    has_default: false,
-                }],
-                // .sum() returns a numeric scalar (Int or Float depending on column type).
-                // Without schema information we conservatively accept both Int and Float
-                // by returning Unknown; callers annotating -> Int or -> Float are both valid.
-                ret: Box::new(Ty::Unknown),
-            }),
+            "avg" => {
+                let ret = if Self::has_group_by_in_chain(base) {
+                    Ty::List(Box::new(Ty::Map(
+                        Box::new(Ty::String),
+                        Box::new(Ty::Unknown),
+                    )))
+                } else {
+                    Ty::Float
+                };
+                Ty::Fn(FnSig {
+                    type_params: Vec::new(),
+                    params: vec![ParamSig {
+                        name: "field".to_string(),
+                        ty: Ty::String,
+                        has_default: false,
+                    }],
+                    ret: Box::new(ret),
+                })
+            }
+            "sum" => {
+                let ret = if Self::has_group_by_in_chain(base) {
+                    Ty::List(Box::new(Ty::Map(
+                        Box::new(Ty::String),
+                        Box::new(Ty::Unknown),
+                    )))
+                } else {
+                    // Without schema information we conservatively accept both Int and Float
+                    // by returning Unknown; callers annotating -> Int or -> Float are both valid.
+                    Ty::Unknown
+                };
+                Ty::Fn(FnSig {
+                    type_params: Vec::new(),
+                    params: vec![ParamSig {
+                        name: "field".to_string(),
+                        ty: Ty::String,
+                        has_default: false,
+                    }],
+                    ret: Box::new(ret),
+                })
+            }
             // count() returns List<Map<String,Int>> when preceded by group_by(), Int otherwise.
             "count" => {
                 let ret = if Self::has_group_by_in_chain(base) {
@@ -3270,7 +3288,7 @@ impl<'a> Checker<'a> {
         Some((&s[..dot], &s[dot + 1..]))
     }
 
-    /// Schema-validated handling for `sum(field)`, `join(...)`, `left_join(...)`.
+    /// Schema-validated handling for `sum(field)`, `avg(field)`, `join(...)`, `left_join(...)`.
     /// Returns `Some(Ty)` when the call is handled here; `None` to fall through to
     /// standard call type-checking.
     fn check_query_schema_call(
@@ -3281,7 +3299,7 @@ impl<'a> Checker<'a> {
     ) -> Option<Ty> {
         let ExprKind::Member { base, name } = &callee.kind else { return None };
         // Only handle known query-builder method names.
-        if !matches!(name.name.as_str(), "sum" | "join" | "left_join") {
+        if !matches!(name.name.as_str(), "sum" | "avg" | "join" | "left_join") {
             return None;
         }
         // Only proceed if the chain is syntactically rooted at db.from(...).
@@ -3292,7 +3310,7 @@ impl<'a> Checker<'a> {
         // Evaluate the inner chain to trigger capability and type checks.
         let _ = self.check_expr(base);
         match name.name.as_str() {
-            "sum" => {
+            "sum" | "avg" => {
                 // Determine precise return type from column schema.
                 let field_name = args.first().and_then(|a| {
                     if let ExprKind::Literal(Literal::String(s)) = &a.value.kind {
@@ -3302,6 +3320,10 @@ impl<'a> Checker<'a> {
                     }
                 });
                 let table_name = Self::extract_from_table_name(base);
+                let grouped_ret_ty = Ty::List(Box::new(Ty::Map(
+                    Box::new(Ty::String),
+                    Box::new(Ty::Unknown),
+                )));
                 let ret_ty = if let (Some(table), Some(field)) = (&table_name, &field_name) {
                     match self.db_schema.column(table, field) {
                         Some(col) if !col.col_type.is_numeric() => {
@@ -3309,24 +3331,42 @@ impl<'a> Checker<'a> {
                                 span,
                                 FUSE_AGG_TYPE_MISMATCH,
                                 format!(
-                                    "`.sum()` requires a numeric column, but `{}` on table `{}` is not numeric",
-                                    field, table
+                                    "`.{}()` requires a numeric column, but `{}` on table `{}` is not numeric",
+                                    name.name, field, table
                                 ),
                             );
                             Ty::Unknown
                         }
                         Some(col) => {
-                            if col.col_type == crate::sema::db_schema::SqlColType::Real {
+                            if Self::has_group_by_in_chain(base) {
+                                grouped_ret_ty
+                            } else if name.name == "avg"
+                                || col.col_type == crate::sema::db_schema::SqlColType::Real
+                            {
                                 Ty::Float
                             } else {
                                 Ty::Int
                             }
                         }
                         // Column not found in schema — conservative: accept both Int and Float.
-                        None => Ty::Unknown,
+                        None => {
+                            if Self::has_group_by_in_chain(base) {
+                                grouped_ret_ty
+                            } else if name.name == "avg" {
+                                Ty::Float
+                            } else {
+                                Ty::Unknown
+                            }
+                        }
                     }
                 } else {
-                    Ty::Unknown
+                    if Self::has_group_by_in_chain(base) {
+                        grouped_ret_ty
+                    } else if name.name == "avg" {
+                        Ty::Float
+                    } else {
+                        Ty::Unknown
+                    }
                 };
                 // Type-check the field arg.
                 if let Some(first) = args.first() {

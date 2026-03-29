@@ -74,6 +74,9 @@ fn count_by_status() -> List<Map<String, Int>>:
 
 fn sum_by_status() -> List<Map<String, String>>:
   return db.from("orders").group_by(["status"]).sum("amount")
+
+fn avg_by_status() -> List<Map<String, String>>:
+  return db.from("orders").group_by(["status"]).avg("amount")
 "#
 }
 
@@ -222,6 +225,53 @@ fn sum_grouped_by_status() {
     }
     assert_eq!(sums.get("open"), Some(&300), "expected open sum = 300");
     assert_eq!(sums.get("closed"), Some(&50), "expected closed sum = 50");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn avg_grouped_by_status() {
+    let _env_guard = ENV_LOCK.lock().expect("lock env guard");
+    let (mut interp, dir) = make_interp("avg_by_status");
+    let result = interp
+        .call_function_with_named_args("avg_by_status", &HashMap::new())
+        .expect("avg_by_status failed");
+    let Value::List(rows) = result else {
+        panic!("expected list of group rows, got {result:?}");
+    };
+    assert_eq!(rows.len(), 2, "expected 2 groups (open, closed)");
+
+    let mut avgs: HashMap<String, f64> = HashMap::new();
+    for row in &rows {
+        let Value::Map(map) = row else {
+            panic!("expected row to be a map, got {row:?}");
+        };
+        let status = map
+            .iter()
+            .find(|(k, _)| k.ends_with("status"))
+            .map(|(_, v)| match v {
+                Value::String(s) => s.clone(),
+                other => panic!("expected string status, got {other:?}"),
+            })
+            .expect("row missing status field");
+        let avg = map
+            .iter()
+            .find(|(k, _)| k == &"avg" || k.ends_with("avg"))
+            .map(|(_, v)| match v {
+                Value::Float(n) => *n,
+                Value::Int(n) => *n as f64,
+                other => panic!("expected numeric avg, got {other:?}"),
+            })
+            .expect("row missing avg field");
+        avgs.insert(status, avg);
+    }
+    assert!(
+        (avgs.get("open").copied().unwrap_or_default() - 150.0).abs() < 0.01,
+        "expected open avg = 150, got {avgs:?}"
+    );
+    assert!(
+        (avgs.get("closed").copied().unwrap_or_default() - 50.0).abs() < 0.01,
+        "expected closed avg = 50, got {avgs:?}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 

@@ -663,8 +663,8 @@ Compile-time sugar affecting HTML builtins:
 - attribute shorthand (`div(class=expr)`) lowers to attrs maps
 - comma-separated HTML attrs and map-literal HTML attrs are compile-time parser errors
   (`FUSE_HTML_ATTR_COMMA`, `FUSE_HTML_ATTR_MAP`); runtime semantics are unchanged
-- component slot fills (`header: "value"` in the indented call body) lower to a `Map<String, String>`
-  argument passed as the third implicit parameter `slot` of the component function; slot fills are
+- component slot fills (`header: "value"` in the indented call body) lower to a map keyed by slot
+  name and passed as the third implicit parameter `slot` of the component function; slot fills are
   evaluated eagerly at call time, not lazily
 - slot default values declared as `slot Name: Type = expr` in the component body are injected into the
   `slot` map at call time for any slot not provided by the caller, before the component body executes
@@ -683,8 +683,11 @@ fallback behavior.
 - `time.*` calls require `requires time`
 - `crypto.*` calls require `requires crypto`
 - calls to imported module functions require the caller to declare the callee module's capabilities
+- calls to imported components require the caller to declare the callee component module's capabilities
 - `transaction:` blocks require `requires db`, forbid non-`db` module capabilities, and reject
   non-`db` capability usage inside the block
+- component calls outside `app`, `service`, or `component` HTML-rendering context emit
+  `FUSE_COMPONENT_WRONG_CONTEXT` during semantic analysis
 - `--strict-architecture` enables additional compile-time checks:
   - capability purity (no unused declared capabilities)
   - cross-layer import-cycle rejection
@@ -735,9 +738,11 @@ Query builder methods (immutable style; each returns a new `Query`):
 
 Typed query constraints:
 
-- typed query forms are valid only on `one<T>()` and `all<T>()`
+- typed query forms are valid only on `one<T>()`, `all<T>()`, and grouped `count_into<T>()`
 - the type argument must be a declared `type`
-- typed query forms require `select([...])` with string-literal columns before `one<T>()`/`all<T>()`
+- typed query reads require `select([...])` with string-literal columns before `one<T>()`/`all<T>()`
+- `count_into<T>()` requires a preceding `group_by([...])` call and a target type containing
+  `count: Int` plus every group-by field
 - selected column names must match the target type field names at compile time
 - qualified column names are matched by their final segment (`users.id` -> `id`) during typed
   field validation
@@ -749,15 +754,18 @@ Join query methods:
 
 - `Query.join(table, left_col, right_col)` emits `INNER JOIN table ON left_col = right_col`
 - `Query.left_join(table, left_col, right_col)` emits `LEFT JOIN table ON left_col = right_col`
-- Join methods may be chained before `.select([...]).all()` / `.one()`
+- Join methods may be chained before untyped `.all()` / `.one()` or typed `.all<T>()` / `.one<T>()`
 - Column references use the form `table.column` (string literals)
 
 Aggregation methods:
 
 - `Query.group_by([fields])` adds a `GROUP BY` clause; returns modified `Query`
 - `Query.count()` executes `COUNT(*)` and returns `Int`; after `group_by`, returns `List<Map<String, Int>>`
-- `Query.sum(field)` executes `SUM(field)` and returns the column's numeric value (`Int` or `Float`)
-- `Query.avg(field)` executes `AVG(field)` and always returns `Float`
+- `Query.count_into<T>()` executes grouped `COUNT(*)` and projects rows into `T`
+- `Query.sum(field)` executes `SUM(field)`; without `group_by`, returns the column's numeric value
+  (`Int` or `Float`), and after `group_by`, returns grouped row maps
+- `Query.avg(field)` executes `AVG(field)`; without `group_by`, returns `Float`, and after
+  `group_by`, returns grouped row maps
 - Aggregation functions without a preceding `group_by` return a scalar value
 
 `@raw_query` annotation:

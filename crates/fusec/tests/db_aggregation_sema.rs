@@ -78,7 +78,7 @@ fn chained_group_by_avg_has_no_diagnostics() {
     let src = r#"
 requires db
 
-fn avg_by_category() -> Float:
+fn avg_by_category() -> List<Map<String, String>>:
   return db.from("items").group_by(["category"]).avg("price")
 "#;
     let diags = analyze(src, "group_by_avg");
@@ -162,6 +162,19 @@ fn sum_on_text_column_emits_agg_type_mismatch() {
     assert!(
         codes.contains(&"FUSE_AGG_TYPE_MISMATCH"),
         "expected FUSE_AGG_TYPE_MISMATCH for sum on text column, got: {diags:?}"
+    );
+}
+
+#[test]
+fn avg_on_text_column_emits_agg_type_mismatch() {
+    let src = with_migration(
+        "fn total() -> Float:\n  return db.from(\"orders\").avg(\"status\")\n",
+    );
+    let diags = analyze(&src, "avg_text_col");
+    let codes: Vec<_> = diags.iter().filter_map(|d| d.code.as_deref()).collect();
+    assert!(
+        codes.contains(&"FUSE_AGG_TYPE_MISMATCH"),
+        "expected FUSE_AGG_TYPE_MISMATCH for avg on text column, got: {diags:?}"
     );
 }
 

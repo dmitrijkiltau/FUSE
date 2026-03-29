@@ -276,19 +276,23 @@ Notes:
   (`aria_label` -> `aria-label`, `data_view` -> `data-view`).
 - Postfix chains can continue across line breaks when the next token is a postfix continuation
   (`(`, `.`, `[`, `?`, `?!`), so long call/member/index chains can be wrapped line-by-line.
-- Call-site type arguments are supported only for typed query reads:
-  `db.from(...).select([...]).one<T>()` and `.all<T>()`.
+- Call-site type arguments are supported only for typed query reads and grouped-count projection:
+  `db.from(...).select([...]).one<T>()`, `.all<T>()`, and `.group_by([...]).count_into<T>()`.
 - Typed-query compiler diagnostics use codes `FUSE_TYPED_QUERY_CALL`,
   `FUSE_TYPED_QUERY_TYPE_ARG`, `FUSE_TYPED_QUERY_SELECT`, and
   `FUSE_TYPED_QUERY_FIELD_MISMATCH` in JSON diagnostics output.
 - Join queries: `db.from(table).join(table2, left_col, right_col)` emits `INNER JOIN`;
   `.left_join(table2, left_col, right_col)` emits `LEFT JOIN`. Both take the joined table
   name and the two column references as positional string arguments. Join methods may be
-  chained. No other join types are supported in v1.2; attempts to use `outer`, `cross`, or
+  chained. Untyped `.all()` / `.one()` remain valid and return row maps; when a typed
+  projection is used via `.all<T>()` / `.one<T>()`, `T` must be a declared `type`.
+  No other join types are supported in v1.2; attempts to use `outer`, `cross`, or
   `self` joins produce `FUSE_JOIN_UNSUPPORTED_TYPE`.
 - Aggregations: `.group_by([fields]).count()` returns `List<Map<String, Int>>` grouped by the
-  given fields. `.sum(field)` returns the sum of a numeric column (`Int` or `Float`).
-  `.avg(field)` always returns `Float`. Aggregations without `.group_by` return a scalar.
+  given fields, and `.count_into<T>()` projects grouped counts into a declared `type` with
+  a `count: Int` field plus every group-by field. `.sum(field)` and `.avg(field)` require
+  numeric columns; without `.group_by` they return scalar numeric values, and after
+  `.group_by` they return grouped row maps that include the group fields plus the aggregate.
 - `@raw_query("justification")` annotates a `db.exec()` or `db.query()` call to suppress
   `FUSE_RAW_QUERY_UNANNOTATED`. The justification string is required and non-empty. An empty
   or missing justification produces `FUSE_RAW_QUERY_NO_JUSTIFICATION`. If the heuristic
@@ -301,8 +305,9 @@ Notes:
   (`if flag: x = 1`).
 - `HtmlBlockSuffix` also supports an inline single child expression (`span(): "FUSE"`).
 - `component Name:` declares an HTML component with implicit params `attrs: Map<String,String>`,
-  `children: List<Html>`, and `slot: Map<String,String>`; its body must return `Html`. Components
-  are called like functions and accept the same HTML attribute shorthand as built-in tags.
+  `children: List<Html>`, and named slot values accessible via `slot.Name`; its body must return
+  `Html`. Components are called like functions and accept the same HTML attribute shorthand as
+  built-in tags.
 - `slot Name: Type` declares a named slot inside a component body. Slots are bound to the
   implicit `slot` map parameter and accessed as `slot.Name` within the component body.
   Slots without a default value are required at call sites; missing required slots produce
@@ -312,6 +317,10 @@ Notes:
   (not HTML children). HTML attributes go inside `()`. Slot fill values are evaluated at call time
   (eagerly), not lazily. Default slot values are injected into the slot map at call time for any
   slot not provided by the caller.
+- Calls to imported components require the caller to declare every capability required by the
+  callee component's module; missing capabilities produce `FUSE_COMPONENT_CAPABILITY_MISSING`.
+- Component calls outside `app`, `service`, or `component` HTML-rendering context produce
+  `FUSE_COMPONENT_WRONG_CONTEXT`.
 - Practical component convention: use `attrs` as pass-through presentation attributes for the
   outer HTML boundary element, and read named keys from `attrs` only when the component
   intentionally documents them.

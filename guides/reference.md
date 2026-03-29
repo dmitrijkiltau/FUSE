@@ -745,6 +745,16 @@ let n = db.from("users").where("role", "=", "admin").count()
 `where` operators: `=`, `!=`, `<`, `<=`, `>`, `>=`, `like`, `in`.
 `in` expects a non-empty list and expands to `IN (?, ?, ...)`.
 
+Typed grouped counts are also available:
+
+```fuse
+type StatusCount:
+  status: String
+  count: Int
+
+let counts = db.from("orders").group_by(["status"]).count_into<StatusCount>()
+```
+
 ### Join queries
 
 ```fuse
@@ -763,6 +773,9 @@ let rows = db.from("posts")
 
 `.join(table, left_col, right_col)` emits an `INNER JOIN`.
 `.left_join(table, left_col, right_col)` emits a `LEFT JOIN`.
+Untyped `.all()` / `.one()` remain valid on joined queries and return row maps.
+When you use `.all<T>()` / `.one<T>()`, `T` must be a declared `type`; for `left_join`,
+fields coming from the right-hand table must be `Option<...>`.
 Outer, cross, and self joins are not supported in v1.2.
 
 ### Aggregations
@@ -774,6 +787,9 @@ let total = db.from("orders").count()
 # Count per group — returns List<Map<String, Int>>:
 let by_status = db.from("orders").group_by(["status"]).count()
 
+# Typed grouped count projection:
+let typed = db.from("orders").group_by(["status"]).count_into<StatusCount>()
+
 # Sum a numeric column — returns Int or Float matching column type:
 let revenue = db.from("orders").sum("amount")
 
@@ -783,6 +799,10 @@ let avg_price = db.from("items").avg("price")
 # Group then aggregate:
 let avg_by_cat = db.from("items").group_by(["category"]).avg("price")
 ```
+
+`sum` and `avg` require numeric columns. Without `group_by`, they return scalar numeric
+values. After `group_by`, they return grouped row maps containing the group fields plus
+the aggregate column.
 
 ### Transactions
 
@@ -940,6 +960,11 @@ fn home_page() -> Html:
 - Implicit params: `attrs: Map<String, String>`, `children: List<Html>`.
 - Use `attrs` as pass-through presentation attributes on the outer boundary element.
 - Use `children` as the content slot for already-rendered `Html`.
+- A component that uses capability-gated APIs must declare those capabilities, and callers
+  of imported components must declare the same capabilities; missing ones emit
+  `FUSE_COMPONENT_CAPABILITY_MISSING`.
+- Component calls must appear in an HTML rendering context (`app`, `service`, or another
+  `component`). Calling a component from a plain `fn` emits `FUSE_COMPONENT_WRONG_CONTEXT`.
 
 ### Typed slot declarations
 

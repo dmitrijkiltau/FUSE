@@ -163,6 +163,22 @@ app "TestApp":
 }
 
 #[test]
+fn slot_type_mismatch_emits_fuse_slot_type_mismatch() {
+    assert_codes_include(
+        r#"
+component Counter:
+  slot value: Int
+  return div(): children
+
+app "TestApp":
+  let page = Counter():
+    value: "nope"
+"#,
+        &["FUSE_SLOT_TYPE_MISMATCH"],
+    );
+}
+
+#[test]
 fn slot_with_default_not_required_at_call_site() {
     assert_no_diags(
         r#"
