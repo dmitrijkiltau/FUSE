@@ -45,6 +45,8 @@ const FUSE_GENERIC_CALL_TYPE_ARG: &str = "FUSE_GENERIC_CALL_TYPE_ARG";
 const FUSE_GENERIC_INFERENCE: &str = "FUSE_GENERIC_INFERENCE";
 const FUSE_WHERE_UNKNOWN_INTERFACE: &str = "FUSE_WHERE_UNKNOWN_INTERFACE";
 const FUSE_WHERE_MULTI_CONSTRAINT: &str = "FUSE_WHERE_MULTI_CONSTRAINT";
+const FUSE_FORM_BODY_CONFLICT: &str = "FUSE_FORM_BODY_CONFLICT";
+const FUSE_FORM_UNSUPPORTED_TYPE: &str = "FUSE_FORM_UNSUPPORTED_TYPE";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum TypedQuerySelectError {
@@ -708,6 +710,49 @@ impl<'a> Checker<'a> {
             if let Some(body_ty) = &route.body_type {
                 let ty = self.resolve_type_ref(body_ty);
                 self.insert_var("body", ty, false, route.span);
+            }
+            if let Some(form_ty) = &route.form_type {
+                // form and body are mutually exclusive
+                if route.body_type.is_some() {
+                    let span = route.form_span.unwrap_or(route.span);
+                    self.diags.error_with_code(
+                        span,
+                        FUSE_FORM_BODY_CONFLICT,
+                        "a route cannot declare both `form` and `body`",
+                    );
+                }
+                // T in `form T` must be a declared struct type
+                let type_name = match &form_ty.kind {
+                    crate::ast::TypeRefKind::Simple(ident) => Some(ident.name.as_str()),
+                    _ => None,
+                };
+                let is_declared_struct = type_name
+                    .map(|n| self.symbols.types.contains_key(n))
+                    .unwrap_or(false);
+                if !is_declared_struct {
+                    self.diags.error(
+                        form_ty.span,
+                        "`form T` requires T to be a declared struct type",
+                    );
+                } else if let Some(name) = type_name {
+                    // Reject List fields and nested type fields
+                    if let Some(type_info) = self.symbols.types.get(name) {
+                        for field in &type_info.fields {
+                            if !is_flat_form_field_type(&field.ty) {
+                                self.diags.error_with_code(
+                                    field.span,
+                                    FUSE_FORM_UNSUPPORTED_TYPE,
+                                    format!(
+                                        "field `{}` has an unsupported type for `form`: nested types and List are not allowed",
+                                        field.name
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
+                let ty = self.resolve_type_ref(form_ty);
+                self.insert_var("form", ty, false, route.span);
             }
             let _ = self.check_block(&route.body);
             self.current_return = prev_return;
@@ -5708,5 +5753,19 @@ fn check_aria_attr(diags: &mut crate::diag::Diagnostics, span: Span, key: &str, 
                 "`aria-pressed` value must be \"true\", \"false\", \"mixed\", or \"undefined\", got \"{val}\""
             ),
         );
+    }
+}
+
+/// Returns true if `ty` is a flat scalar type allowed as a field in `form T`.
+/// Allowed: Int, Float, Bool, String, Id, Email, Bytes (plain or Refined), and
+/// Optional<flat>.  Rejected: List, Map, Result, nested user-defined types.
+fn is_flat_form_field_type(ty: &crate::ast::TypeRef) -> bool {
+    use crate::ast::TypeRefKind;
+    const SCALARS: &[&str] = &["Int", "Float", "Bool", "String", "Id", "Email", "Bytes"];
+    match &ty.kind {
+        TypeRefKind::Simple(ident) => SCALARS.contains(&ident.name.as_str()),
+        TypeRefKind::Refined { base, .. } => SCALARS.contains(&base.name.as_str()),
+        TypeRefKind::Optional(inner) => is_flat_form_field_type(inner),
+        _ => false,
     }
 }

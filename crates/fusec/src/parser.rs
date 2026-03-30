@@ -578,6 +578,13 @@ impl<'a> Parser<'a> {
             None
         };
         let body_span = body_kw.map(|token| token.span);
+        let form_kw = self.eat_keyword(Keyword::Form);
+        let form_type = if form_kw.is_some() {
+            Some(self.parse_type_ref())
+        } else {
+            None
+        };
+        let form_span = form_kw.map(|token| token.span);
         self.expect_punct(Punct::Arrow);
         let ret_type = self.parse_type_ref();
         self.expect_punct(Punct::Colon);
@@ -588,6 +595,8 @@ impl<'a> Parser<'a> {
             path,
             body_type,
             body_span,
+            form_type,
+            form_span,
             ret_type,
             body,
             span,
@@ -1348,7 +1357,7 @@ impl<'a> Parser<'a> {
                     PatternKind::Ident(ident)
                 }
             }
-            TokenKind::Keyword(Keyword::Body) => {
+            TokenKind::Keyword(Keyword::Body) | TokenKind::Keyword(Keyword::Form) => {
                 let ident = self.expect_ident_or_body();
                 if self.eat_punct(Punct::LParen).is_some() {
                     let mut args = Vec::new();
@@ -1884,7 +1893,7 @@ impl<'a> Parser<'a> {
                     span,
                 }
             }
-            TokenKind::Ident(_) | TokenKind::Keyword(Keyword::Body) => {
+            TokenKind::Ident(_) | TokenKind::Keyword(Keyword::Body) | TokenKind::Keyword(Keyword::Form) => {
                 let ident = self.expect_ident_or_body();
                 let span = ident.span;
                 Expr {
@@ -2415,6 +2424,10 @@ impl<'a> Parser<'a> {
             },
             TokenKind::Keyword(Keyword::Body) => Ident {
                 name: "body".to_string(),
+                span: tok.span,
+            },
+            TokenKind::Keyword(Keyword::Form) => Ident {
+                name: "form".to_string(),
                 span: tok.span,
             },
             TokenKind::Keyword(Keyword::Get) => Ident {

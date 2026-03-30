@@ -233,6 +233,22 @@ impl<'a> OpenApiBuilder<'a> {
                 JsonValue::Bool(!is_optional_type(body_ty)),
             );
             op.insert("requestBody".to_string(), JsonValue::Object(body));
+        } else if let Some(form_ty) = &route.form_type {
+            let mut body = BTreeMap::new();
+            let schema = self.schema_for_request_body_type(unit, form_ty);
+            let mut content = BTreeMap::new();
+            let mut form_entry = BTreeMap::new();
+            form_entry.insert("schema".to_string(), schema);
+            content.insert(
+                "application/x-www-form-urlencoded".to_string(),
+                JsonValue::Object(form_entry),
+            );
+            body.insert("content".to_string(), JsonValue::Object(content));
+            body.insert(
+                "required".to_string(),
+                JsonValue::Bool(!is_optional_type(form_ty)),
+            );
+            op.insert("requestBody".to_string(), JsonValue::Object(body));
         }
 
         let mut responses = BTreeMap::new();

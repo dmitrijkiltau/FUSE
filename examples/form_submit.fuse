@@ -1,0 +1,24 @@
+# Form submission example — used by form_runtime tests
+
+requires network
+
+config App:
+  port: Int = 3000
+
+type NoteCreate:
+  title: String
+  done: Bool
+
+type NoteUpdate:
+  title: String
+  count: Int
+
+service Forms at "/api":
+  post "/notes" form NoteCreate -> String:
+    return form.title
+
+  post "/notes/update" form NoteUpdate -> String:
+    return form.title
+
+app "form_submit":
+  serve(App.port)

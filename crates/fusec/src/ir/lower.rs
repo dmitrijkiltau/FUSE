@@ -669,6 +669,13 @@ impl<'a> Lowerer<'a> {
                 };
                 builder.declare_param(&ident);
             }
+            if route.form_type.is_some() {
+                let ident = Ident {
+                    name: "form".to_string(),
+                    span: Span::default(),
+                };
+                builder.declare_param(&ident);
+            }
             builder.lower_block(&route.body);
             builder.ensure_return();
             let (func, errors, extra) = builder.finish();
@@ -682,6 +689,14 @@ impl<'a> Lowerer<'a> {
                 path: route.path.value.clone(),
                 params,
                 body_type: route.body_type.as_ref().map(|ty| {
+                    canonicalize_predicate_names_in_type_ref(
+                        ty,
+                        self.module_id,
+                        self.import_items,
+                        self.fn_decls.as_ref(),
+                    )
+                }),
+                form_type: route.form_type.as_ref().map(|ty| {
                     canonicalize_predicate_names_in_type_ref(
                         ty,
                         self.module_id,
