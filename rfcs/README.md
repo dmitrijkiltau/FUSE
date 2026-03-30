@@ -37,3 +37,7 @@ See `CONTRIBUTING.md` for criteria on when RFCs are required.
 - `0008-query-builder-depth.md` (`Implemented`)
 - `0009-raw-query-annotation.md` (`Implemented`)
 - `0010-component-boundary-contracts.md` (`Implemented`)
+- `0011-form-keyword.md` (`Proposed`)
+- `0012-form-openapi.md` (`Proposed`)
+- `0013-std-htmx-module.md` (`Proposed`)
+- `0014-no-openapi-annotation.md` (`Proposed`)
