@@ -1,0 +1,34 @@
+# htmx_inspect.fuse — used by htmx_module runtime tests (inspection functions)
+
+requires network
+
+import Htmx from "std:htmx"
+
+config App:
+  port: Int = 3000
+
+service HtmxInspect at "/inspect":
+  get "/is_request" -> String:
+    if Htmx.is_request():
+      return "yes"
+    return "no"
+
+  get "/is_boosted" -> String:
+    if Htmx.is_boosted():
+      return "yes"
+    return "no"
+
+  get "/target" -> String:
+    return Htmx.target() ?? "null"
+
+  get "/trigger_id" -> String:
+    return Htmx.trigger_id() ?? "null"
+
+  get "/trigger_name" -> String:
+    return Htmx.trigger_name() ?? "null"
+
+  get "/current_url" -> String:
+    return Htmx.current_url() ?? "null"
+
+app "htmx_inspect":
+  serve(App.port)

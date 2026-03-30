@@ -35,6 +35,55 @@ const FUSE_TYPE_DERIVE_BASE: &str = "FUSE_TYPE_DERIVE_BASE";
 const FUSE_TYPE_DERIVE_FIELD: &str = "FUSE_TYPE_DERIVE_FIELD";
 const FUSE_SYMBOL_DUPLICATE: &str = "FUSE_SYMBOL_DUPLICATE";
 
+const STD_HTMX_MODULE: &str = r#"
+requires network
+
+fn is_request() -> Bool:
+  return (request.header("hx-request") ?? "") == "true"
+
+fn is_boosted() -> Bool:
+  return (request.header("hx-boosted") ?? "") == "true"
+
+fn target() -> String?:
+  return request.header("hx-target")
+
+fn trigger_id() -> String?:
+  return request.header("hx-trigger")
+
+fn trigger_name() -> String?:
+  return request.header("hx-trigger-name")
+
+fn current_url() -> String?:
+  return request.header("hx-current-url")
+
+fn trigger(event: String):
+  response.header("HX-Trigger", event)
+
+fn trigger_with(event: String, payload: String):
+  if json.is_valid(payload):
+    response.header("HX-Trigger", "{\"${event}\": ${payload}}")
+  else:
+    log("warn", "Htmx.trigger_with: payload is not valid JSON; call has no effect")
+
+fn redirect(url: String):
+  response.header("HX-Redirect", url)
+
+fn push_url(url: String):
+  response.header("HX-Push-Url", url)
+
+fn replace_url(url: String):
+  response.header("HX-Replace-Url", url)
+
+fn refresh():
+  response.header("HX-Refresh", "true")
+
+fn retarget(selector: String):
+  response.header("HX-Retarget", selector)
+
+fn reswap(mode: String):
+  response.header("HX-Reswap", mode)
+"#;
+
 const STD_ERROR_MODULE: &str = r#"
 type Error:
   code: String
@@ -185,6 +234,9 @@ pub enum ImportPathKind {
 
 pub fn classify_import_path(raw: &str) -> ImportPathKind {
     if raw == "std.Error" || raw == "<std.Error>" {
+        return ImportPathKind::Module;
+    }
+    if raw == "std:htmx" || raw == "<std:htmx>" {
         return ImportPathKind::Module;
     }
     classify_path_extension(Path::new(raw))
@@ -903,14 +955,21 @@ impl ModuleLoader {
     }
 
     fn load_std_module(&mut self, name: &str, span: Span) -> Option<ModuleId> {
-        if name != "std.Error" && name != "<std.Error>" {
-            return None;
+        if name == "std.Error" || name == "<std.Error>" {
+            let path = std_error_virtual_path();
+            if let Some(id) = self.by_path.get(&path) {
+                return Some(*id);
+            }
+            return self.load_module(&path, Some(STD_ERROR_MODULE), span);
         }
-        let path = std_error_virtual_path();
-        if let Some(id) = self.by_path.get(&path) {
-            return Some(*id);
+        if name == "std:htmx" || name == "<std:htmx>" {
+            let path = std_htmx_virtual_path();
+            if let Some(id) = self.by_path.get(&path) {
+                return Some(*id);
+            }
+            return self.load_module(&path, Some(STD_HTMX_MODULE), span);
         }
-        self.load_module(&path, Some(STD_ERROR_MODULE), span)
+        None
     }
 
     fn load_asset(
@@ -989,6 +1048,9 @@ impl ModuleLoader {
         if is_std_error_virtual_path(path) {
             return std_error_virtual_path();
         }
+        if is_std_htmx_virtual_path(path) {
+            return std_htmx_virtual_path();
+        }
         if let Ok(canon) = path.canonicalize() {
             canon
         } else {
@@ -1037,6 +1099,17 @@ fn is_std_error_virtual_path(path: &Path) -> bool {
         return true;
     }
     matches!(path.file_name(), Some(name) if name == OsStr::new("<std.Error>"))
+}
+
+pub fn std_htmx_virtual_path() -> PathBuf {
+    PathBuf::from("<std:htmx>")
+}
+
+pub fn is_std_htmx_virtual_path(path: &Path) -> bool {
+    if path.to_string_lossy() == "<std:htmx>" {
+        return true;
+    }
+    matches!(path.file_name(), Some(name) if name == OsStr::new("<std:htmx>"))
 }
 
 fn asset_import_form_message() -> &'static str {

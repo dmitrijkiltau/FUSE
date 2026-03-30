@@ -47,6 +47,7 @@ const FUSE_WHERE_UNKNOWN_INTERFACE: &str = "FUSE_WHERE_UNKNOWN_INTERFACE";
 const FUSE_WHERE_MULTI_CONSTRAINT: &str = "FUSE_WHERE_MULTI_CONSTRAINT";
 const FUSE_FORM_BODY_CONFLICT: &str = "FUSE_FORM_BODY_CONFLICT";
 const FUSE_FORM_UNSUPPORTED_TYPE: &str = "FUSE_FORM_UNSUPPORTED_TYPE";
+const FUSE_HTMX_WRONG_CONTEXT: &str = "FUSE_HTMX_WRONG_CONTEXT";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum TypedQuerySelectError {
@@ -1119,11 +1120,29 @@ impl<'a> Checker<'a> {
                     }
                 });
                 if let Some(module_id) = imported_module_fn {
-                    self.require_module_capabilities_for_call(
-                        span,
-                        module_id,
-                        &format!("{}.{}", base_ident.name, name.name),
-                    );
+                    let is_htmx = self
+                        .module_paths
+                        .get(&module_id)
+                        .map(|p| crate::loader::is_std_htmx_virtual_path(p))
+                        .unwrap_or(false);
+                    if is_htmx {
+                        if !self.declared_capabilities.contains(&crate::ast::Capability::Network) {
+                            self.diags.error_with_code(
+                                span,
+                                FUSE_HTMX_WRONG_CONTEXT,
+                                format!(
+                                    "Htmx.{} requires `requires network`; Htmx functions are only valid in HTTP route handler scope",
+                                    name.name
+                                ),
+                            );
+                        }
+                    } else {
+                        self.require_module_capabilities_for_call(
+                            span,
+                            module_id,
+                            &format!("{}.{}", base_ident.name, name.name),
+                        );
+                    }
                 }
                 let imported_module_component = self.modules.get(&base_ident.name).and_then(|link| {
                     if link.exports.components.contains(&name.name) {

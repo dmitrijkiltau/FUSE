@@ -2116,6 +2116,17 @@ impl Interpreter {
                     .map_err(|msg| ExecError::Runtime(format!("invalid json: {msg}")))?;
                 Ok(self.json_to_value(&json))
             }
+            "json.is_valid" => {
+                let text = match args.get(0) {
+                    Some(Value::String(text)) => text.clone(),
+                    _ => {
+                        return Err(ExecError::Runtime(
+                            "json.is_valid expects a string argument".to_string(),
+                        ));
+                    }
+                };
+                Ok(Value::Bool(rt_json::decode(&text).is_ok()))
+            }
             "http.request" | "http.get" | "http.post" => {
                 let builtin = match name {
                     "http.request" => crate::http_client::HttpBuiltin::Request,
@@ -4247,7 +4258,7 @@ impl Interpreter {
                 _ => Err(ExecError::Runtime(format!("unknown db method {field}"))),
             },
             Value::Builtin(name) if name == "json" => match field {
-                "encode" | "decode" => Ok(Value::Builtin(format!("json.{field}"))),
+                "encode" | "decode" | "is_valid" => Ok(Value::Builtin(format!("json.{field}"))),
                 _ => Err(ExecError::Runtime(format!("unknown json method {field}"))),
             },
             Value::Builtin(name) if name == "html" => match field {
