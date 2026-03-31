@@ -217,6 +217,9 @@ pub(crate) fn collect_qualified_refs(program: &Program) -> Vec<QualifiedNameRef>
                     if let Some(body) = &route.body_type {
                         collect_qualified_type_ref(body, &mut out);
                     }
+                    if let Some(form) = &route.form_type {
+                        collect_qualified_type_ref(form, &mut out);
+                    }
                     collect_qualified_block(&route.body, &mut out);
                 }
             }
@@ -1008,6 +1011,9 @@ impl<'a> IndexBuilder<'a> {
             if let Some(body_ty) = &route.body_type {
                 self.visit_type_ref(body_ty);
             }
+            if let Some(form_ty) = &route.form_type {
+                self.visit_type_ref(form_ty);
+            }
             self.enter_scope();
             if let Some(body_ty) = &route.body_type {
                 let detail = format!("param body: {}", self.type_ref_text(body_ty));
@@ -1021,6 +1027,19 @@ impl<'a> IndexBuilder<'a> {
                     container.clone(),
                 );
                 self.insert_local("body", def_id);
+            }
+            if let Some(form_ty) = &route.form_type {
+                let detail = format!("param form: {}", self.type_ref_text(form_ty));
+                let span = route.form_span.unwrap_or(form_ty.span);
+                let def_id = self.define_span_decl_with_container(
+                    span,
+                    "form".to_string(),
+                    SymbolKind::Param,
+                    detail,
+                    None,
+                    container.clone(),
+                );
+                self.insert_local("form", def_id);
             }
             self.visit_block_body(&route.body);
             self.exit_scope();

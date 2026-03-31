@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use fuse_rt::json::JsonValue;
 use fusec::ast::{
     Block, CallArg, Capability, ConfigDecl, Expr, ExprKind, ImportDecl, ImportSpec, Item, Literal,
-    Program, Stmt, StmtKind, TypeRef, TypeRefKind,
+    Program, RouteDecl, Stmt, StmtKind, TypeRef, TypeRefKind,
 };
 use fusec::diag::Level;
 use fusec::frontend::html_shorthand::{HTML_ATTR_COMMA_DIAG_CODE, HTML_ATTR_MAP_DIAG_CODE};
@@ -585,6 +585,49 @@ pub(crate) fn handle_code_action(
                     let key = format!("quickfix:{title}:{}:{}", span.start, span.end);
                     if seen.insert(key) {
                         actions.push(code_action_json(title, "quickfix", edit));
+                    }
+                }
+            }
+        }
+
+        if diag.code.as_deref() == Some("FUSE_FORM_BODY_CONFLICT") {
+            if let Some(span) = diag.span {
+                if let Some(route) = find_route_containing_span(&program, span) {
+                    if let (Some(form_span), Some(form_ty), Some(body_span), Some(body_ty)) = (
+                        route.form_span,
+                        &route.form_type,
+                        route.body_span,
+                        &route.body_type,
+                    ) {
+                        let form_remove_span =
+                            Span::new(form_span.start, skip_trailing_ws(&text, form_ty.span.end));
+                        let edit = workspace_edit_with_single_span(
+                            &uri,
+                            &text,
+                            form_remove_span,
+                            "",
+                        );
+                        let title = "Remove `form` clause";
+                        let key = format!("quickfix:{title}:{}:{}", span.start, span.end);
+                        if seen.insert(key) {
+                            actions.push(code_action_json(title, "quickfix", edit));
+                        }
+
+                        let body_remove_span = Span::new(
+                            body_span.start,
+                            skip_trailing_ws(&text, body_ty.span.end),
+                        );
+                        let edit = workspace_edit_with_single_span(
+                            &uri,
+                            &text,
+                            body_remove_span,
+                            "",
+                        );
+                        let title = "Remove `body` clause";
+                        let key = format!("quickfix:{title}:{}:{}", span.start, span.end);
+                        if seen.insert(key) {
+                            actions.push(code_action_json(title, "quickfix", edit));
+                        }
                     }
                 }
             }
@@ -1959,6 +2002,33 @@ fn render_import_path(path: &str) -> String {
         return format!("\"{}\"", path);
     }
     path.to_string()
+}
+
+/// Returns a reference to the route whose span contains `span`, if any.
+fn find_route_containing_span<'a>(
+    program: &'a Program,
+    span: Span,
+) -> Option<&'a RouteDecl> {
+    for item in &program.items {
+        if let Item::Service(svc) = item {
+            for route in &svc.routes {
+                if span_contains(route.span, span.start) {
+                    return Some(route);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Returns the offset past any immediately following ASCII whitespace (spaces/tabs).
+/// Used to include the trailing space when removing a clause like `form MyType `.
+fn skip_trailing_ws(text: &str, mut offset: usize) -> usize {
+    let bytes = text.as_bytes();
+    while offset < bytes.len() && (bytes[offset] == b' ' || bytes[offset] == b'\t') {
+        offset += 1;
+    }
+    offset
 }
 
 fn workspace_edit_with_single_span(uri: &str, text: &str, span: Span, new_text: &str) -> JsonValue {

@@ -38,7 +38,7 @@ pub(crate) const SEM_NUMBER: usize = 10;
 pub(crate) const SEM_COMMENT: usize = 11;
 pub(crate) const SEM_HTML_TAG: usize = 12;
 pub(crate) const SEM_HTML_ATTRIBUTE: usize = 13;
-pub(crate) const COMPLETION_KEYWORDS: [&str; 35] = [
+pub(crate) const COMPLETION_KEYWORDS: [&str; 36] = [
     "app",
     "service",
     "at",
@@ -70,6 +70,7 @@ pub(crate) const COMPLETION_KEYWORDS: [&str; 35] = [
     "table",
     "test",
     "body",
+    "form",
     "and",
     "or",
     "without",
