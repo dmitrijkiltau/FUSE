@@ -634,6 +634,12 @@ pub(crate) fn symbol_info_json(uri: &str, text: &str, def: &SymbolDef) -> JsonVa
         "kind".to_string(),
         JsonValue::Number(def.kind.lsp_kind() as f64),
     );
+    if def.deprecated {
+        out.insert(
+            "tags".to_string(),
+            JsonValue::Array(vec![JsonValue::Number(1.0)]),
+        );
+    }
     out.insert("location".to_string(), location);
     if let Some(container) = &def.container {
         out.insert(

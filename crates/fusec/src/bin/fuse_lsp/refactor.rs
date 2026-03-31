@@ -77,6 +77,7 @@ fn symbol_kind_nav_tier(kind: SymbolKind) -> u8 {
         SymbolKind::Type | SymbolKind::Interface | SymbolKind::Enum | SymbolKind::Config => 1,
         SymbolKind::EnumVariant | SymbolKind::Field | SymbolKind::Module => 2,
         SymbolKind::Param | SymbolKind::Variable => 3,
+        SymbolKind::Route => 1,
     }
 }
 

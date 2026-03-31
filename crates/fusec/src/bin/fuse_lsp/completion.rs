@@ -2314,6 +2314,7 @@ fn completion_kind_for_symbol_kind(kind: SymbolKind) -> u32 {
         | SymbolKind::Test => 3,
         SymbolKind::Param | SymbolKind::Variable => 6,
         SymbolKind::Field => 5,
+        SymbolKind::Route => 3,
     }
 }
 
