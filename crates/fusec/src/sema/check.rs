@@ -48,6 +48,7 @@ const FUSE_WHERE_MULTI_CONSTRAINT: &str = "FUSE_WHERE_MULTI_CONSTRAINT";
 const FUSE_FORM_BODY_CONFLICT: &str = "FUSE_FORM_BODY_CONFLICT";
 const FUSE_FORM_UNSUPPORTED_TYPE: &str = "FUSE_FORM_UNSUPPORTED_TYPE";
 const FUSE_HTMX_WRONG_CONTEXT: &str = "FUSE_HTMX_WRONG_CONTEXT";
+const FUSE_ANNOTATION_WRONG_CONTEXT: &str = "FUSE_ANNOTATION_WRONG_CONTEXT";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum TypedQuerySelectError {
@@ -1191,7 +1192,13 @@ impl<'a> Checker<'a> {
     fn check_stmt(&mut self, stmt: &Stmt) -> Ty {
         // Validate @raw_query annotation if present.
         if let Some(ann) = &stmt.annotation {
-            if ann.name == "raw_query" {
+            if ann.name == "no_openapi" {
+                self.diags.error_with_code(
+                    ann.span,
+                    FUSE_ANNOTATION_WRONG_CONTEXT,
+                    "`@no_openapi` is only valid on route declarations inside a `service` block",
+                );
+            } else if ann.name == "raw_query" {
                 match &ann.arg {
                     None => {
                         self.diags.warning_with_code(

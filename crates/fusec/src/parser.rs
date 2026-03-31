@@ -12,6 +12,7 @@ use crate::span::Span;
 use crate::token::{InterpSegment, Keyword, Punct, Token, TokenKind};
 
 const FUSE_RESERVED_KEYWORD: &str = "FUSE_RESERVED_KEYWORD";
+const FUSE_ANNOTATION_NO_ARGS: &str = "FUSE_ANNOTATION_NO_ARGS";
 
 pub struct Parser<'a> {
     tokens: &'a [Token],
@@ -528,7 +529,43 @@ impl<'a> Parser<'a> {
             if self.at_dedent() || self.at_eof() {
                 break;
             }
-            routes.push(self.parse_route_decl());
+            let no_openapi = if self.at_punct(Punct::At) {
+                let ann_start = self.peek_span();
+                self.bump(); // consume `@`
+                let name_ident = self.expect_ident();
+                let has_args = if self.eat_punct(Punct::LParen).is_some() {
+                    // consume contents until matching `)`
+                    while !self.at_punct(Punct::RParen) && !self.at_newline() && !self.at_eof() {
+                        self.bump();
+                    }
+                    self.eat_punct(Punct::RParen);
+                    true
+                } else {
+                    false
+                };
+                let ann_span = ann_start.merge(self.prev_span());
+                if name_ident.name == "no_openapi" {
+                    if has_args {
+                        self.diags.error_with_code(
+                            ann_span,
+                            FUSE_ANNOTATION_NO_ARGS,
+                            "`@no_openapi` does not take arguments",
+                        );
+                    }
+                    self.consume_newlines();
+                    true
+                } else {
+                    self.diags
+                        .error(ann_span, format!("unknown route annotation `@{}`", name_ident.name));
+                    self.consume_newlines();
+                    false
+                }
+            } else {
+                false
+            };
+            let mut route = self.parse_route_decl();
+            route.no_openapi = no_openapi;
+            routes.push(route);
         }
         let end = self.expect_dedent();
         let span = name.span.merge(end);
@@ -600,6 +637,7 @@ impl<'a> Parser<'a> {
             ret_type,
             body,
             span,
+            no_openapi: false,
         }
     }
 

@@ -158,6 +158,9 @@ impl<'a> OpenApiBuilder<'a> {
                 }
 
                 for (idx, route) in service.routes.iter().enumerate() {
+                    if route.no_openapi {
+                        continue;
+                    }
                     let full_path = join_paths(&service.base_path.value, &route.path.value);
                     let (path_key, params) = normalize_route_path(&full_path);
 

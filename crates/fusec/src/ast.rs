@@ -254,6 +254,8 @@ pub struct RouteDecl {
     pub ret_type: TypeRef,
     pub body: Block,
     pub span: Span,
+    #[serde(default)]
+    pub no_openapi: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
