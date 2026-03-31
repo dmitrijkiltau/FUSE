@@ -535,6 +535,25 @@ Route path params use `{name: Type}`. Supported types for params: scalars and
 The `body` keyword binds the JSON request body to `body` in the handler. Unknown
 fields in the body are a validation error.
 
+`form` binds an `application/x-www-form-urlencoded` payload to `form` in the handler:
+
+```fuse
+type LoginForm:
+  email: String
+  remember: Bool?
+
+service Sessions at "/api":
+  post "/login" form LoginForm -> String!std.Error.Validation:
+    return form.email
+```
+
+Rules:
+- `form T` requires `T` to be a declared `type`.
+- `form` and `body` are mutually exclusive on one route.
+- `form T` supports flat scalar/refined-scalar fields plus optional forms of those fields.
+- Missing or wrong `Content-Type` returns `400 form_content_type_mismatch`.
+- Coercion and validation failures return the standard `std.Error.Validation` payload.
+
 ### Reading request context
 
 ```fuse
@@ -622,6 +641,16 @@ Rules:
 - `openapi_path` defaults to `/docs` and names the HTML docs route.
 - The raw JSON document is served at `<openapi_path>/openapi.json`.
 - The runtime only serves the built-in docs UI for `GET` requests.
+- `@no_openapi` on a route removes that route from generated OpenAPI output and the built-in docs UI.
+
+`@no_openapi` is valid only on routes inside a `service` block and does not take arguments:
+
+```fuse
+service Notes at "/":
+  @no_openapi
+  get "/notes/row" -> Html:
+    return div(): "fragment"
+```
 
 ---
 
@@ -1004,12 +1033,43 @@ Rules:
 
 ```fuse
 div(class="hero" id="main")         # space-separated, no commas
-button(aria_label="Close" type="button")   # _ → - for aria-* and data-* attrs
+button(aria_label="Close" hx_post="/notes" data_view="openapi")
 ```
+
+`_` in HTML attribute names is normalized to `-` universally, so `aria_label`,
+`hx_post`, and `data_view` render as `aria-label`, `hx-post`, and `data-view`.
 
 `aria-*` attribute names and values are validated at compile time. Unknown `aria-*`
 names, wrong bool values (`aria-hidden` only accepts `"true"` / `"false"`), and
 `aria-role` (use `role` instead) are compile-time errors.
+
+### HTMX helpers
+
+`std:htmx` provides request inspection and response header helpers for HTMX-oriented flows:
+
+```fuse
+requires network
+import Htmx from "std:htmx"
+
+service Notes at "/notes":
+  get "/" -> Html:
+    if Htmx.is_request():
+      return div(id="notes-list"): "fragment"
+    return html():
+      body():
+        div(id="notes-list" hx_get="/notes" hx_trigger="load")
+```
+
+Available functions:
+- `Htmx.is_request()`, `Htmx.is_boosted()`
+- `Htmx.target()`, `Htmx.trigger_id()`, `Htmx.trigger_name()`, `Htmx.current_url()`
+- `Htmx.trigger(...)`, `Htmx.trigger_with(...)`
+- `Htmx.redirect(...)`, `Htmx.push_url(...)`, `Htmx.replace_url(...)`
+- `Htmx.refresh()`, `Htmx.retarget(...)`, `Htmx.reswap(...)`
+
+These helpers require `requires network` and are valid only inside route handlers.
+HTMX requests are still ordinary routes; returning `Html` sets
+`Content-Type: text/html; charset=utf-8`.
 
 ### HTML builtins
 

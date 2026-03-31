@@ -121,7 +121,15 @@ Completed in `0.9.0`:
 7. DB layer boundary-first upgrades (typed query row decoding via `.all<T>()`/`.one<T>()`,
    `upsert`, migration namespace isolation by `(package, name)`)
 
-Next priorities (post-`0.9.0`):
+Completed in `1.3.0`:
+
+1. HTMX integration without a separate runtime mode:
+   `form` route binding, `std:htmx` request/response helpers, and `@no_openapi`.
+2. HTML DSL follow-through for HTMX-oriented server rendering:
+   universal `_` -> `-` attribute normalization and documented `hx_*` passthrough.
+3. Guide/spec expansion for server-rendered fragment patterns and HTMX-oriented service structure.
+
+Next priorities (post-`1.3.0`):
 
 1. Broaden component/UI ergonomics while keeping the static boundary model strict.
 2. Continue package/dependency workflow evolution for publishable multi-package repos.
