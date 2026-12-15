@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="$ROOT/dist"
+source "$ROOT/scripts/lib/zip_read.sh"
 
 PLATFORM=""
 ARCHIVE=""
@@ -80,7 +81,7 @@ cleanup() {
 trap cleanup EXIT
 
 if [[ "$ARCHIVE" == *.zip ]]; then
-  unzip -Z1 "$ARCHIVE" >"$LIST_FILE"
+  zip_list "$ARCHIVE" >"$LIST_FILE"
 else
   tar -tzf "$ARCHIVE" >"$LIST_FILE"
 fi
@@ -99,7 +100,7 @@ assert_entry "LICENSE"
 assert_entry "README.txt"
 
 if [[ "$ARCHIVE" == *.zip ]]; then
-  unzip -p "$ARCHIVE" "AOT_BUILD_INFO.txt" >"$INFO_FILE"
+  zip_cat "$ARCHIVE" "AOT_BUILD_INFO.txt" >"$INFO_FILE"
 else
   tar -xOf "$ARCHIVE" "AOT_BUILD_INFO.txt" >"$INFO_FILE"
 fi
