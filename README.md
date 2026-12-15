@@ -58,13 +58,13 @@ The runtime applies those contracts at boundaries instead of requiring repeated 
 
 ## Status
 
-FUSE `v1.0.x` is the current stable line. `v1.0.0` freezes the additive `0.9.x` surface and does
-not require language or runtime source changes from `0.9.x` projects.
+FUSE `v1.3.x` is the current stable line. `v1.0.0` froze the additive `0.9.x` surface, and later
+`1.x` minor releases only add to it. Release notes are in `CHANGELOG.md`.
 
 Compatibility is defined by documented behavior in `spec/fls.md`, `spec/runtime.md`, `governance/scope.md`, and
 `governance/VERSIONING_POLICY.md`.
 Historical upgrade guidance is in:
-`guides/migrations/0.9-to-1.0.md` for the current major upgrade and `guides/migrations/0.8-to-0.9.md`
+`guides/migrations/0.9-to-1.0.md` for the `1.0` upgrade and `guides/migrations/0.8-to-0.9.md`
 for older projects.
 
 ## Requirements
@@ -197,6 +197,35 @@ Modules with `requires network` can also issue outbound HTTP requests:
 The outbound client supports both `http://` and validated `https://` URLs.
 
 → `spec/runtime.md` § HTTP client for status codes, TLS behavior, timeout defaults, header rules, redirect policy, and response/error shapes.
+
+## Forms, HTMX, and route annotations
+
+Routes can bind `application/x-www-form-urlencoded` bodies with `form T`, which validates like
+`body T`. `std:htmx` exposes `HX-*` request inspection and response directives, and `@no_openapi`
+keeps a route out of OpenAPI output and the built-in UI:
+
+```fuse
+requires network
+
+import Htmx from "std:htmx"
+
+type NoteForm:
+  title: String(1..80)
+
+service Notes at "/notes":
+  @no_openapi
+  post "/" form NoteForm -> Html:
+    if Htmx.is_request():
+      Htmx.trigger("note-saved")
+    return div():
+      html.text(form.title)
+
+app "notes":
+  serve(3000)
+```
+
+→ `guides/htmx.md` for page/fragment patterns and the `std:htmx` API, and `examples/notes-htmx/`
+for a complete application.
 
 ## Strict architecture mode
 
@@ -487,7 +516,7 @@ cosign verify-blob \
 | `crates/fuse` | Package-oriented CLI wrapper |
 | `crates/fuse-rt` | Shared runtime library |
 | `examples/` | Sample programs and packages |
-| `guides/` | GitHub-facing guide markdown (generated + migration docs) |
+| `guides/` | GitHub-facing guides and migration docs (hand-maintained) |
 | `tools/vscode/` | VS Code extension (syntax highlighting + LSP client) |
 | `spec/` | Normative language/runtime contracts |
 | `ops/` | Release/incident contracts |
@@ -510,8 +539,11 @@ If two documents disagree, defer to the owning document listed for that tier.
 | Document | Scope |
 |---|---|
 | `guides/onboarding.md` | Onboarding walkthrough |
-| `guides/reference.md` | Generated developer reference |
+| `guides/boundary-contracts.md` | Boundary contracts guide |
+| `guides/reference.md` | Developer reference |
+| `guides/htmx.md` | HTMX patterns and `std:htmx` usage |
 | `guides/migrations/0.8-to-0.9.md` | Migration guide for `0.8.x -> 0.9.0` |
+| `guides/migrations/0.9-to-1.0.md` | Migration guide for `0.9.x -> 1.0.0` |
 
 ### Operations contracts
 
