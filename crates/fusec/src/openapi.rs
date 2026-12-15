@@ -255,16 +255,24 @@ impl<'a> OpenApiBuilder<'a> {
         }
 
         let mut responses = BTreeMap::new();
-        let ok_schema = self.schema_for_response(unit, &route.ret_type);
+        // `Html` routes respond with `text/html`; everything else is JSON.
+        let (ok_media_type, ok_schema) = if returns_html(&route.ret_type) {
+            let schema =
+                BTreeMap::from([("type".to_string(), JsonValue::String("string".to_string()))]);
+            ("text/html", JsonValue::Object(schema))
+        } else {
+            let schema = self.schema_for_response(unit, &route.ret_type);
+            ("application/json", schema)
+        };
         let mut ok = BTreeMap::new();
         ok.insert(
             "description".to_string(),
             JsonValue::String("OK".to_string()),
         );
         let mut ok_content = BTreeMap::new();
-        let mut ok_json = BTreeMap::new();
-        ok_json.insert("schema".to_string(), ok_schema);
-        ok_content.insert("application/json".to_string(), JsonValue::Object(ok_json));
+        let mut ok_media = BTreeMap::new();
+        ok_media.insert("schema".to_string(), ok_schema);
+        ok_content.insert(ok_media_type.to_string(), JsonValue::Object(ok_media));
         ok.insert("content".to_string(), JsonValue::Object(ok_content));
         responses.insert("200".to_string(), JsonValue::Object(ok));
 
@@ -596,6 +604,18 @@ impl<'a> OpenApiBuilder<'a> {
             .cloned()
             .unwrap_or_else(|| format!("module{module_id}"));
         format!("{label}.{name}")
+    }
+}
+
+/// Whether a route's success value is `Html`, including `Html!E` and `Result<Html, E>`.
+fn returns_html(ty: &TypeRef) -> bool {
+    match &ty.kind {
+        TypeRefKind::Simple(ident) => ident.name == "Html",
+        TypeRefKind::Result { ok, .. } => returns_html(ok),
+        TypeRefKind::Generic { base, args } if base.name == "Result" => {
+            args.first().is_some_and(returns_html)
+        }
+        _ => false,
     }
 }
 

@@ -317,8 +317,11 @@ Notes:
   Slot value types are checked against declarations; mismatches produce `FUSE_SLOT_TYPE_MISMATCH`.
 - At component call sites, `IDENT ":" Expr` lines in the indented body are parsed as slot fills
   (not HTML children). HTML attributes go inside `()`. Slot fill values are evaluated at call time
-  (eagerly), not lazily. Default slot values are injected into the slot map at call time for any
-  slot not provided by the caller.
+  (eagerly), not lazily. A slot that is not provided (or is `null`) takes its default, which is
+  evaluated in the scope of the component's own module when the component runs.
+- Slots may have any type, and each slot is checked against its own declaration.
+- Imported components, referenced by name or as `Module.Component`, accept the same attributes,
+  children, and slot fills as local ones.
 - Calls to imported components require the caller to declare every capability required by the
   callee component's module; missing capabilities produce `FUSE_COMPONENT_CAPABILITY_MISSING`.
 - Component calls outside `app`, `service`, `component`, or `fn ... -> Html` HTML-rendering context produce

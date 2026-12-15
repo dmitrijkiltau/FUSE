@@ -842,29 +842,50 @@ impl<'a> Checker<'a> {
         });
     }
 
+    /// Resolves a callee to the component it names: (defining module, name, label).
+    fn resolve_component(&self, callee: &Expr) -> Option<(ModuleId, String, String)> {
+        match &callee.kind {
+            ExprKind::Ident(ident) => {
+                let name = ident.name.clone();
+                if self.symbols.components.contains_key(&name) {
+                    return Some((self.module_id, name.clone(), name));
+                }
+                let link = self.import_items.get(&name)?;
+                link.exports
+                    .components
+                    .contains(&name)
+                    .then(|| (link.id, name.clone(), name))
+            }
+            ExprKind::Member { base, name } => {
+                let ExprKind::Ident(module) = &base.kind else {
+                    return None;
+                };
+                let link = self.modules.get(&module.name)?;
+                link.exports.components.contains(&name.name).then(|| {
+                    let label = format!("{}.{}", module.name, name.name);
+                    (link.id, name.name.clone(), label)
+                })
+            }
+            _ => None,
+        }
+    }
+
     /// Check slot fills at a component call site.
     fn check_slot_fills(
         &mut self,
         span: Span,
+        module_id: ModuleId,
+        name: &str,
         component_name: &str,
         slot_fills: &[crate::ast::SlotFill],
     ) {
         // Look up the component's declared slots.
-        let slot_decls = self.component_slot_decls(component_name);
-        let slot_decls_map: std::collections::HashMap<String, Option<Ty>> = slot_decls
-            .iter()
-            .map(|(name, ty)| (name.clone(), ty.clone()))
-            .collect();
-        let required_slots: Vec<String> = slot_decls
-            .iter()
-            .filter(|(_, ty)| ty.is_some()) // slots without defaults are required
-            .map(|(name, _)| name.clone())
-            .collect();
-
+        let slot_decls = self.component_slot_decls(module_id, name);
         let mut provided: std::collections::HashSet<String> = std::collections::HashSet::new();
         for fill in slot_fills {
             let fill_name = &fill.name.name;
-            if !slot_decls_map.contains_key(fill_name.as_str()) {
+            let Some((_, slot_ty, _)) = slot_decls.iter().find(|(name, ..)| name == fill_name)
+            else {
                 self.diags.error_with_code(
                     fill.span,
                     FUSE_SLOT_UNKNOWN,
@@ -872,23 +893,22 @@ impl<'a> Checker<'a> {
                 );
                 let _ = self.check_expr(&fill.value);
                 continue;
-            }
+            };
             provided.insert(fill_name.clone());
             let value_ty = self.check_expr(&fill.value);
-            if let Some(Some(slot_ty)) = slot_decls_map.get(fill_name.as_str()) {
-                if !self.is_assignable(&value_ty, slot_ty) && !value_ty.is_unknown() {
-                    self.diags.error_with_code(
-                        fill.span,
-                        FUSE_SLOT_TYPE_MISMATCH,
-                        format!(
-                            "slot `{fill_name}` expects {slot_ty}, got {value_ty}"
-                        ),
-                    );
-                }
+            if !slot_ty.is_unknown()
+                && !value_ty.is_unknown()
+                && !self.is_assignable(&value_ty, slot_ty)
+            {
+                self.diags.error_with_code(
+                    fill.span,
+                    FUSE_SLOT_TYPE_MISMATCH,
+                    format!("slot `{fill_name}` expects {slot_ty}, got {value_ty}"),
+                );
             }
         }
         // Check for missing required slots.
-        for required in &required_slots {
+        for (required, ..) in slot_decls.iter().filter(|(.., required)| *required) {
             if !provided.contains(required.as_str()) {
                 self.diags.error_with_code(
                     span,
@@ -899,41 +919,34 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Returns the slot declarations for a component: Vec<(name, Option<Ty>)>
-    /// where `None` means the slot has a default (optional at call site).
-    fn component_slot_decls(&mut self, component_name: &str) -> Vec<(String, Option<Ty>)> {
-        // Look up in the current module's symbols.
-        if let Some(info) = self.symbols.components.get(component_name) {
-            return info
-                .slots
-                .iter()
-                .map(|slot| {
-                    let ty = slot.ty.as_ref().map(|ty| self.resolve_type_ref_in(self.module_id, ty));
-                    let has_default = slot.has_default;
-                    let slot_ty = if has_default { None } else { Some(ty.unwrap_or(Ty::Unknown)) };
-                    (slot.name.clone(), slot_ty)
-                })
-                .collect();
-        }
-        // Check imported modules.
-        for (module_name, link) in &self.modules.modules {
-            if let Some(symbols) = self.module_symbols.get(&link.id) {
-                if let Some(info) = symbols.components.get(component_name) {
-                    return info
-                        .slots
-                        .iter()
-                        .map(|slot| {
-                            let ty = slot.ty.as_ref().map(|ty| self.resolve_type_ref_in(link.id, ty));
-                            let has_default = slot.has_default;
-                            let slot_ty = if has_default { None } else { Some(ty.unwrap_or(Ty::Unknown)) };
-                            (slot.name.clone(), slot_ty)
-                        })
-                        .collect();
-                }
-                let _ = module_name;
-            }
-        }
-        Vec::new()
+    /// Returns the slot declarations for a component: (name, type, required at call site).
+    fn component_slot_decls(
+        &mut self,
+        module_id: ModuleId,
+        component_name: &str,
+    ) -> Vec<(String, Ty, bool)> {
+        let symbols = if module_id == self.module_id {
+            Some(self.symbols)
+        } else {
+            self.module_symbols.get(&module_id)
+        };
+        let Some(info) = symbols.and_then(|symbols| symbols.components.get(component_name)) else {
+            return Vec::new();
+        };
+        info.slots
+            .iter()
+            .map(|slot| {
+                let ty = slot
+                    .ty
+                    .as_ref()
+                    .map(|ty| self.resolve_type_ref_in(module_id, ty));
+                (
+                    slot.name.clone(),
+                    ty.unwrap_or(Ty::Unknown),
+                    !slot.has_default,
+                )
+            })
+            .collect()
     }
 
     fn resolve_fn_sig_scoped(
@@ -1467,21 +1480,27 @@ impl<'a> Checker<'a> {
                     {
                         return self.check_html_tag_call(expr.span, &ident.name, args);
                     }
-                    // Check slot fills and context for component calls (same module).
-                    if !slot_fills.is_empty()
-                        || self.symbols.components.contains_key(ident.name.as_str())
-                    {
-                        self.check_slot_fills(expr.span, &ident.name, slot_fills);
-                        if !self.in_html_context {
-                            self.diags.warning_with_code(
-                                expr.span,
-                                FUSE_COMPONENT_WRONG_CONTEXT,
-                                format!(
-                                    "component `{}` is called outside an `app` or `service` block; component calls must be reachable from an HTML rendering context",
-                                    ident.name
-                                ),
-                            );
-                        }
+                }
+                // Check slot fills and context for component calls.
+                if let Some((module_id, name, label)) = self.resolve_component(callee) {
+                    self.check_slot_fills(expr.span, module_id, &name, &label, slot_fills);
+                    if !self.in_html_context {
+                        self.diags.warning_with_code(
+                            expr.span,
+                            FUSE_COMPONENT_WRONG_CONTEXT,
+                            format!(
+                                "component `{label}` is called outside an `app` or `service` block; component calls must be reachable from an HTML rendering context"
+                            ),
+                        );
+                    }
+                } else {
+                    for fill in slot_fills {
+                        self.diags.error_with_code(
+                            fill.span,
+                            FUSE_SLOT_UNKNOWN,
+                            "slot fills are only valid in component calls",
+                        );
+                        let _ = self.check_expr(&fill.value);
                     }
                 }
                 if self.in_spawn_scope() {
@@ -1588,6 +1607,14 @@ impl<'a> Checker<'a> {
                             return *sig.ret;
                         }
                         for (arg, param) in args.iter().zip(sig.params.iter()) {
+                            // Slot values differ in type per slot and are checked
+                            // individually against their declarations.
+                            if param.name == "slot"
+                                && !slot_fills.is_empty()
+                                && matches!(arg.value.kind, ExprKind::MapLit(_))
+                            {
+                                continue;
+                            }
                             if arg.is_block_sugar
                                 && matches!(&param.ty, Ty::List(inner) if inner.as_ref() == &Ty::Html)
                             {

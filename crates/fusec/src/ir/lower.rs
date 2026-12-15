@@ -4,9 +4,10 @@ use std::rc::Rc;
 
 use fuse_rt::json as rt_json;
 
+use crate::frontend::component::component_fn_decl;
 use crate::ast::{
     AppDecl, BinaryOp, Block, ComponentDecl, EnumDecl, Expr, ExprKind, FnDecl, Ident, Item,
-    Literal, Param, Pattern, PatternKind, Program, ServiceDecl, Stmt, StmtKind, TypeDecl, TypeRef,
+    Literal, Pattern, PatternKind, Program, ServiceDecl, Stmt, StmtKind, TypeDecl, TypeRef,
     TypeRefKind, UnaryOp,
 };
 use crate::callbind::{CallArgSpec, CallBindError, ParamBinding, ParamSpec, bind_call_args};
@@ -14,7 +15,7 @@ use crate::frontend::html_shorthand::{CanonicalizationPhase, validate_named_args
 use crate::frontend::html_tag_builtin::should_use_html_tag_builtin;
 use crate::html_tags::{self, HtmlTagKind};
 use crate::loader::{
-    ImportedAsset, ImportedAssetValue, ModuleId, ModuleLink, ModuleMap, ModuleRegistry,
+    ImportedAsset, ImportedAssetValue, ModuleExports, ModuleId, ModuleLink, ModuleMap, ModuleRegistry,
 };
 use crate::span::Span;
 
@@ -314,7 +315,7 @@ impl<'a> Lowerer<'a> {
             } else if let Item::Fn(decl) = item {
                 fn_decls.insert(decl.name.name.clone(), decl.clone());
             } else if let Item::Component(decl) = item {
-                fn_decls.insert(decl.name.name.clone(), component_decl_to_fn(decl));
+                fn_decls.insert(decl.name.name.clone(), component_fn_decl(decl));
             } else if let Item::Import(decl) = item {
                 match &decl.spec {
                     crate::ast::ImportSpec::Module { name }
@@ -450,7 +451,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn lower_component(&mut self, decl: &ComponentDecl) {
-        self.lower_fn(&component_decl_to_fn(decl));
+        self.lower_fn(&component_fn_decl(decl));
     }
 
     fn lower_app(&mut self, app: &AppDecl) {
@@ -780,7 +781,7 @@ fn collect_function_decls(program: &Program) -> HashMap<String, FnDecl> {
                 out.insert(decl.name.name.clone(), decl.clone());
             }
             Item::Component(decl) => {
-                out.insert(decl.name.name.clone(), component_decl_to_fn(decl));
+                out.insert(decl.name.name.clone(), component_fn_decl(decl));
             }
             _ => {}
         }
@@ -788,61 +789,8 @@ fn collect_function_decls(program: &Program) -> HashMap<String, FnDecl> {
     out
 }
 
-fn component_decl_to_fn(decl: &ComponentDecl) -> FnDecl {
-    let span = decl.span;
-    let mk_ident = |name: &str| Ident {
-        name: name.to_string(),
-        span,
-    };
-    let mk_simple = |name: &str| TypeRef {
-        kind: TypeRefKind::Simple(mk_ident(name)),
-        span,
-    };
-    let mk_generic = |base: &str, args: Vec<TypeRef>| TypeRef {
-        kind: TypeRefKind::Generic {
-            base: mk_ident(base),
-            args,
-        },
-        span,
-    };
-    let mut params = decl.params.clone();
-    params.push(Param {
-        name: mk_ident("attrs"),
-        ty: mk_generic("Map", vec![mk_simple("String"), mk_simple("String")]),
-        default: Some(Expr {
-            kind: ExprKind::MapLit(Vec::new()),
-            span,
-        }),
-        span,
-    });
-    params.push(Param {
-        name: mk_ident("children"),
-        ty: mk_generic("List", vec![mk_simple("Html")]),
-        default: Some(Expr {
-            kind: ExprKind::ListLit(Vec::new()),
-            span,
-        }),
-        span,
-    });
-    params.push(Param {
-        name: mk_ident("slot"),
-        ty: mk_generic("Map", vec![mk_simple("String"), mk_simple("String")]),
-        default: Some(Expr {
-            kind: ExprKind::MapLit(Vec::new()),
-            span,
-        }),
-        span,
-    });
-    FnDecl {
-        name: decl.name.clone(),
-        type_params: decl.type_params.clone(),
-        params,
-        ret: Some(mk_simple("Html")),
-        where_clause: decl.where_clause.clone(),
-        body: decl.body.clone(),
-        doc: decl.doc.clone(),
-        span,
-    }
+fn is_callable_export(exports: &ModuleExports, name: &str) -> bool {
+    exports.functions.contains(name) || exports.components.contains(name)
 }
 
 struct FuncBuilder {
@@ -1789,7 +1737,7 @@ impl FuncBuilder {
                             return;
                         }
                         if let Some(module) = self.modules.get(&module_ident.name) {
-                            if module.exports.functions.contains(&name.name) {
+                            if is_callable_export(&module.exports, &name.name) {
                                 let module_id = module.id;
                                 // This should not happen in normal lowering: exported
                                 // functions should have declaration metadata available.
@@ -2073,7 +2021,7 @@ impl FuncBuilder {
 
     fn resolve_imported_function_name(&self, name: &str) -> Option<String> {
         let link = self.import_items.get(name)?;
-        if !link.exports.functions.contains(name) {
+        if !is_callable_export(&link.exports, name) {
             return None;
         }
         Some(canonical_function_name(link.id, name))
@@ -2081,7 +2029,7 @@ impl FuncBuilder {
 
     fn resolve_imported_function_decl(&self, name: &str) -> Option<(String, FnDecl)> {
         let link = self.import_items.get(name)?;
-        if !link.exports.functions.contains(name) {
+        if !is_callable_export(&link.exports, name) {
             return None;
         }
         let decl = self.module_fn_decls.get(&link.id)?.get(name)?.clone();
@@ -2094,7 +2042,7 @@ impl FuncBuilder {
         function_name: &str,
     ) -> Option<(String, FnDecl)> {
         let module = self.modules.get(module_name)?;
-        if !module.exports.functions.contains(function_name) {
+        if !is_callable_export(&module.exports, function_name) {
             return None;
         }
         let decl = self

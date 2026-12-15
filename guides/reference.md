@@ -1022,6 +1022,8 @@ Card(class="highlight"):
 ```
 
 Rules:
+- Slots can have any type (`String`, `Html`, ...); each fill is a single-line expression.
+- Imported components work the same way, by name or as `Module.Component`.
 - Slots without defaults are required at call sites; missing slots emit `FUSE_SLOT_MISSING`.
 - Slot names not declared by the component emit `FUSE_SLOT_UNKNOWN`.
 - Slot value types are checked against the declaration; mismatches emit `FUSE_SLOT_TYPE_MISMATCH`.

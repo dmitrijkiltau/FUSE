@@ -25,20 +25,25 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Imported components now run. Calls by name or as `Module.Component` accept attributes, children,
+  and slot fills; previously most such calls passed `check` and failed at runtime.
 - Component slots now work on the native backend (previously `unknown identifier slot`).
+- Non-`String` slot types, such as `Html`, now type-check.
+- Type mismatches are now reported for slots that have a default (`FUSE_SLOT_TYPE_MISMATCH`).
+- `fuse openapi` describes `Html` route responses as `text/html` instead of `application/json`.
 - Member access on a map now works on the native backend, matching the AST backend.
 - `fuse build --aot` / `--release` link again with Cargo releases that place libraries under
   `target/<profile>/build/` instead of `target/<profile>/deps/`.
 
 ### Known issues
 
-- Slot fills are only recognised for components declared in the calling module.
-- Slot values must be `String`; non-`String` slot types fail type checking.
+- Generic components (`component Name<T>`) pass `check` but fail at runtime.
 
 ### Migration
 
 - If a program passed markup or HTML entities to `html.text(...)`, a bare HTML-block string, or an
   attribute value, it now renders literally. Use `html.raw(...)` for trusted markup.
+- A wrong-typed value passed to a slot that has a default now fails `check`.
 
 ## [1.2.0] - 2026-03-29
 

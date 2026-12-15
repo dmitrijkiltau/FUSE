@@ -11,18 +11,15 @@ component Button:
 
 # NoteForm — note creation form with an optional inline validation error banner.
 #
-#   errors (slot) — optional validation message; when non-empty it is rendered as
-#          a banner above the fields (Pattern 2 — validation error slot).
+#   errors (slot) — optional validation error banner rendered above the fields
+#          (Pattern 2 — validation error slot).
 #
 #   All attrs — including class, hx_post, hx_target, hx_swap, id, … — are spread
 #   onto the <form> element unchanged (Pattern 5 — hx_* passthrough).
 component NoteForm:
-  slot errors: String = ""
+  slot errors: Html = html.raw("")
   return form(attrs):
-    if slot.errors != "":
-      div(class="note-form__errors"):
-        p(class="error-msg"):
-          html.text(slot.errors)
+    slot.errors
     div(class="form-group"):
       label(class="form-label" for="note-title"):
         "Title"
@@ -45,23 +42,3 @@ component NoteForm:
         ""
     div(class="form-footer"):
       children
-
-# create_form lives beside NoteForm because slot fills are only recognised for
-# components declared in the same module.
-#
-# Pattern 2: create_form is a self-contained fragment with id="create-form".
-# On failed validation the handler returns this with a non-empty error string;
-# hx_swap="outerHTML" replaces the form in place with the re-rendered version,
-# including the error banner rendered from NoteForm's `errors` slot.
-# On success the handler returns this with error="" (clean form).
-fn create_form(error: String) -> Html:
-  return NoteForm(
-    id="create-form"
-    class="note-form"
-    hx_post="/notes"
-    hx_target="#create-form"
-    hx_swap="outerHTML"
-  ):
-    errors: error
-    Button(type="submit" class="btn btn--primary"):
-      "Post"

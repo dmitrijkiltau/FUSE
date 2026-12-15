@@ -940,10 +940,17 @@ impl<'a> Parser<'a> {
         self.parse_html_block_suffix(expr)
     }
 
-    /// Returns true if the callee expression refers to a component name.
+    /// Returns true if the callee may be a component, so that its block can start with slot
+    /// fills. Imported components are unknown to the parser, so anything that is not an HTML
+    /// tag qualifies; semantic analysis rejects slot fills on non-components.
     fn is_component_callee(&self, expr: &Expr) -> bool {
+        let may_be_component = |name: &str| {
+            self.component_names.contains(name) || !html_tags::is_html_tag(name)
+        };
         match &expr.kind {
-            ExprKind::Ident(ident) => self.component_names.contains(&ident.name),
+            ExprKind::Ident(ident) => may_be_component(&ident.name),
+            ExprKind::StructLit { name, .. } => may_be_component(&name.name),
+            ExprKind::Member { .. } => true,
             ExprKind::Call { callee, .. } => self.is_component_callee(callee),
             _ => false,
         }
@@ -1023,10 +1030,7 @@ impl<'a> Parser<'a> {
             // When followed by an HTML block suffix, re-interpret it as a Call so
             // the canonicalize pass can apply the component attrs+children contract.
             ExprKind::StructLit { name, fields } => {
-                let callee = Expr {
-                    kind: ExprKind::Ident(name.clone()),
-                    span: name.span,
-                };
+                let callee = dotted_callee(&name);
                 let mut args: Vec<CallArg> = fields
                     .into_iter()
                     .map(|f| CallArg {
@@ -2651,6 +2655,29 @@ impl<'a> Parser<'a> {
             self.tokens[self.pos - 1].span
         }
     }
+}
+
+/// Rebuilds the callee of `Name(...)` or `Module.Name(...)` from a struct literal name.
+pub(crate) fn dotted_callee(name: &Ident) -> Expr {
+    let mut parts = name.name.split('.').map(|part| Ident {
+        name: part.to_string(),
+        span: name.span,
+    });
+    let first = parts.next().unwrap_or_else(|| name.clone());
+    let mut callee = Expr {
+        kind: ExprKind::Ident(first),
+        span: name.span,
+    };
+    for part in parts {
+        callee = Expr {
+            kind: ExprKind::Member {
+                base: Box::new(callee),
+                name: part,
+            },
+            span: name.span,
+        };
+    }
+    callee
 }
 
 fn collect_top_level_component_names(tokens: &[Token]) -> HashSet<String> {

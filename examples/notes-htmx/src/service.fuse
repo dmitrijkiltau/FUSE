@@ -5,7 +5,6 @@ import Htmx from "std:htmx"
 import { BadRequest } from "std.Error"
 import { new_note_id, insert_note, delete_note_by_id, all_notes } from "./db"
 import Layout from "./ui/layout"
-import { create_form } from "./ui/components"
 
 type UsernameForm:
   username: String
@@ -71,13 +70,13 @@ service Notes at "/":
       Htmx.redirect("/login")
       return html.raw("")
     if form.title == "":
-      return create_form("Title cannot be empty.")
+      return Layout.create_form("Title cannot be empty.")
     if form.content == "":
-      return create_form("Content cannot be empty.")
+      return Layout.create_form("Content cannot be empty.")
     let id = new_note_id() ?!
     insert_note(id, form.title, form.content, author)
     Htmx.trigger("note:created")
-    return create_form("")
+    return Layout.create_form("")
 
   # ── Pattern 3: event-driven UI update ────────────────────────────────────
   # The delete button uses hx_swap="none" so no direct DOM swap occurs.

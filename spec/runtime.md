@@ -519,6 +519,8 @@ Validation errors are printed as JSON on stderr and usually exit with code 2.
   the standard `internal_error` JSON envelope
 - `fuse dev` configures the built-in OpenAPI UI by default; `fuse run` configures it only when
   `[serve].openapi_ui = true`
+- success responses of routes returning `Html` (or `Html!E`) are described as `text/html` with a
+  string schema; other success responses and all error responses are `application/json`
 - routes annotated with `@no_openapi` are omitted from both generated OpenAPI JSON and the built-in
   docs UI route listing
 

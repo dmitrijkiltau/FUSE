@@ -13,9 +13,10 @@ use fuse_rt::{
     validate as rt_validate,
 };
 
+use crate::frontend::component::component_fn_decl;
 use crate::ast::{
-    AppDecl, BinaryOp, Block, ComponentDecl, ConfigDecl, EnumDecl, Expr, ExprKind, FnDecl,
-    HttpVerb, Ident, InterpPart, Item, Literal, MigrationDecl, Param, Pattern, PatternField,
+    AppDecl, BinaryOp, Block, ConfigDecl, EnumDecl, Expr, ExprKind, FnDecl,
+    HttpVerb, Ident, InterpPart, Item, Literal, MigrationDecl, Pattern, PatternField,
     PatternKind, Program, RouteDecl, ServiceDecl, Stmt, StmtKind, StructField, TestDecl, TypeDecl,
     TypeRef, TypeRefKind, UnaryOp,
 };
@@ -772,7 +773,7 @@ impl Interpreter {
                     functions
                         .entry(0)
                         .or_default()
-                        .insert(decl.name.name.clone(), component_decl_to_fn(decl));
+                        .insert(decl.name.name.clone(), component_fn_decl(decl));
                 }
                 Item::App(app) => {
                     apps.push(app.clone());
@@ -853,7 +854,7 @@ impl Interpreter {
                         functions
                             .entry(*id)
                             .or_default()
-                            .insert(decl.name.name.clone(), component_decl_to_fn(decl));
+                            .insert(decl.name.name.clone(), component_fn_decl(decl));
                     }
                     Item::App(app) => {
                         apps.push(app.clone());
@@ -4387,7 +4388,9 @@ impl Interpreter {
         }
         if let ExprKind::Ident(module_ident) = &base.kind {
             if let Some(module) = module_map.and_then(|map| map.get(&module_ident.name)) {
-                if module.exports.functions.contains(field) {
+                if module.exports.functions.contains(field)
+                    || module.exports.components.contains(field)
+                {
                     return Ok(Some(Value::Function(FunctionRef {
                         module_id: module.id,
                         name: field.to_string(),
@@ -5673,66 +5676,6 @@ fn normalize_openapi_ui_path(raw: &str) -> String {
 /// Synthesise a `FnDecl` from a `ComponentDecl`, binding the implicit
 /// `attrs: Map<String, String>` and `children: List<Html>` parameters and
 /// an `Html` return type.
-fn component_decl_to_fn(decl: &ComponentDecl) -> FnDecl {
-    let span = decl.span;
-    let mk_ident = |name: &str| Ident {
-        name: name.to_string(),
-        span,
-    };
-    let mk_simple = |name: &str| TypeRef {
-        kind: TypeRefKind::Simple(mk_ident(name)),
-        span,
-    };
-    let mk_generic = |base: &str, args: Vec<TypeRef>| TypeRef {
-        kind: TypeRefKind::Generic {
-            base: mk_ident(base),
-            args,
-        },
-        span,
-    };
-    let attrs_param = Param {
-        name: mk_ident("attrs"),
-        ty: mk_generic("Map", vec![mk_simple("String"), mk_simple("String")]),
-        default: Some(Expr {
-            kind: ExprKind::MapLit(Vec::new()),
-            span,
-        }),
-        span,
-    };
-    let children_param = Param {
-        name: mk_ident("children"),
-        ty: mk_generic("List", vec![mk_simple("Html")]),
-        default: Some(Expr {
-            kind: ExprKind::ListLit(Vec::new()),
-            span,
-        }),
-        span,
-    };
-    let slot_param = Param {
-        name: mk_ident("slot"),
-        ty: mk_generic("Map", vec![mk_simple("String"), mk_simple("String")]),
-        default: Some(Expr {
-            kind: ExprKind::MapLit(Vec::new()),
-            span,
-        }),
-        span,
-    };
-    let mut params = decl.params.clone();
-    params.push(attrs_param);
-    params.push(children_param);
-    params.push(slot_param);
-    FnDecl {
-        name: decl.name.clone(),
-        type_params: decl.type_params.clone(),
-        params,
-        ret: Some(mk_simple("Html")),
-        where_clause: decl.where_clause.clone(),
-        body: decl.body.clone(),
-        doc: decl.doc.clone(),
-        span,
-    }
-}
-
 /// Collect HTML child nodes from a list value, supporting:
 /// - `Html` items: added directly
 /// - `String` items: coerced to `HtmlNode::Text`
