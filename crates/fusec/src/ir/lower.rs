@@ -1634,6 +1634,9 @@ impl FuncBuilder {
                             argc: args.len(),
                             kind: CallKind::Builtin,
                         });
+                    } else if let Some(decl) = self.canonical_function_decl(&ident.name) {
+                        // Specialised generics are already named canonically.
+                        self.lower_call_with_defaults(&ident.name, &decl, args);
                     } else if let Some(decl) = self.fn_decls.get(&ident.name).cloned() {
                         let target = canonical_function_name(self.module_id, &ident.name);
                         self.lower_call_with_defaults(&target, &decl, args);
@@ -2017,6 +2020,12 @@ impl FuncBuilder {
             self.config_names.contains(name),
             self.imported_names.contains(name) || name == "input",
         )
+    }
+
+    fn canonical_function_decl(&self, name: &str) -> Option<FnDecl> {
+        let (module_id, raw_name) = name.strip_prefix('m')?.split_once("::")?;
+        let module_id: ModuleId = module_id.parse().ok()?;
+        self.module_fn_decls.get(&module_id)?.get(raw_name).cloned()
     }
 
     fn resolve_imported_function_name(&self, name: &str) -> Option<String> {

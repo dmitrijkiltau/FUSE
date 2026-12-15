@@ -1,32 +1,31 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
-    Block, Expr, ExprKind, FnDecl, Ident, InterpPart, Item, Program, Stmt, StmtKind, TypeRef,
-    TypeRefKind,
+    Block, ComponentDecl, Expr, ExprKind, FnDecl, Ident, InterpPart, Item, Program, Stmt, StmtKind,
+    TypeParam, TypeRef, TypeRefKind,
 };
-use crate::loader::{ModuleId, ModuleRegistry};
+use crate::loader::{ModuleId, ModuleLink, ModuleMap, ModuleRegistry};
+use crate::span::Span;
 
-/// Run frontend monomorphization: specialise every generic function call,
-/// producing concrete copies and rewriting call sites.  Iteration continues
+/// Upper bound on specialisation rounds, so that a generic which keeps
+/// instantiating itself with ever larger types cannot loop forever.
+const MAX_ROUNDS: usize = 64;
+
+/// Run frontend monomorphization: specialise every generic function and component
+/// call, producing concrete copies and rewriting call sites.  Iteration continues
 /// until no new specialisations are needed (handles generics calling generics).
 pub fn monomorphize_registry(registry: &ModuleRegistry) -> ModuleRegistry {
     let mut working = registry.clone();
-    let mut already_generated: HashSet<(ModuleId, String)> = HashSet::new();
-    // Seed already_generated with pre-existing non-generic functions so we
-    // don't re-process them.
-    for (id, unit) in &working.modules {
-        for item in &unit.program.items {
-            if let Item::Fn(decl) = item {
-                if decl.type_params.is_empty() {
-                    already_generated.insert((*id, decl.name.name.clone()));
-                }
-            }
-        }
+    if GenericIndex::build(&working).items.is_empty() {
+        return working;
     }
+    let mut already_generated: HashSet<(ModuleId, String)> = HashSet::new();
 
-    loop {
-        let changed = collect_and_specialize(&mut working, &mut already_generated);
-        if !changed {
+    for _ in 0..MAX_ROUNDS {
+        // Calls written without `<...>` get the type arguments sema infers for them.
+        let inferred = apply_inferred_type_args(&mut working);
+        let specialized = collect_and_specialize(&mut working, &mut already_generated);
+        if !inferred && !specialized {
             break;
         }
     }
@@ -38,402 +37,285 @@ pub fn monomorphize_registry(registry: &ModuleRegistry) -> ModuleRegistry {
 }
 
 // ---------------------------------------------------------------------------
-// Index of generic functions
+// Index of generic declarations
 // ---------------------------------------------------------------------------
 
-/// Lightweight index: (module_id, fn_name) → FnDecl for generic functions only.
-struct GenericFnIndex {
-    fns: HashMap<(ModuleId, String), FnDecl>,
+#[derive(Clone)]
+enum GenericDecl {
+    Fn(FnDecl),
+    Component(ComponentDecl),
 }
 
-impl GenericFnIndex {
+impl GenericDecl {
+    fn type_params(&self) -> &[TypeParam] {
+        match self {
+            GenericDecl::Fn(decl) => &decl.type_params,
+            GenericDecl::Component(decl) => &decl.type_params,
+        }
+    }
+}
+
+/// Lightweight index: (module_id, name) → declaration, for generic ones only.
+struct GenericIndex {
+    items: HashMap<(ModuleId, String), GenericDecl>,
+}
+
+impl GenericIndex {
     fn build(registry: &ModuleRegistry) -> Self {
-        let mut fns = HashMap::new();
+        let mut items = HashMap::new();
         for (id, unit) in &registry.modules {
             for item in &unit.program.items {
-                if let Item::Fn(decl) = item {
-                    if !decl.type_params.is_empty() {
-                        fns.insert((*id, decl.name.name.clone()), decl.clone());
+                let (name, decl) = match item {
+                    Item::Fn(decl) if !decl.type_params.is_empty() => {
+                        (&decl.name.name, GenericDecl::Fn(decl.clone()))
                     }
-                }
+                    Item::Component(decl) if !decl.type_params.is_empty() => {
+                        (&decl.name.name, GenericDecl::Component(decl.clone()))
+                    }
+                    _ => continue,
+                };
+                items.insert((*id, name.clone()), decl);
             }
         }
-        Self { fns }
+        Self { items }
     }
 
-    fn get(&self, module_id: ModuleId, name: &str) -> Option<&FnDecl> {
-        self.fns.get(&(module_id, name.to_string()))
+    fn get(&self, module_id: ModuleId, name: &str) -> Option<&GenericDecl> {
+        self.items.get(&(module_id, name.to_string()))
     }
 }
 
+fn sorted_module_ids(registry: &ModuleRegistry) -> Vec<ModuleId> {
+    let mut ids: Vec<_> = registry.modules.keys().copied().collect();
+    ids.sort_unstable();
+    ids
+}
+
 // ---------------------------------------------------------------------------
-// Phase 1: collect call sites, generate specialisations
+// Phase 1a: fill in inferred type arguments
+// ---------------------------------------------------------------------------
+
+fn apply_inferred_type_args(registry: &mut ModuleRegistry) -> bool {
+    let index = GenericIndex::build(registry);
+    let inferred: HashMap<(ModuleId, String, Span), Vec<TypeRef>> =
+        crate::sema::infer_type_args(registry)
+            .into_iter()
+            .map(|call| ((call.module_id, call.scope, call.span), call.type_args))
+            .collect();
+    let mut changed = false;
+
+    for module_id in sorted_module_ids(registry) {
+        let Some(unit) = registry.modules.get_mut(&module_id) else {
+            continue;
+        };
+        let modules = unit.modules.clone();
+        let import_items = unit.import_items.clone();
+        visit_exprs(&mut unit.program, &mut |scope, expr| {
+            let span = expr.span;
+            let ExprKind::Call {
+                callee, type_args, ..
+            } = &mut expr.kind
+            else {
+                return;
+            };
+            if !type_args.is_empty()
+                || resolve_callee(callee, module_id, &modules, &import_items, &index).is_none()
+            {
+                return;
+            }
+            if let Some(found) = inferred.get(&(module_id, scope.to_string(), span)) {
+                *type_args = found.clone();
+                changed = true;
+            }
+        });
+    }
+
+    changed
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1b: collect call sites, generate specialisations
 // ---------------------------------------------------------------------------
 
 /// Scan every module for `Call { type_args: non-empty }` where the callee
-/// resolves to a generic function.  For each unseen
-/// `(owner_module, mono_name)` pair, inject the specialised `FnDecl`.
+/// resolves to a generic declaration.  For each unseen
+/// `(owner_module, mono_name)` pair, inject the specialised declaration.
 ///
 /// Returns `true` when at least one new specialisation was generated.
 fn collect_and_specialize(
     registry: &mut ModuleRegistry,
     already_generated: &mut HashSet<(ModuleId, String)>,
 ) -> bool {
-    let index = GenericFnIndex::build(registry);
-
-    // Collect calls: (owner_module_id, mono_name, original_decl, bindings)
-    struct Spec {
-        owner_module: ModuleId,
-        mono_name: String,
-        decl: FnDecl,
-        bindings: HashMap<String, TypeRef>,
-    }
-
-    let mut new_specs: Vec<Spec> = Vec::new();
-    let mut seen_in_round: HashSet<(ModuleId, String)> = HashSet::new();
+    let index = GenericIndex::build(registry);
+    let mut calls: Vec<(ModuleId, ModuleId, String, Vec<TypeRef>)> = Vec::new();
 
     // Iterate over modules in deterministic order
-    let mut ids: Vec<_> = registry.modules.keys().copied().collect();
-    ids.sort_unstable();
-
-    for caller_module_id in &ids {
-        let Some(caller_unit) = registry.modules.get(caller_module_id) else {
+    for caller_id in sorted_module_ids(registry) {
+        let Some(unit) = registry.modules.get(&caller_id) else {
             continue;
         };
-        let caller_unit = caller_unit.clone();
-
-        // Walk all call sites in this module and find generic calls
-        let calls =
-            collect_generic_calls_in_program(&caller_unit.program, *caller_module_id, &caller_unit.modules, &caller_unit.import_items, &index);
-
-        for (owner_module, fn_name, type_args) in calls {
-            let Some(generic_decl) = index.get(owner_module, &fn_name) else {
-                continue;
+        let modules = unit.modules.clone();
+        let import_items = unit.import_items.clone();
+        let mut program = unit.program.clone();
+        visit_exprs(&mut program, &mut |_, expr| {
+            let ExprKind::Call {
+                callee, type_args, ..
+            } = &expr.kind
+            else {
+                return;
             };
-            if generic_decl.type_params.len() != type_args.len() {
-                // arity mismatch – sema will report this; skip
-                continue;
+            if type_args.is_empty() {
+                return;
             }
-            let type_arg_names: Vec<String> =
-                type_args.iter().map(type_ref_to_name).collect();
-            let mono_name = mono_fn_name(&fn_name, &type_arg_names);
-            let key = (owner_module, mono_name.clone());
-            if already_generated.contains(&key) || seen_in_round.contains(&key) {
-                continue;
+            if let Some((owner, name)) =
+                resolve_callee(callee, caller_id, &modules, &import_items, &index)
+            {
+                calls.push((caller_id, owner, name, type_args.clone()));
             }
-            seen_in_round.insert(key.clone());
+        });
+    }
 
-            let bindings: HashMap<String, TypeRef> = generic_decl
-                .type_params
-                .iter()
-                .map(|tp| tp.name.name.clone())
-                .zip(type_args.into_iter())
-                .collect();
-
-            new_specs.push(Spec {
-                owner_module,
-                mono_name,
-                decl: generic_decl.clone(),
-                bindings,
-            });
+    let mut changed = false;
+    for (caller_id, owner_id, name, mut type_args) in calls {
+        let Some(decl) = index.get(owner_id, &name) else {
+            continue;
+        };
+        if decl.type_params().len() != type_args.len() {
+            // arity mismatch – sema will report this; skip
+            continue;
         }
-    }
-
-    if new_specs.is_empty() {
-        return false;
-    }
-
-    for spec in new_specs {
-        let mono_decl = specialize_fn(&spec.decl, &spec.bindings, &spec.mono_name);
-        if let Some(unit) = registry.modules.get_mut(&spec.owner_module) {
-            unit.program.items.push(Item::Fn(mono_decl));
-            unit.exports
-                .functions
-                .insert(spec.mono_name.clone());
+        let type_arg_names: Vec<String> = type_args.iter().map(type_ref_to_name).collect();
+        let mono_name = mono_fn_name(&name, &type_arg_names);
+        if !already_generated.insert((owner_id, mono_name.clone())) {
+            continue;
         }
-        already_generated.insert((spec.owner_module, spec.mono_name));
+        for type_arg in &mut type_args {
+            import_type_arg(registry, caller_id, owner_id, type_arg);
+        }
+        let bindings: HashMap<String, TypeRef> = decl
+            .type_params()
+            .iter()
+            .map(|param| param.name.name.clone())
+            .zip(type_args)
+            .collect();
+        let Some(unit) = registry.modules.get_mut(&owner_id) else {
+            continue;
+        };
+        match decl {
+            GenericDecl::Fn(decl) => {
+                let mono = specialize_fn(decl, &bindings, &mono_name);
+                unit.program.items.push(Item::Fn(mono));
+                unit.exports.functions.insert(mono_name);
+            }
+            GenericDecl::Component(decl) => {
+                let mono = specialize_component(decl, &bindings, &mono_name);
+                unit.program.items.push(Item::Component(mono));
+                unit.exports.components.insert(mono_name);
+            }
+        }
+        changed = true;
     }
 
-    true
+    changed
 }
 
-// ---------------------------------------------------------------------------
-// Collect all generic call sites in a program
-// ---------------------------------------------------------------------------
-
-fn collect_generic_calls_in_program(
-    program: &Program,
-    caller_module_id: ModuleId,
-    modules: &crate::loader::ModuleMap,
-    import_items: &HashMap<String, crate::loader::ModuleLink>,
-    index: &GenericFnIndex,
-) -> Vec<(ModuleId, String, Vec<TypeRef>)> {
-    let mut out = Vec::new();
-    for item in &program.items {
-        match item {
-            Item::Fn(decl) => {
-                collect_in_block(&decl.body, caller_module_id, modules, import_items, index, &mut out)
+/// The specialised copy lives in the generic's module, so that module must be
+/// able to name the caller's type arguments (and reach their `impl` methods).
+fn import_type_arg(
+    registry: &mut ModuleRegistry,
+    caller_id: ModuleId,
+    owner_id: ModuleId,
+    ty: &mut TypeRef,
+) {
+    match &mut ty.kind {
+        TypeRefKind::Simple(ident) | TypeRefKind::Refined { base: ident, .. } => {
+            let Some(caller) = registry.modules.get(&caller_id) else {
+                return;
+            };
+            let (defining_id, name) = match ident.name.split_once('.') {
+                Some((module, name)) => match caller.modules.get(module) {
+                    Some(link) => (link.id, name.to_string()),
+                    None => return,
+                },
+                None if declares_type(&caller.program, &ident.name) => {
+                    (caller_id, ident.name.clone())
+                }
+                None => match caller.import_items.get(&ident.name) {
+                    Some(link) => (link.id, ident.name.clone()),
+                    None => return,
+                },
+            };
+            ident.name = name.clone();
+            if defining_id == owner_id {
+                return;
             }
-            Item::Component(decl) => {
-                collect_in_block(&decl.body, caller_module_id, modules, import_items, index, &mut out)
-            }
-            Item::Service(decl) => {
-                for route in &decl.routes {
-                    collect_in_block(&route.body, caller_module_id, modules, import_items, index, &mut out);
+            let Some(exports) = registry
+                .modules
+                .get(&defining_id)
+                .map(|unit| unit.exports.clone())
+            else {
+                return;
+            };
+            if let Some(owner) = registry.modules.get_mut(&owner_id) {
+                if !declares_type(&owner.program, &name) {
+                    owner.import_items.entry(name).or_insert(ModuleLink {
+                        id: defining_id,
+                        exports,
+                    });
                 }
             }
-            Item::Config(decl) => {
-                for field in &decl.fields {
-                    collect_in_expr(&field.value, caller_module_id, modules, import_items, index, &mut out);
-                }
-            }
-            Item::App(decl) => {
-                collect_in_block(&decl.body, caller_module_id, modules, import_items, index, &mut out)
-            }
-            Item::Migration(decl) => {
-                collect_in_block(&decl.body, caller_module_id, modules, import_items, index, &mut out)
-            }
-            Item::Test(decl) => {
-                collect_in_block(&decl.body, caller_module_id, modules, import_items, index, &mut out)
-            }
-            Item::Impl(decl) => {
-                for method in &decl.methods {
-                    collect_in_block(&method.body, caller_module_id, modules, import_items, index, &mut out);
-                }
-            }
-            _ => {}
         }
-    }
-    out
-}
-
-fn collect_in_block(
-    block: &Block,
-    caller_module_id: ModuleId,
-    modules: &crate::loader::ModuleMap,
-    import_items: &HashMap<String, crate::loader::ModuleLink>,
-    index: &GenericFnIndex,
-    out: &mut Vec<(ModuleId, String, Vec<TypeRef>)>,
-) {
-    for stmt in &block.stmts {
-        collect_in_stmt(stmt, caller_module_id, modules, import_items, index, out);
-    }
-}
-
-fn collect_in_stmt(
-    stmt: &Stmt,
-    caller_module_id: ModuleId,
-    modules: &crate::loader::ModuleMap,
-    import_items: &HashMap<String, crate::loader::ModuleLink>,
-    index: &GenericFnIndex,
-    out: &mut Vec<(ModuleId, String, Vec<TypeRef>)>,
-) {
-    match &stmt.kind {
-        StmtKind::Let { expr, .. } | StmtKind::Var { expr, .. } => {
-            collect_in_expr(expr, caller_module_id, modules, import_items, index, out)
-        }
-        StmtKind::Assign { target, expr } => {
-            collect_in_expr(target, caller_module_id, modules, import_items, index, out);
-            collect_in_expr(expr, caller_module_id, modules, import_items, index, out);
-        }
-        StmtKind::Return { expr } => {
-            if let Some(e) = expr {
-                collect_in_expr(e, caller_module_id, modules, import_items, index, out);
-            }
-        }
-        StmtKind::If {
-            cond,
-            then_block,
-            else_if,
-            else_block,
-        } => {
-            collect_in_expr(cond, caller_module_id, modules, import_items, index, out);
-            collect_in_block(then_block, caller_module_id, modules, import_items, index, out);
-            for (c, b) in else_if {
-                collect_in_expr(c, caller_module_id, modules, import_items, index, out);
-                collect_in_block(b, caller_module_id, modules, import_items, index, out);
-            }
-            if let Some(b) = else_block {
-                collect_in_block(b, caller_module_id, modules, import_items, index, out);
-            }
-        }
-        StmtKind::Match { expr, cases } => {
-            collect_in_expr(expr, caller_module_id, modules, import_items, index, out);
-            for (_, b) in cases {
-                collect_in_block(b, caller_module_id, modules, import_items, index, out);
-            }
-        }
-        StmtKind::For { iter, block, .. } => {
-            collect_in_expr(iter, caller_module_id, modules, import_items, index, out);
-            collect_in_block(block, caller_module_id, modules, import_items, index, out);
-        }
-        StmtKind::While { cond, block } => {
-            collect_in_expr(cond, caller_module_id, modules, import_items, index, out);
-            collect_in_block(block, caller_module_id, modules, import_items, index, out);
-        }
-        StmtKind::Transaction { block } => {
-            collect_in_block(block, caller_module_id, modules, import_items, index, out)
-        }
-        StmtKind::Expr(e) => {
-            collect_in_expr(e, caller_module_id, modules, import_items, index, out)
-        }
-        StmtKind::Break | StmtKind::Continue => {}
-    }
-}
-
-fn collect_in_expr(
-    expr: &Expr,
-    caller_module_id: ModuleId,
-    modules: &crate::loader::ModuleMap,
-    import_items: &HashMap<String, crate::loader::ModuleLink>,
-    index: &GenericFnIndex,
-    out: &mut Vec<(ModuleId, String, Vec<TypeRef>)>,
-) {
-    match &expr.kind {
-        ExprKind::Call {
-            callee,
-            args,
-            type_args,
-            ..
-        } => {
-            // Recurse first
-            collect_in_expr(callee, caller_module_id, modules, import_items, index, out);
+        TypeRefKind::Generic { args, .. } => {
             for arg in args {
-                collect_in_expr(&arg.value, caller_module_id, modules, import_items, index, out);
-            }
-
-            if !type_args.is_empty() {
-                // Resolve the callee to a (module, fn_name) pair
-                if let Some((owner_module, fn_name)) =
-                    resolve_callee_to_generic(callee, caller_module_id, modules, import_items, index)
-                {
-                    out.push((owner_module, fn_name, type_args.clone()));
-                }
+                import_type_arg(registry, caller_id, owner_id, arg);
             }
         }
-        ExprKind::Literal(_) | ExprKind::Ident(_) => {}
-        ExprKind::Binary { left, right, .. } | ExprKind::Coalesce { left, right } => {
-            collect_in_expr(left, caller_module_id, modules, import_items, index, out);
-            collect_in_expr(right, caller_module_id, modules, import_items, index, out);
-        }
-        ExprKind::Unary { expr, .. }
-        | ExprKind::Await { expr }
-        | ExprKind::Box { expr }
-        | ExprKind::BangChain { expr, .. } => {
-            collect_in_expr(expr, caller_module_id, modules, import_items, index, out)
-        }
-        ExprKind::Member { base, .. } | ExprKind::OptionalMember { base, .. } => {
-            collect_in_expr(base, caller_module_id, modules, import_items, index, out)
-        }
-        ExprKind::Index { base, index: idx } | ExprKind::OptionalIndex { base, index: idx } => {
-            collect_in_expr(base, caller_module_id, modules, import_items, index, out);
-            collect_in_expr(idx, caller_module_id, modules, import_items, index, out);
-        }
-        ExprKind::StructLit { fields, .. } => {
-            for f in fields {
-                collect_in_expr(&f.value, caller_module_id, modules, import_items, index, out);
-            }
-        }
-        ExprKind::ListLit(items) => {
-            for e in items {
-                collect_in_expr(e, caller_module_id, modules, import_items, index, out);
-            }
-        }
-        ExprKind::MapLit(pairs) => {
-            for (k, v) in pairs {
-                collect_in_expr(k, caller_module_id, modules, import_items, index, out);
-                collect_in_expr(v, caller_module_id, modules, import_items, index, out);
-            }
-        }
-        ExprKind::InterpString(parts) => {
-            for part in parts {
-                if let InterpPart::Expr(e) = part {
-                    collect_in_expr(e, caller_module_id, modules, import_items, index, out);
-                }
-            }
-        }
-        ExprKind::Spawn { block } => {
-            collect_in_block(block, caller_module_id, modules, import_items, index, out)
-        }
-        ExprKind::HtmlIf {
-            cond,
-            then_children,
-            else_if,
-            else_children,
-        } => {
-            collect_in_expr(cond, caller_module_id, modules, import_items, index, out);
-            for e in then_children {
-                collect_in_expr(e, caller_module_id, modules, import_items, index, out);
-            }
-            for (c, children) in else_if {
-                collect_in_expr(c, caller_module_id, modules, import_items, index, out);
-                for e in children {
-                    collect_in_expr(e, caller_module_id, modules, import_items, index, out);
-                }
-            }
-            for e in else_children {
-                collect_in_expr(e, caller_module_id, modules, import_items, index, out);
-            }
-        }
-        ExprKind::HtmlFor {
-            iter, body_children, ..
-        } => {
-            collect_in_expr(iter, caller_module_id, modules, import_items, index, out);
-            for e in body_children {
-                collect_in_expr(e, caller_module_id, modules, import_items, index, out);
+        TypeRefKind::Optional(inner) => import_type_arg(registry, caller_id, owner_id, inner),
+        TypeRefKind::Result { ok, err } => {
+            import_type_arg(registry, caller_id, owner_id, ok);
+            if let Some(err) = err {
+                import_type_arg(registry, caller_id, owner_id, err);
             }
         }
     }
 }
 
-/// Given a callee expression, try to resolve it to the `(owner_module, fn_name)`
-/// of a generic function.
-fn resolve_callee_to_generic(
+fn declares_type(program: &Program, name: &str) -> bool {
+    program.items.iter().any(|item| match item {
+        Item::Type(decl) => decl.name.name == name,
+        Item::Enum(decl) => decl.name.name == name,
+        _ => false,
+    })
+}
+
+/// Given a callee expression, try to resolve it to the `(owner_module, name)`
+/// of a generic declaration.
+fn resolve_callee(
     callee: &Expr,
     caller_module_id: ModuleId,
-    modules: &crate::loader::ModuleMap,
-    import_items: &HashMap<String, crate::loader::ModuleLink>,
-    index: &GenericFnIndex,
+    modules: &ModuleMap,
+    import_items: &HashMap<String, ModuleLink>,
+    index: &GenericIndex,
 ) -> Option<(ModuleId, String)> {
+    let found = |id: ModuleId, name: &str| index.get(id, name).map(|_| (id, name.to_string()));
     match &callee.kind {
         // Plain name: `decode<T>(…)` → look up locally then via imports
-        ExprKind::Ident(ident) => {
-            // Could already be a canonical `mN::name` form (after previous rewrites
-            // from interface desugaring – unlikely at this stage but be safe)
-            if let Some((mid, name)) = parse_canonical_name(&ident.name) {
-                if index.get(mid, name).is_some() {
-                    return Some((mid, name.to_string()));
-                }
-            }
-            // Local module
-            if index.get(caller_module_id, &ident.name).is_some() {
-                return Some((caller_module_id, ident.name.clone()));
-            }
-            // Imported item
-            if let Some(link) = import_items.get(&ident.name) {
-                if index.get(link.id, &ident.name).is_some() {
-                    return Some((link.id, ident.name.clone()));
-                }
-            }
-            None
-        }
+        ExprKind::Ident(ident) => parse_canonical_name(&ident.name)
+            .and_then(|(id, name)| found(id, name))
+            .or_else(|| found(caller_module_id, &ident.name))
+            .or_else(|| {
+                let link = import_items.get(&ident.name)?;
+                found(link.id, &ident.name)
+            }),
         // `Module.fn<T>(…)` – Member access on a module alias
         ExprKind::Member { base, name } => {
-            if let ExprKind::Ident(base_ident) = &base.kind {
-                // Try interpreting as ModuleAlias.FnName
-                if let Some(link) = modules.get(&base_ident.name) {
-                    if index.get(link.id, &name.name).is_some() {
-                        return Some((link.id, name.name.clone()));
-                    }
-                }
-                // Or imported item (NamedFrom brought in the module as an alias)
-                if let Some(link) = import_items.get(&base_ident.name) {
-                    if index.get(link.id, &name.name).is_some() {
-                        return Some((link.id, name.name.clone()));
-                    }
-                }
-            }
-            None
+            let ExprKind::Ident(base) = &base.kind else {
+                return None;
+            };
+            let link = modules
+                .get(&base.name)
+                .or_else(|| import_items.get(&base.name))?;
+            found(link.id, &name.name)
         }
         _ => None,
     }
@@ -443,112 +325,90 @@ fn resolve_callee_to_generic(
 // Phase 2: rewrite call sites
 // ---------------------------------------------------------------------------
 
-/// Walk every module and rewrite `Call { type_args: non-empty, callee: generic_fn }`
-/// to `Call { type_args: [], callee: Ident(canonical mono name) }`.
+/// Rewrite `Call { type_args: non-empty, callee: generic }` to
+/// `Call { type_args: [], callee: Ident(canonical mono name) }`.
 fn rewrite_call_sites(registry: &mut ModuleRegistry) {
-    // Build a fresh index of ALL functions (including newly injected mono copies)
-    // We only need generic ones to know what to rewrite.
-    let index = GenericFnIndex::build(registry);
+    let index = GenericIndex::build(registry);
 
-    let ids: Vec<ModuleId> = {
-        let mut v: Vec<_> = registry.modules.keys().copied().collect();
-        v.sort_unstable();
-        v
-    };
-
-    for caller_module_id in ids {
-        let Some(unit) = registry.modules.get_mut(&caller_module_id) else {
+    for module_id in sorted_module_ids(registry) {
+        let Some(unit) = registry.modules.get_mut(&module_id) else {
             continue;
         };
-        // We need immutable access to modules/import_items while mutably walking program.
-        // Clone them cheaply.
         let modules = unit.modules.clone();
         let import_items = unit.import_items.clone();
-        rewrite_program(
-            &mut unit.program,
-            caller_module_id,
-            &modules,
-            &import_items,
-            &index,
-        );
+        visit_exprs(&mut unit.program, &mut |_, expr| {
+            let ExprKind::Call {
+                callee,
+                type_args,
+                slot_fills,
+                ..
+            } = &mut expr.kind
+            else {
+                return;
+            };
+            if type_args.is_empty() {
+                return;
+            }
+            let Some((owner, name)) =
+                resolve_callee(callee, module_id, &modules, &import_items, &index)
+            else {
+                return;
+            };
+            if index
+                .get(owner, &name)
+                .is_none_or(|decl| decl.type_params().len() != type_args.len())
+            {
+                return;
+            }
+            let type_arg_names: Vec<String> = type_args.iter().map(type_ref_to_name).collect();
+            let span = callee.span;
+            **callee = Expr {
+                kind: ExprKind::Ident(Ident {
+                    name: canonical_name(owner, &mono_fn_name(&name, &type_arg_names)),
+                    span,
+                }),
+                span,
+            };
+            type_args.clear();
+            slot_fills.clear();
+        });
     }
 }
 
-fn rewrite_program(
-    program: &mut Program,
-    caller_module_id: ModuleId,
-    modules: &crate::loader::ModuleMap,
-    import_items: &HashMap<String, crate::loader::ModuleLink>,
-    index: &GenericFnIndex,
-) {
+// ---------------------------------------------------------------------------
+// Expression traversal
+// ---------------------------------------------------------------------------
+
+/// Visit every expression of a program, children first.  The first argument of
+/// `visit` is the enclosing function or component name, empty elsewhere.
+fn visit_exprs(program: &mut Program, visit: &mut impl FnMut(&str, &mut Expr)) {
     for item in &mut program.items {
         match item {
-            Item::Fn(decl) => rewrite_block(
-                &mut decl.body,
-                caller_module_id,
-                modules,
-                import_items,
-                index,
-            ),
-            Item::Component(decl) => rewrite_block(
-                &mut decl.body,
-                caller_module_id,
-                modules,
-                import_items,
-                index,
-            ),
+            Item::Fn(decl) => visit_block(&mut decl.body, &decl.name.name, visit),
+            Item::Component(decl) => {
+                for slot in &mut decl.slots {
+                    if let Some(default) = &mut slot.default {
+                        visit_expr(default, &decl.name.name, visit);
+                    }
+                }
+                visit_block(&mut decl.body, &decl.name.name, visit);
+            }
             Item::Service(decl) => {
                 for route in &mut decl.routes {
-                    rewrite_block(
-                        &mut route.body,
-                        caller_module_id,
-                        modules,
-                        import_items,
-                        index,
-                    );
+                    visit_block(&mut route.body, "", visit);
                 }
             }
             Item::Config(decl) => {
                 for field in &mut decl.fields {
-                    rewrite_expr(
-                        &mut field.value,
-                        caller_module_id,
-                        modules,
-                        import_items,
-                        index,
-                    );
+                    visit_expr(&mut field.value, "", visit);
                 }
             }
-            Item::App(decl) => rewrite_block(
-                &mut decl.body,
-                caller_module_id,
-                modules,
-                import_items,
-                index,
-            ),
-            Item::Migration(decl) => rewrite_block(
-                &mut decl.body,
-                caller_module_id,
-                modules,
-                import_items,
-                index,
-            ),
-            Item::Test(decl) => rewrite_block(
-                &mut decl.body,
-                caller_module_id,
-                modules,
-                import_items,
-                index,
-            ),
+            Item::App(decl) => visit_block(&mut decl.body, "", visit),
+            Item::Migration(decl) => visit_block(&mut decl.body, "", visit),
+            Item::Test(decl) => visit_block(&mut decl.body, "", visit),
             Item::Impl(decl) => {
                 for method in &mut decl.methods {
-                    rewrite_block(
-                        &mut method.body,
-                        caller_module_id,
-                        modules,
-                        import_items,
-                        index,
-                    );
+                    visit_block(&mut method.body, "", visit);
                 }
             }
             _ => {}
@@ -556,36 +416,22 @@ fn rewrite_program(
     }
 }
 
-fn rewrite_block(
-    block: &mut Block,
-    caller_module_id: ModuleId,
-    modules: &crate::loader::ModuleMap,
-    import_items: &HashMap<String, crate::loader::ModuleLink>,
-    index: &GenericFnIndex,
-) {
+fn visit_block(block: &mut Block, scope: &str, visit: &mut impl FnMut(&str, &mut Expr)) {
     for stmt in &mut block.stmts {
-        rewrite_stmt(stmt, caller_module_id, modules, import_items, index);
+        visit_stmt(stmt, scope, visit);
     }
 }
 
-fn rewrite_stmt(
-    stmt: &mut Stmt,
-    caller_module_id: ModuleId,
-    modules: &crate::loader::ModuleMap,
-    import_items: &HashMap<String, crate::loader::ModuleLink>,
-    index: &GenericFnIndex,
-) {
+fn visit_stmt(stmt: &mut Stmt, scope: &str, visit: &mut impl FnMut(&str, &mut Expr)) {
     match &mut stmt.kind {
-        StmtKind::Let { expr, .. } | StmtKind::Var { expr, .. } => {
-            rewrite_expr(expr, caller_module_id, modules, import_items, index)
-        }
+        StmtKind::Let { expr, .. } | StmtKind::Var { expr, .. } => visit_expr(expr, scope, visit),
         StmtKind::Assign { target, expr } => {
-            rewrite_expr(target, caller_module_id, modules, import_items, index);
-            rewrite_expr(expr, caller_module_id, modules, import_items, index);
+            visit_expr(target, scope, visit);
+            visit_expr(expr, scope, visit);
         }
         StmtKind::Return { expr } => {
-            if let Some(e) = expr {
-                rewrite_expr(e, caller_module_id, modules, import_items, index);
+            if let Some(expr) = expr {
+                visit_expr(expr, scope, visit);
             }
         }
         StmtKind::If {
@@ -594,186 +440,136 @@ fn rewrite_stmt(
             else_if,
             else_block,
         } => {
-            rewrite_expr(cond, caller_module_id, modules, import_items, index);
-            rewrite_block(then_block, caller_module_id, modules, import_items, index);
-            for (c, b) in else_if {
-                rewrite_expr(c, caller_module_id, modules, import_items, index);
-                rewrite_block(b, caller_module_id, modules, import_items, index);
+            visit_expr(cond, scope, visit);
+            visit_block(then_block, scope, visit);
+            for (cond, block) in else_if {
+                visit_expr(cond, scope, visit);
+                visit_block(block, scope, visit);
             }
-            if let Some(b) = else_block {
-                rewrite_block(b, caller_module_id, modules, import_items, index);
+            if let Some(block) = else_block {
+                visit_block(block, scope, visit);
             }
         }
         StmtKind::Match { expr, cases } => {
-            rewrite_expr(expr, caller_module_id, modules, import_items, index);
-            for (_, b) in cases {
-                rewrite_block(b, caller_module_id, modules, import_items, index);
+            visit_expr(expr, scope, visit);
+            for (_, block) in cases {
+                visit_block(block, scope, visit);
             }
         }
         StmtKind::For { iter, block, .. } => {
-            rewrite_expr(iter, caller_module_id, modules, import_items, index);
-            rewrite_block(block, caller_module_id, modules, import_items, index);
+            visit_expr(iter, scope, visit);
+            visit_block(block, scope, visit);
         }
         StmtKind::While { cond, block } => {
-            rewrite_expr(cond, caller_module_id, modules, import_items, index);
-            rewrite_block(block, caller_module_id, modules, import_items, index);
+            visit_expr(cond, scope, visit);
+            visit_block(block, scope, visit);
         }
-        StmtKind::Transaction { block } => {
-            rewrite_block(block, caller_module_id, modules, import_items, index)
-        }
-        StmtKind::Expr(e) => {
-            rewrite_expr(e, caller_module_id, modules, import_items, index)
-        }
+        StmtKind::Transaction { block } => visit_block(block, scope, visit),
+        StmtKind::Expr(expr) => visit_expr(expr, scope, visit),
         StmtKind::Break | StmtKind::Continue => {}
     }
 }
 
-fn rewrite_expr(
-    expr: &mut Expr,
-    caller_module_id: ModuleId,
-    modules: &crate::loader::ModuleMap,
-    import_items: &HashMap<String, crate::loader::ModuleLink>,
-    index: &GenericFnIndex,
-) {
+fn visit_expr(expr: &mut Expr, scope: &str, visit: &mut impl FnMut(&str, &mut Expr)) {
     match &mut expr.kind {
+        ExprKind::Literal(_) | ExprKind::Ident(_) => {}
         ExprKind::Call {
             callee,
             args,
-            type_args,
+            slot_fills,
             ..
         } => {
-            // Recurse into callee and args first
-            rewrite_expr(callee, caller_module_id, modules, import_items, index);
-            for arg in args.iter_mut() {
-                rewrite_expr(&mut arg.value, caller_module_id, modules, import_items, index);
+            visit_expr(callee, scope, visit);
+            for arg in args {
+                visit_expr(&mut arg.value, scope, visit);
             }
-
-            if !type_args.is_empty() {
-                if let Some((owner_module, fn_name)) = resolve_callee_to_generic(
-                    callee,
-                    caller_module_id,
-                    modules,
-                    import_items,
-                    index,
-                ) {
-                    let decl = index.get(owner_module, &fn_name);
-                    if let Some(decl) = decl {
-                        if decl.type_params.len() == type_args.len() {
-                            let type_arg_names: Vec<String> =
-                                type_args.iter().map(type_ref_to_name).collect();
-                            let mono_name = mono_fn_name(&fn_name, &type_arg_names);
-                            let canonical = canonical_name(owner_module, &mono_name);
-                            let span = callee.span;
-                            expr.kind = ExprKind::Call {
-                                callee: Box::new(Expr {
-                                    kind: ExprKind::Ident(Ident {
-                                        name: canonical,
-                                        span,
-                                    }),
-                                    span,
-                                }),
-                                args: std::mem::take(args),
-                                type_args: Vec::new(),
-                                slot_fills: Vec::new(),
-                            };
-                            return;
-                        }
-                    }
-                }
+            for fill in slot_fills {
+                visit_expr(&mut fill.value, scope, visit);
             }
         }
-        ExprKind::Literal(_) | ExprKind::Ident(_) => {}
         ExprKind::Binary { left, right, .. } | ExprKind::Coalesce { left, right } => {
-            rewrite_expr(left, caller_module_id, modules, import_items, index);
-            rewrite_expr(right, caller_module_id, modules, import_items, index);
+            visit_expr(left, scope, visit);
+            visit_expr(right, scope, visit);
         }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Await { expr: inner }
-        | ExprKind::Box { expr: inner }
-        | ExprKind::BangChain {
-            expr: inner,
-            error: None,
-        } => rewrite_expr(inner, caller_module_id, modules, import_items, index),
-        ExprKind::BangChain {
-            expr: inner,
-            error: Some(err),
-        } => {
-            rewrite_expr(inner, caller_module_id, modules, import_items, index);
-            rewrite_expr(err, caller_module_id, modules, import_items, index);
+        ExprKind::Unary { expr, .. } | ExprKind::Await { expr } | ExprKind::Box { expr } => {
+            visit_expr(expr, scope, visit)
+        }
+        ExprKind::BangChain { expr, error } => {
+            visit_expr(expr, scope, visit);
+            if let Some(error) = error {
+                visit_expr(error, scope, visit);
+            }
         }
         ExprKind::Member { base, .. } | ExprKind::OptionalMember { base, .. } => {
-            rewrite_expr(base, caller_module_id, modules, import_items, index)
+            visit_expr(base, scope, visit)
         }
-        ExprKind::Index { base, index: idx } | ExprKind::OptionalIndex { base, index: idx } => {
-            rewrite_expr(base, caller_module_id, modules, import_items, index);
-            rewrite_expr(idx, caller_module_id, modules, import_items, index);
+        ExprKind::Index { base, index } | ExprKind::OptionalIndex { base, index } => {
+            visit_expr(base, scope, visit);
+            visit_expr(index, scope, visit);
         }
         ExprKind::StructLit { fields, .. } => {
-            for f in fields {
-                rewrite_expr(&mut f.value, caller_module_id, modules, import_items, index);
+            for field in fields {
+                visit_expr(&mut field.value, scope, visit);
             }
         }
         ExprKind::ListLit(items) => {
-            for e in items {
-                rewrite_expr(e, caller_module_id, modules, import_items, index);
+            for item in items {
+                visit_expr(item, scope, visit);
             }
         }
         ExprKind::MapLit(pairs) => {
-            for (k, v) in pairs {
-                rewrite_expr(k, caller_module_id, modules, import_items, index);
-                rewrite_expr(v, caller_module_id, modules, import_items, index);
+            for (key, value) in pairs {
+                visit_expr(key, scope, visit);
+                visit_expr(value, scope, visit);
             }
         }
         ExprKind::InterpString(parts) => {
             for part in parts {
-                if let InterpPart::Expr(e) = part {
-                    rewrite_expr(e, caller_module_id, modules, import_items, index);
+                if let InterpPart::Expr(expr) = part {
+                    visit_expr(expr, scope, visit);
                 }
             }
         }
-        ExprKind::Spawn { block } => {
-            rewrite_block(block, caller_module_id, modules, import_items, index)
-        }
+        ExprKind::Spawn { block } => visit_block(block, scope, visit),
         ExprKind::HtmlIf {
             cond,
             then_children,
             else_if,
             else_children,
         } => {
-            rewrite_expr(cond, caller_module_id, modules, import_items, index);
-            for e in then_children {
-                rewrite_expr(e, caller_module_id, modules, import_items, index);
+            visit_expr(cond, scope, visit);
+            for child in then_children {
+                visit_expr(child, scope, visit);
             }
-            for (c, children) in else_if {
-                rewrite_expr(c, caller_module_id, modules, import_items, index);
-                for e in children {
-                    rewrite_expr(e, caller_module_id, modules, import_items, index);
+            for (cond, children) in else_if {
+                visit_expr(cond, scope, visit);
+                for child in children {
+                    visit_expr(child, scope, visit);
                 }
             }
-            for e in else_children {
-                rewrite_expr(e, caller_module_id, modules, import_items, index);
+            for child in else_children {
+                visit_expr(child, scope, visit);
             }
         }
         ExprKind::HtmlFor {
-            iter, body_children, ..
+            iter,
+            body_children,
+            ..
         } => {
-            rewrite_expr(iter, caller_module_id, modules, import_items, index);
-            for e in body_children {
-                rewrite_expr(e, caller_module_id, modules, import_items, index);
+            visit_expr(iter, scope, visit);
+            for child in body_children {
+                visit_expr(child, scope, visit);
             }
         }
     }
+    visit(scope, expr);
 }
 
 // ---------------------------------------------------------------------------
 // Specialisation: clone + substitute
 // ---------------------------------------------------------------------------
 
-fn specialize_fn(
-    decl: &FnDecl,
-    bindings: &HashMap<String, TypeRef>,
-    mono_name: &str,
-) -> FnDecl {
+fn specialize_fn(decl: &FnDecl, bindings: &HashMap<String, TypeRef>, mono_name: &str) -> FnDecl {
     let mut new_decl = decl.clone();
     new_decl.name = Ident {
         name: mono_name.to_string(),
@@ -797,6 +593,37 @@ fn specialize_fn(
     // Substitute body
     subst_block(&mut new_decl.body, bindings);
 
+    new_decl
+}
+
+fn specialize_component(
+    decl: &ComponentDecl,
+    bindings: &HashMap<String, TypeRef>,
+    mono_name: &str,
+) -> ComponentDecl {
+    let mut new_decl = decl.clone();
+    new_decl.name = Ident {
+        name: mono_name.to_string(),
+        span: decl.name.span,
+    };
+    new_decl.type_params = Vec::new();
+    new_decl.where_clause = Vec::new();
+    new_decl.doc = None;
+    for param in &mut new_decl.params {
+        subst_type_ref(&mut param.ty, bindings);
+        if let Some(default) = &mut param.default {
+            subst_expr(default, bindings);
+        }
+    }
+    for slot in &mut new_decl.slots {
+        if let Some(ty) = &mut slot.ty {
+            subst_type_ref(ty, bindings);
+        }
+        if let Some(default) = &mut slot.default {
+            subst_expr(default, bindings);
+        }
+    }
+    subst_block(&mut new_decl.body, bindings);
     new_decl
 }
 
@@ -1008,7 +835,9 @@ fn subst_expr(expr: &mut Expr, bindings: &HashMap<String, TypeRef>) {
             }
         }
         ExprKind::HtmlFor {
-            iter, body_children, ..
+            iter,
+            body_children,
+            ..
         } => {
             subst_expr(iter, bindings);
             for e in body_children {

@@ -31,19 +31,25 @@ All notable changes to this project are documented in this file.
 - Non-`String` slot types, such as `Html`, now type-check.
 - Type mismatches are now reported for slots that have a default (`FUSE_SLOT_TYPE_MISMATCH`).
 - `fuse openapi` describes `Html` route responses as `text/html` instead of `application/json`.
+- Generic components (`component Name<T>`) now run.
+- Generic functions and components now run when type arguments are inferred, and when the type
+  arguments are declared in a different module than the generic.
+- Interface method calls on a component's parameters and slots now run.
+- `check` now reports errors inside the arguments of builtin calls such as `print(...)`.
 - Member access on a map now works on the native backend, matching the AST backend.
 - `fuse build --aot` / `--release` link again with Cargo releases that place libraries under
   `target/<profile>/build/` instead of `target/<profile>/deps/`.
 
 ### Known issues
 
-- Generic components (`component Name<T>`) pass `check` but fail at runtime.
+- Generic `impl` methods (`fn name<T>` inside an `impl` block) pass `check` but fail at runtime.
 
 ### Migration
 
 - If a program passed markup or HTML entities to `html.text(...)`, a bare HTML-block string, or an
   attribute value, it now renders literally. Use `html.raw(...)` for trusted markup.
 - A wrong-typed value passed to a slot that has a default now fails `check`.
+- Type errors inside builtin call arguments, previously ignored, now fail `check`.
 
 ## [1.2.0] - 2026-03-29
 

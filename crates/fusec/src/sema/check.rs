@@ -68,6 +68,21 @@ struct ResolvedImplMethod {
     sig: FnSig,
 }
 
+/// A fill of a slot typed by a type parameter, awaiting the call's type arguments.
+struct DeferredSlotCheck {
+    span: Span,
+    name: String,
+    slot_ty: Ty,
+    value_ty: Ty,
+}
+
+/// Type arguments inferred at one generic call site.
+pub(crate) struct InferredCall {
+    pub scope: String,
+    pub span: Span,
+    pub type_args: Vec<Ty>,
+}
+
 pub struct Checker<'a> {
     module_id: ModuleId,
     symbols: &'a ModuleSymbols,
@@ -90,6 +105,12 @@ pub struct Checker<'a> {
     in_html_context: bool,
     declared_capabilities: HashSet<Capability>,
     used_capabilities: HashSet<Capability>,
+    /// Name of the function or component being checked, used to tell apart
+    /// inferred calls that share a span across specialisations.
+    inference_scope: String,
+    inferred_calls: Vec<InferredCall>,
+    /// Type arguments bound by the most recent generic call.
+    call_bindings: HashMap<String, Ty>,
     current_self_type: Option<Ty>,
     type_param_scopes: Vec<HashMap<String, Option<String>>>,
 }
@@ -223,6 +244,9 @@ impl<'a> Checker<'a> {
             in_html_context: false,
             declared_capabilities,
             used_capabilities: HashSet::new(),
+            inference_scope: String::new(),
+            inferred_calls: Vec::new(),
+            call_bindings: HashMap::new(),
             current_self_type: None,
             type_param_scopes: vec![HashMap::new()],
         }
@@ -262,6 +286,10 @@ impl<'a> Checker<'a> {
                 Item::Import(_) => {}
             }
         }
+    }
+
+    pub(crate) fn take_inferred_calls(&mut self) -> Vec<InferredCall> {
+        std::mem::take(&mut self.inferred_calls)
     }
 
     pub fn used_capabilities(&self) -> &HashSet<Capability> {
@@ -764,6 +792,7 @@ impl<'a> Checker<'a> {
     }
 
     fn check_fn_decl(&mut self, decl: &crate::ast::FnDecl) {
+        self.inference_scope = decl.name.name.clone();
         self.with_ast_type_params(&decl.type_params, &decl.where_clause, |this, type_params| {
             let sig = this.resolve_fn_sig_scoped(decl, type_params);
             if let Some(ret) = &decl.ret {
@@ -781,9 +810,11 @@ impl<'a> Checker<'a> {
             this.in_html_context = prev_html;
             this.current_return = None;
         });
+        self.inference_scope.clear();
     }
 
     fn check_component_decl(&mut self, decl: &crate::ast::ComponentDecl) {
+        self.inference_scope = decl.name.name.clone();
         self.with_ast_type_params(&decl.type_params, &decl.where_clause, |this, _| {
             let prev_return = this.current_return.take();
             let prev_html = this.in_html_context;
@@ -840,6 +871,7 @@ impl<'a> Checker<'a> {
             this.current_return = prev_return;
             this.in_html_context = prev_html;
         });
+        self.inference_scope.clear();
     }
 
     /// Resolves a callee to the component it names: (defining module, name, label).
@@ -878,7 +910,8 @@ impl<'a> Checker<'a> {
         name: &str,
         component_name: &str,
         slot_fills: &[crate::ast::SlotFill],
-    ) {
+    ) -> Vec<DeferredSlotCheck> {
+        let mut deferred = Vec::new();
         // Look up the component's declared slots.
         let slot_decls = self.component_slot_decls(module_id, name);
         let mut provided: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -896,15 +929,15 @@ impl<'a> Checker<'a> {
             };
             provided.insert(fill_name.clone());
             let value_ty = self.check_expr(&fill.value);
-            if !slot_ty.is_unknown()
-                && !value_ty.is_unknown()
-                && !self.is_assignable(&value_ty, slot_ty)
-            {
-                self.diags.error_with_code(
-                    fill.span,
-                    FUSE_SLOT_TYPE_MISMATCH,
-                    format!("slot `{fill_name}` expects {slot_ty}, got {value_ty}"),
-                );
+            if mentions_type_param(slot_ty) {
+                deferred.push(DeferredSlotCheck {
+                    span: fill.span,
+                    name: fill_name.clone(),
+                    slot_ty: slot_ty.clone(),
+                    value_ty,
+                });
+            } else {
+                self.check_slot_value(fill.span, fill_name, slot_ty, &value_ty);
             }
         }
         // Check for missing required slots.
@@ -916,6 +949,42 @@ impl<'a> Checker<'a> {
                     format!("component `{component_name}` requires slot `{required}` but it was not provided"),
                 );
             }
+        }
+        deferred
+    }
+
+    /// Checks an argument of a builtin. Builtins such as `json.encode` and `log`
+    /// accept literals mixing value types, so literal elements are checked one by
+    /// one instead of being unified.
+    fn check_dynamic_value(&mut self, expr: &Expr) {
+        match &expr.kind {
+            ExprKind::ListLit(items) => {
+                for item in items {
+                    self.check_dynamic_value(item);
+                }
+            }
+            ExprKind::MapLit(pairs) => {
+                for (key, value) in pairs {
+                    self.check_dynamic_value(key);
+                    self.check_dynamic_value(value);
+                }
+            }
+            _ => {
+                let _ = self.check_expr(expr);
+            }
+        }
+    }
+
+    fn check_slot_value(&mut self, span: Span, name: &str, slot_ty: &Ty, value_ty: &Ty) {
+        if !slot_ty.is_unknown()
+            && !value_ty.is_unknown()
+            && !self.is_assignable(value_ty, slot_ty)
+        {
+            self.diags.error_with_code(
+                span,
+                FUSE_SLOT_TYPE_MISMATCH,
+                format!("slot `{name}` expects {slot_ty}, got {value_ty}"),
+            );
         }
     }
 
@@ -933,20 +1002,28 @@ impl<'a> Checker<'a> {
         let Some(info) = symbols.and_then(|symbols| symbols.components.get(component_name)) else {
             return Vec::new();
         };
-        info.slots
-            .iter()
-            .map(|slot| {
-                let ty = slot
-                    .ty
-                    .as_ref()
-                    .map(|ty| self.resolve_type_ref_in(module_id, ty));
-                (
-                    slot.name.clone(),
-                    ty.unwrap_or(Ty::Unknown),
-                    !slot.has_default,
-                )
-            })
-            .collect()
+        let info = info.clone();
+        let sig = symbols.and_then(|symbols| symbols.functions.get(component_name));
+        let (type_params, where_clause) = sig
+            .map(|sig| (sig.type_params.clone(), sig.where_clause.clone()))
+            .unwrap_or_default();
+        // Slot types may name the component's type parameters.
+        self.with_ref_type_params(module_id, &type_params, &where_clause, |this, _| {
+            info.slots
+                .iter()
+                .map(|slot| {
+                    let ty = slot
+                        .ty
+                        .as_ref()
+                        .map(|ty| this.resolve_type_ref_in(module_id, ty));
+                    (
+                        slot.name.clone(),
+                        ty.unwrap_or(Ty::Unknown),
+                        !slot.has_default,
+                    )
+                })
+                .collect()
+        })
     }
 
     fn resolve_fn_sig_scoped(
@@ -1482,8 +1559,10 @@ impl<'a> Checker<'a> {
                     }
                 }
                 // Check slot fills and context for component calls.
+                let mut deferred_slots = Vec::new();
                 if let Some((module_id, name, label)) = self.resolve_component(callee) {
-                    self.check_slot_fills(expr.span, module_id, &name, &label, slot_fills);
+                    deferred_slots =
+                        self.check_slot_fills(expr.span, module_id, &name, &label, slot_fills);
                     if !self.in_html_context {
                         self.diags.warning_with_code(
                             expr.span,
@@ -1576,6 +1655,12 @@ impl<'a> Checker<'a> {
                 match callee_ty {
                     Ty::Fn(raw_sig) => {
                         let sig = self.instantiate_function_call_sig(expr.span, &raw_sig, args, type_args);
+                        let bindings = std::mem::take(&mut self.call_bindings);
+                        // Slots typed by a type parameter can be checked now it is bound.
+                        for slot in deferred_slots {
+                            let slot_ty = self.substitute_ty(&slot.slot_ty, &bindings);
+                            self.check_slot_value(slot.span, &slot.name, &slot_ty, &slot.value_ty);
+                        }
                         if uses_html_block && !matches!(sig.ret.as_ref(), Ty::Html | Ty::Unknown) {
                             self.diags.error(
                                 expr.span,
@@ -1628,7 +1713,14 @@ impl<'a> Checker<'a> {
                         }
                         *sig.ret
                     }
-                    Ty::Unknown => Ty::Unknown,
+                    Ty::Unknown => {
+                        // Builtins have no signature, but their arguments still
+                        // need checking.
+                        for arg in args {
+                            self.check_dynamic_value(&arg.value);
+                        }
+                        Ty::Unknown
+                    }
                     _ => {
                         self.diags.error(expr.span, "call target is not a function");
                         Ty::Unknown
@@ -2034,7 +2126,22 @@ impl<'a> Checker<'a> {
             return sig.clone();
         }
 
-        let arg_tys: Vec<Ty> = args.iter().map(|arg| self.check_expr(&arg.value)).collect();
+        // A component's slot map mixes value types, so it takes no part in inference.
+        let is_component = sig.params.iter().any(|param| param.name == "children");
+        let arg_tys: Vec<Ty> = args
+            .iter()
+            .zip(sig.params.iter().map(Some).chain(std::iter::repeat(None)))
+            .map(|(arg, param)| {
+                let is_slot_map = is_component
+                    && param.is_some_and(|param| param.name == "slot")
+                    && matches!(arg.value.kind, ExprKind::MapLit(_));
+                if is_slot_map {
+                    Ty::Unknown
+                } else {
+                    self.check_expr(&arg.value)
+                }
+            })
+            .collect();
         let mut bindings = HashMap::new();
         if !type_args.is_empty() {
             if type_args.len() != sig.type_params.len() {
@@ -2080,6 +2187,18 @@ impl<'a> Checker<'a> {
             }
         }
 
+        if type_args.is_empty() {
+            self.inferred_calls.push(InferredCall {
+                scope: self.inference_scope.clone(),
+                span,
+                type_args: sig
+                    .type_params
+                    .iter()
+                    .map(|param| bindings.get(&param.name).cloned().unwrap_or(Ty::Unknown))
+                    .collect(),
+            });
+        }
+
         for param in &sig.type_params {
             if let Some(bound) = &param.interface_bound {
                 let ty = bindings.get(&param.name).cloned().unwrap_or(Ty::Unknown);
@@ -2103,6 +2222,7 @@ impl<'a> Checker<'a> {
             })
             .collect();
         let ret = self.substitute_ty(sig.ret.as_ref(), &bindings);
+        self.call_bindings = bindings;
         FnSig {
             type_params: Vec::new(),
             params,
@@ -5489,6 +5609,17 @@ fn is_avoidable_raw_query(sql: &str) -> bool {
         }
     }
     true
+}
+
+fn mentions_type_param(ty: &Ty) -> bool {
+    match ty {
+        Ty::TypeParam(_) => true,
+        Ty::List(inner) | Ty::Option(inner) => mentions_type_param(inner),
+        Ty::Map(left, right) | Ty::Result(left, right) => {
+            mentions_type_param(left) || mentions_type_param(right)
+        }
+        _ => false,
+    }
 }
 
 fn capability_for_ident_call(name: &str) -> Option<Capability> {
