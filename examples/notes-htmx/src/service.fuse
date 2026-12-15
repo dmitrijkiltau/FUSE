@@ -1,0 +1,99 @@
+requires network
+requires db
+
+import Htmx from "std:htmx"
+import { BadRequest } from "std.Error"
+import { new_note_id, insert_note, delete_note_by_id, all_notes } from "./db"
+import Layout from "./ui/layout"
+
+type UsernameForm:
+  username: String
+
+type NoteForm:
+  title: String
+  content: String
+
+service Notes at "/":
+
+  # ── Pattern 1: page-or-fragment routing ──────────────────────────────────
+  # A normal browser navigation returns the full HTML page.
+  # An HTMX request (HX-Request header present) returns only the app shell
+  # fragment — the surrounding <html>/<head>/<body> is omitted.
+
+  get "/" -> Html:
+    let username = request.cookie("username") ?? ""
+    let notes = all_notes()
+    if Htmx.is_request():
+      return Layout.shell(username, notes)
+    return Layout.page(username, notes)
+
+  # ── Login: full page and form handler ────────────────────────────────────
+
+  get "/login" -> Html:
+    return Layout.login_page("")
+
+  # Pattern 2: validate username field manually; re-render login_form with an
+  # inline error on failure (same fragment-swap technique as create_form).
+  # Pattern 4: after a valid login, Htmx.redirect("/") emits HX-Redirect so
+  # HTMX navigates the browser to the main page without a full reload.
+
+  post "/login" form UsernameForm -> Html:
+    let username = form.username
+    if username == "":
+      return Layout.login_page("Display name cannot be empty.")
+    response.cookie("username", username)
+    Htmx.redirect("/")
+    return html.raw("")
+
+  # ── Session clear ─────────────────────────────────────────────────────────
+
+  delete "/session" -> Html:
+    response.delete_cookie("username")
+    let notes = all_notes()
+    return Layout.shell("", notes)
+
+  # ── Pattern 2: typed form submission with validation errors ───────────────
+  # `form NoteForm` binds the URL-encoded request body to NoteForm.
+  # The handler performs semantic validation and, on failure, returns the
+  # create_form fragment with a non-empty `error` attr.  NoteForm renders that
+  # attr as an inline error banner (the "validation error slot").
+  #
+  # Pattern 4: unsigned-in submissions are redirected to /login via
+  # Htmx.redirect, which emits HX-Redirect and leaves the DOM untouched.
+  #
+  # Pattern 3: on success, Htmx.trigger("note:created") emits HX-Trigger so
+  # the notes list (listening for note:created from:body) re-fetches its content.
+
+  post "/notes" form NoteForm -> Html!BadRequest:
+    let author = request.cookie("username") ?? ""
+    if author == "":
+      Htmx.redirect("/login")
+      return html.raw("")
+    if form.title == "":
+      return Layout.create_form("Title cannot be empty.")
+    if form.content == "":
+      return Layout.create_form("Content cannot be empty.")
+    let id = new_note_id() ?!
+    insert_note(id, form.title, form.content, author)
+    Htmx.trigger("note:created")
+    return Layout.create_form("")
+
+  # ── Pattern 3: event-driven UI update ────────────────────────────────────
+  # The delete button uses hx_swap="none" so no direct DOM swap occurs.
+  # Instead, Htmx.trigger("note:deleted") emits HX-Trigger: note:deleted,
+  # which the notes list div (hx_trigger="note:deleted from:body") receives as
+  # a bubbled event and uses to re-fetch /fragments/notes.
+
+  delete "/notes/{id: String}" -> Html:
+    delete_note_by_id(id)
+    Htmx.trigger("note:deleted")
+    return html.raw("")
+
+  # ── Fragment endpoints (excluded from OpenAPI output) ────────────────────
+
+  # @no_openapi: pure HTMX polling/event endpoint — not a public API surface.
+  # Serves the notes list innerHTML whenever note:created or note:deleted fires.
+  @no_openapi
+  get "/fragments/notes" -> Html:
+    let notes = all_notes()
+    return Layout.notes_list(notes)

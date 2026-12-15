@@ -1,0 +1,47 @@
+# Reusable components for the notes-htmx app.
+#
+# Pattern 5: both components forward all caller-supplied attrs to the root HTML
+# element.  This is the preferred way to accept hx_* attributes without baking
+# HTMX into the component's own API — the caller decides the HTMX behaviour.
+
+# Button — thin wrapper that passes all caller attrs through to <button>.
+component Button:
+  return button(attrs):
+    children
+
+# NoteForm — note creation form with an optional inline validation error banner.
+#
+#   error  (String via attrs["error"]) — when non-empty, renders a validation
+#          error message above the fields (Pattern 2 — validation error slot).
+#
+#   All attrs — including class, hx_post, hx_target, hx_swap, id, … — are spread
+#   onto the <form> element unchanged (Pattern 5 — hx_* passthrough).
+component NoteForm:
+  let error = attrs["error"] ?? ""
+  return form(attrs):
+    if error != "":
+      div(class="note-form__errors"):
+        p(class="error-msg"):
+          html.text(error)
+    div(class="form-group"):
+      label(class="form-label" for="note-title"):
+        "Title"
+      input(
+        class="form-input"
+        type="text"
+        id="note-title"
+        name="title"
+        placeholder="Note title"
+      )
+    div(class="form-group"):
+      label(class="form-label" for="note-content"):
+        "Content"
+      textarea(
+        class="form-textarea"
+        id="note-content"
+        name="content"
+        placeholder="Write something..."
+      ):
+        ""
+    div(class="form-footer"):
+      children
