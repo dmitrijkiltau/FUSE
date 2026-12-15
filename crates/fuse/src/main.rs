@@ -16,7 +16,7 @@ mod runtime_env;
 pub(crate) use cache::{
     FileStamp, affected_modules_for_incremental_check, build_dir, build_ir_meta,
     changed_modules_since_meta, check_meta_files_unchanged, clean_build_dir, clean_fuse_cache_dirs,
-    file_stamp, ir_meta_base_is_valid, ir_meta_is_valid, is_virtual_module_path,
+    entry_key, file_stamp, ir_meta_base_is_valid, ir_meta_is_valid, is_virtual_module_path,
     load_check_ir_meta, load_ir_meta, sha1_digest, write_check_ir_meta, write_ir_meta,
 };
 pub(crate) use cli_output::{
@@ -357,7 +357,7 @@ fn run(args: Vec<String>) -> i32 {
         match backend {
             Some(RunBackend::Ast) => {}
             _ => {
-                if let Some(native) = aot::try_load_native(manifest_dir.as_deref()) {
+                if let Some(native) = aot::try_load_native(&entry, manifest_dir.as_deref()) {
                     runtime_env::apply_serve_env(manifest.as_ref(), manifest_dir.as_deref());
                     return finalize_command(
                         command,

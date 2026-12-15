@@ -156,9 +156,14 @@ pub(crate) fn build_ir_meta(
         .map(|dir| dir.join("fuse.lock"))
         .and_then(|path| optional_file_hash_hex(&path).transpose())
         .transpose()?;
+    let entry = registry
+        .root()
+        .map(|unit| entry_key(&unit.path))
+        .unwrap_or_default();
     Ok(super::IrMeta {
-        version: 3,
+        version: 4,
         native_cache_version: fusec::native::CACHE_VERSION,
+        entry,
         files,
         manifest_hash,
         lock_hash,
@@ -166,6 +171,14 @@ pub(crate) fn build_ir_meta(
         rustc_version: super::BUILD_RUSTC_FINGERPRINT.to_string(),
         cli_version: super::BUILD_CLI_VERSION_FINGERPRINT.to_string(),
     })
+}
+
+/// Spelling-independent form of an entry path, for comparing cached builds.
+pub(crate) fn entry_key(path: &Path) -> String {
+    fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
 }
 
 pub(crate) fn load_ir_meta(path: &Path) -> Option<super::IrMeta> {
@@ -186,7 +199,7 @@ pub(crate) fn write_ir_meta(path: &Path, meta: &super::IrMeta) -> Result<(), Str
 }
 
 pub(crate) fn ir_meta_base_is_valid(meta: &super::IrMeta, manifest_dir: Option<&Path>) -> bool {
-    if meta.version != 3 || meta.files.is_empty() {
+    if meta.version != 4 || meta.files.is_empty() {
         return false;
     }
     if meta.native_cache_version != fusec::native::CACHE_VERSION {

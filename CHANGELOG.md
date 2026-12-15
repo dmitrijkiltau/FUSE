@@ -31,6 +31,8 @@ All notable changes to this project are documented in this file.
 - Non-`String` slot types, such as `Html`, now type-check.
 - Type mismatches are now reported for slots that have a default (`FUSE_SLOT_TYPE_MISMATCH`).
 - `fuse openapi` describes `Html` route responses as `text/html` instead of `application/json`.
+- `fuse run` on the native backend no longer runs a cached build of a different entry file. Passing
+  a file inside a package, or running after `fuse build <file>`, could execute the wrong program.
 - Generic components (`component Name<T>`) now run.
 - Generic functions and components now run when type arguments are inferred, and when the type
   arguments are declared in a different module than the generic.

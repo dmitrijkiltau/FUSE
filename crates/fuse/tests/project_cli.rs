@@ -32,6 +32,8 @@ struct TestIrMeta {
     #[serde(default)]
     native_cache_version: u32,
     #[serde(default)]
+    entry: String,
+    #[serde(default)]
     files: Vec<TestIrFileMeta>,
     #[serde(default)]
     manifest_hash: Option<String>,

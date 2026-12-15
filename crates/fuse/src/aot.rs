@@ -896,12 +896,17 @@ pub(crate) fn write_compiled_artifacts(
     Ok(())
 }
 
-pub(crate) fn try_load_native(manifest_dir: Option<&Path>) -> Option<fusec::native::NativeProgram> {
+/// The cached build of `entry`, if there is a current one. The build directory
+/// holds a single program, which may come from another entry file.
+pub(crate) fn try_load_native(
+    entry: &Path,
+    manifest_dir: Option<&Path>,
+) -> Option<fusec::native::NativeProgram> {
     let build_dir = super::build_dir(manifest_dir).ok()?;
     let path = build_dir.join("program.native");
     let meta_path = build_dir.join("program.meta");
     let meta = super::load_ir_meta(&meta_path)?;
-    if !super::ir_meta_is_valid(&meta, manifest_dir) {
+    if meta.entry != super::entry_key(entry) || !super::ir_meta_is_valid(&meta, manifest_dir) {
         return None;
     }
     let bytes = fs::read(&path).ok()?;
