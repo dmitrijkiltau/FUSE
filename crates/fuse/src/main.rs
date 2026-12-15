@@ -41,6 +41,7 @@ commands:
   fmt       Format a Fuse file
   openapi   Emit OpenAPI JSON
   migrate   Run database migrations
+  version   Print the CLI version (also --version, -V)
 
 options:
   --manifest-path <path>  Path to fuse.toml (defaults to nearest parent)
@@ -213,6 +214,10 @@ fn run(args: Vec<String>) -> i32 {
         return 1;
     }
     let (cmd, rest) = args.split_first().unwrap();
+    if matches!(cmd.as_str(), "version" | "--version" | "-V") {
+        println!("fuse {BUILD_CLI_VERSION_FINGERPRINT}");
+        return 0;
+    }
     if let Some(format) = cli_args::discover_diagnostics_format(rest) {
         apply_diagnostics_format(format);
     }

@@ -780,3 +780,16 @@ mod output_aot;
 mod run_dev_build;
 #[path = "project_cli/test_diag.rs"]
 mod test_diag;
+
+#[test]
+fn version_command_and_flag_print_cli_version() {
+    let exe = env!("CARGO_BIN_EXE_fuse");
+    for arg in ["version", "--version", "-V"] {
+        let output = Command::new(exe).arg(arg).output().expect("run fuse");
+        assert!(output.status.success(), "{arg} failed: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("fuse {}\n", env!("CARGO_PKG_VERSION"))
+        );
+    }
+}

@@ -20,6 +20,7 @@ commands:
   openapi  Emit OpenAPI JSON (fuse openapi)
   migrate  Run DB migrations (fuse migrate)
   lsp      Start the Fuse language server
+  version  Print the CLI version (also --version, -V)
 
 examples:
   scripts/fuse run examples/cli_hello.fuse
@@ -119,7 +120,7 @@ if [[ "$cmd" =~ ^(dev|run|test|build|check|fmt|openapi|migrate)$ ]]; then
 fi
 
 case "$cmd" in
-  dev|run|test|build|check|clean|deps|fmt|openapi|migrate)
+  dev|run|test|build|check|clean|deps|fmt|openapi|migrate|version|--version|-V)
     exec "$ROOT/scripts/cargo_env.sh" cargo run -p fuse -- "$cmd" "$@"
     ;;
   lsp)

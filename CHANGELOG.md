@@ -17,6 +17,7 @@ All notable changes to this project are documented in this file.
 - LSP support for the v1.3 surfaces, including `form` type completion and hover, `Htmx.*` and
   `hx_*` attribute completion, and a quick fix for `form`/`body` conflicts.
 - `guides/htmx.md` and the `examples/notes-htmx/` reference application.
+- `fuse version`, `fuse --version`, and `fuse -V` print the CLI version.
 
 ### Security
 
