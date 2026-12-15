@@ -154,6 +154,10 @@ impl NativeHeap {
         db.commit_transaction()
     }
 
+    pub fn db_transaction_active(&self) -> bool {
+        self.db.as_ref().is_some_and(Db::in_transaction)
+    }
+
     pub fn rollback_db_transaction(&mut self) -> Result<(), String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(());

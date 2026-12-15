@@ -1625,7 +1625,9 @@ impl FuncBuilder {
                         self.lower_html_tag_builtin_call(&ident.name, args);
                         return;
                     }
-                    if self.builtin_names.contains(&ident.name) {
+                    let declared_by_user = self.fn_decls.contains_key(&ident.name)
+                        || self.resolve_imported_function_name(&ident.name).is_some();
+                    if self.builtin_names.contains(&ident.name) && !declared_by_user {
                         for arg in args {
                             self.lower_expr(&arg.value);
                         }

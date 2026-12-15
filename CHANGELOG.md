@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.4.0] - Unreleased
+
+### Fixed
+
+- Native backend: `break` and `continue` inside a `match` arm or `if` branch in a loop no longer
+  fail to compile.
+- Native backend: functions returning a result type now yield `Ok`/`Err` values to the calling
+  function, so a `?!` failure can be matched by the caller instead of ending the program.
+- Native backend: a user-declared or imported function now wins over a builtin of the same name,
+  as in the AST backend.
+
 ## [1.3.0] - 2026-12-15
 
 ### Added

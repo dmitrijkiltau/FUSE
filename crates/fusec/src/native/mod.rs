@@ -2035,7 +2035,7 @@ fn wrap_function_result(func: &Function, value: Value) -> Value {
     }
 }
 
-fn is_result_type(ty: Option<&crate::ast::TypeRef>) -> bool {
+pub(super) fn is_result_type(ty: Option<&crate::ast::TypeRef>) -> bool {
     match ty {
         Some(ty) => match &ty.kind {
             crate::ast::TypeRefKind::Result { .. } => true,

@@ -1264,3 +1264,146 @@ fn parity_http_error_status_matrix() {
         );
     }
 }
+
+fn assert_parity_stdout(name: &str, source: &str, envs: &[(&str, &str)], expected: &str) {
+    for backend in ["ast", "native"] {
+        let output = run_temp_program(backend, source, envs);
+        assert!(
+            output.status.success(),
+            "{name} {backend} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            expected,
+            "{name} {backend}"
+        );
+    }
+}
+
+#[test]
+fn parity_loop_control_inside_match_and_if() {
+    let program = r#"
+fn pick(x: Int) -> Int:
+  match x:
+    3:
+      return 30
+    _:
+      return x
+
+app "p":
+  var n = 0
+  while n < 5:
+    match n:
+      3:
+        break
+      _:
+        n = n + 1
+  print(n)
+  var m = 0
+  while m < 5:
+    if m == 2:
+      break
+    else:
+      m = m + 1
+  print(m)
+  var i = 0
+  var seen = 0
+  while i < 5:
+    i = i + 1
+    match i:
+      2:
+        continue
+      _:
+        seen = seen + i
+  print(seen)
+  for v in [1, 2, 3]:
+    match v:
+      2:
+        break
+      _:
+        print(v)
+  print(pick(3))
+  print(pick(1))
+"#;
+    assert_parity_stdout("loop_control", program, &[], "3\n2\n13\n1\n30\n1\n");
+}
+
+#[test]
+fn parity_bang_propagates_err_to_caller() {
+    let program = r#"
+type LexError:
+  message: String
+  pos: Int
+
+fn g(x: Int) -> Int!LexError:
+  let o: Int? = null
+  if x > 1:
+    return o ?! LexError(message="big", pos=x)
+  return x
+
+fn mid(x: Int) -> Int!LexError:
+  let v = g(x) ?!
+  return v + 1
+
+fn show(r: Int!LexError):
+  match r:
+    Ok(v) -> print("ok ${v}")
+    Err(e) -> print("err ${e.message} @${e.pos}")
+
+app "p":
+  show(g(5))
+  show(mid(5))
+  show(mid(0))
+  print(g(0))
+  print(g(5))
+"#;
+    assert_parity_stdout(
+        "bang_propagation",
+        program,
+        &[],
+        "err big @5\nerr big @5\nok 1\nOk(0)\nErr(LexError(big))\n",
+    );
+}
+
+#[test]
+fn parity_bang_inside_transaction_rolls_back_before_caller_resumes() {
+    let program = r#"
+requires db
+
+type E:
+  message: String
+
+fn fails_in_tx() -> Int!E:
+  transaction:
+    db.exec("insert into t (v) values (1)")
+    let o: Int? = null
+    o ?! E(message="boom")
+  return 1
+
+fn fails_without_tx() -> Int!E:
+  let o: Int? = null
+  return o ?! E(message="outer")
+
+fn show(r: Int!E):
+  match r:
+    Ok(v) -> print("ok ${v}")
+    Err(e) -> print("err ${e.message}")
+
+app "p":
+  db.exec("create table t (v int)")
+  show(fails_in_tx())
+  transaction:
+    db.exec("insert into t (v) values (2)")
+    show(fails_without_tx())
+  let rows = db.query("select v from t order by v")
+  for row in rows:
+    print(row["v"])
+"#;
+    assert_parity_stdout(
+        "bang_transaction",
+        program,
+        &[("FUSE_DB_URL", "sqlite::memory:")],
+        "err boom\nerr outer\n2\n",
+    );
+}

@@ -643,6 +643,10 @@ impl Db {
         Ok(())
     }
 
+    pub fn in_transaction(&self) -> bool {
+        self.state.borrow().tx_conn_idx.is_some()
+    }
+
     pub fn rollback_transaction(&self) -> Result<(), String> {
         let mut state = self.state.borrow_mut();
         let Some(idx) = state.tx_conn_idx else {

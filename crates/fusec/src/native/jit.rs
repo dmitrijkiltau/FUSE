@@ -2,7 +2,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use cranelift_codegen::ir::{
-    AbiParam, BlockArg, InstBuilder, MemFlags, StackSlotData, StackSlotKind, Value as ClifValue,
+    AbiParam, BlockArg, InstBuilder, MemFlags, StackSlotData, StackSlotKind, TrapCode,
+    Value as ClifValue,
     condcodes::{FloatCC, IntCC},
     types,
 };
@@ -26,7 +27,7 @@ use crate::refinement::{
 
 use fuse_rt::{config as rt_config, json as rt_json, validate as rt_validate};
 
-use super::NativeVm;
+use super::{NativeVm, is_result_type};
 
 type EntryFn = unsafe extern "C" fn(*const NativeValue, *mut NativeValue, *mut NativeHeap) -> u8;
 
@@ -217,6 +218,8 @@ pub(crate) struct HostCalls {
     make_box: FuncId,
     interp_string: FuncId,
     bang: FuncId,
+    tx_active: FuncId,
+    wrap_result: FuncId,
     iter_init: FuncId,
     iter_next: FuncId,
     task_await: FuncId,
@@ -341,6 +344,11 @@ impl JitRuntime {
             fuse_native_interp_string as *const u8,
         );
         builder.symbol("fuse_native_bang", fuse_native_bang as *const u8);
+        builder.symbol("fuse_native_tx_active", fuse_native_tx_active as *const u8);
+        builder.symbol(
+            "fuse_native_wrap_result",
+            fuse_native_wrap_result as *const u8,
+        );
         builder.symbol("fuse_native_iter_init", fuse_native_iter_init as *const u8);
         builder.symbol("fuse_native_iter_next", fuse_native_iter_next as *const u8);
         builder.symbol(
@@ -881,6 +889,23 @@ impl HostCalls {
             .declare_function("fuse_native_bang", Linkage::Import, &bang_sig)
             .expect("declare bang hostcall");
 
+        let mut tx_active_sig = module.make_signature();
+        tx_active_sig.params.push(AbiParam::new(pointer_ty));
+        tx_active_sig.returns.push(AbiParam::new(types::I8));
+        let tx_active = module
+            .declare_function("fuse_native_tx_active", Linkage::Import, &tx_active_sig)
+            .expect("declare tx active hostcall");
+
+        let mut wrap_result_sig = module.make_signature();
+        wrap_result_sig.params.push(AbiParam::new(pointer_ty));
+        wrap_result_sig.params.push(AbiParam::new(types::I8));
+        wrap_result_sig.params.push(AbiParam::new(types::I8));
+        wrap_result_sig.params.push(AbiParam::new(pointer_ty));
+        wrap_result_sig.returns.push(AbiParam::new(types::I8));
+        let wrap_result = module
+            .declare_function("fuse_native_wrap_result", Linkage::Import, &wrap_result_sig)
+            .expect("declare wrap result hostcall");
+
         let mut iter_sig = module.make_signature();
         iter_sig.params.push(AbiParam::new(pointer_ty));
         iter_sig.params.push(AbiParam::new(pointer_ty));
@@ -1207,6 +1232,8 @@ impl HostCalls {
             make_box,
             interp_string,
             bang,
+            tx_active,
+            wrap_result,
             iter_init,
             iter_next,
             task_await,
@@ -2342,6 +2369,59 @@ extern "C" fn fuse_native_bang(
             0
         }
     }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn fuse_native_tx_active(heap: *mut NativeHeap) -> u8 {
+    let heap = unsafe { heap.as_ref() };
+    u8::from(heap.is_some_and(NativeHeap::db_transaction_active))
+}
+
+/// Function boundary of a `Result`-returning callee: a value becomes `Ok`, a propagated
+/// error becomes an `Err` value the caller can match on.
+#[unsafe(no_mangle)]
+extern "C" fn fuse_native_wrap_result(
+    heap: *mut NativeHeap,
+    status: u8,
+    tx_was_active: u8,
+    out: *mut NativeValue,
+) -> u8 {
+    let heap = unsafe { heap.as_mut() };
+    let Some(heap) = heap else {
+        return 2;
+    };
+    let Some(out) = (unsafe { out.as_mut() }) else {
+        return 2;
+    };
+    let wrapped = match status {
+        0 => {
+            let is_result = out.tag == NativeTag::Heap
+                && matches!(
+                    heap.get(out.payload),
+                    Some(HeapValue::ResultOk(_) | HeapValue::ResultErr(_))
+                );
+            if is_result {
+                return 0;
+            }
+            HeapValue::ResultOk(*out)
+        }
+        1 => {
+            // The error left a `transaction:` block opened inside the callee.
+            if tx_was_active == 0 {
+                if let Err(err) = heap.rollback_db_transaction() {
+                    *out = NativeValue::intern_string(format!("db rollback failed: {err}"), heap);
+                    return 2;
+                }
+            }
+            HeapValue::ResultErr(*out)
+        }
+        other => return other,
+    };
+    *out = NativeValue {
+        tag: NativeTag::Heap,
+        payload: heap.insert(wrapped),
+    };
+    0
 }
 
 #[unsafe(no_mangle)]
@@ -5753,10 +5833,11 @@ fn compile_function<M: Module>(
         Some(starts) => starts,
         None => jit_fail!(func, None::<usize>, None::<&Instr>, "invalid control flow"),
     };
-    let (local_types, entry_stacks) = match analyze_types(func, param_types, &starts, program) {
-        Some(result) => result,
-        None => jit_fail!(func, None::<usize>, None::<&Instr>, "type analysis failed"),
-    };
+    let (local_types, entry_stacks, reachable) =
+        match analyze_types(func, param_types, &starts, program) {
+            Some(result) => result,
+            None => jit_fail!(func, None::<usize>, None::<&Instr>, "type analysis failed"),
+        };
     let mut ctx = module.make_context();
     let pointer_ty = module.target_config().pointer_type();
     ctx.func.signature = entry_signature(module);
@@ -5849,6 +5930,11 @@ fn compile_function<M: Module>(
         let block = blocks[block_idx];
         if block_idx != 0 {
             builder.switch_to_block(block);
+        }
+        // Code after `break`, `continue` or `return` has no predecessors and no entry stack.
+        if !*reachable.get(block_idx)? {
+            builder.ins().trap(TrapCode::user(1)?);
+            continue;
         }
         let end = if block_idx + 1 < starts.len() {
             starts[block_idx + 1]
@@ -7119,10 +7205,28 @@ fn compile_function<M: Module>(
                                 }
                             };
                             let func_ref = module.declare_func_in_func(callee_id, builder.func);
-                            let call = builder
-                                .ins()
-                                .call(func_ref, &[base, call_out_ptr, heap_ptr]);
-                            (builder.inst_results(call)[0], result_kind)
+                            if is_result_type(callee.ret.as_ref()) {
+                                let tx_ref =
+                                    module.declare_func_in_func(hostcalls.tx_active, builder.func);
+                                let tx_call = builder.ins().call(tx_ref, &[heap_ptr]);
+                                let tx_was_active = builder.inst_results(tx_call)[0];
+                                let call = builder
+                                    .ins()
+                                    .call(func_ref, &[base, call_out_ptr, heap_ptr]);
+                                let status = builder.inst_results(call)[0];
+                                let wrap_ref = module
+                                    .declare_func_in_func(hostcalls.wrap_result, builder.func);
+                                let wrap_call = builder.ins().call(
+                                    wrap_ref,
+                                    &[heap_ptr, status, tx_was_active, call_out_ptr],
+                                );
+                                (builder.inst_results(wrap_call)[0], result_kind)
+                            } else {
+                                let call = builder
+                                    .ins()
+                                    .call(func_ref, &[base, call_out_ptr, heap_ptr]);
+                                (builder.inst_results(call)[0], result_kind)
+                            }
                         }
                     };
                     let ok_idx = *block_for_start.get(&(ip + 1))?;
@@ -8285,7 +8389,7 @@ fn analyze_types(
     param_types: &[JitType],
     starts: &[usize],
     program: &IrProgram,
-) -> Option<(Vec<JitType>, Vec<Vec<JitType>>)> {
+) -> Option<(Vec<JitType>, Vec<Vec<JitType>>, Vec<bool>)> {
     let mut locals: Vec<Option<JitType>> = vec![None; func.locals];
     for (idx, kind) in param_types.iter().enumerate() {
         if idx < locals.len() {
@@ -8765,11 +8869,12 @@ fn analyze_types(
         .into_iter()
         .map(|kind| kind.unwrap_or(JitType::Int))
         .collect();
+    let reachable = entry_stacks.iter().map(Option::is_some).collect();
     let entry_stacks = entry_stacks
         .into_iter()
         .map(|stack| stack.unwrap_or_default())
         .collect();
-    Some((locals, entry_stacks))
+    Some((locals, entry_stacks, reachable))
 }
 
 fn merge_block_stack(

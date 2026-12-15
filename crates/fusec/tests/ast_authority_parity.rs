@@ -491,3 +491,30 @@ app "demo":
         );
     }
 }
+
+#[test]
+fn user_function_shadows_bare_builtin_across_backends() {
+    let program = r#"
+fn print(x: Int) -> Int:
+  return x
+
+fn assert(x: Int) -> Int:
+  return x + 1
+
+app "demo":
+  print(1)
+  log(assert(1))
+"#;
+
+    for backend in ["ast", "native"] {
+        let output = run_program(backend, program, &[]);
+        assert!(
+            output.status.success(),
+            "{backend} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "", "{backend}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("[INFO] 2"), "{backend} stderr: {stderr}");
+    }
+}
