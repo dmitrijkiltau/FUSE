@@ -1,0 +1,404 @@
+# RFC 0015: Tooling Surface — Text, List, File and Process Primitives
+
+- Status: Proposed
+- Authors: FUSE maintainers (draft)
+- Created: 2026-12-15
+- Updated: 2026-12-15
+- Related PRs: N/A
+- Related issues: N/A (groundwork for a bootstrap strategy RFC; not yet written, to be numbered 0016 or later)
+
+## Summary
+
+Add the smallest closed set of runtime primitives that lets a FUSE program read a source file,
+walk its characters, and report a result with an exit code:
+
+| Surface | Signature | Capability |
+|---|---|---|
+| `text.len` | `(s: String) -> Int` | none |
+| `text.byte_len` | `(s: String) -> Int` | none |
+| `text.chars` | `(s: String) -> List<String>` | none |
+| `text.slice` | `(s: String, start: Int, count: Int) -> String` | none |
+| `list.len` | `(xs: List<T>) -> Int` | none |
+| `fs.read` | `(path: String) -> String!fs.error` | `requires fs` |
+| `fs.write` | `(path: String, contents: String) -> Unit!fs.error` | `requires fs` |
+| `process.exit` | `(code: Int)` | none (statically restricted) |
+
+It also defines `?[` out-of-bounds behavior for lists, sets a required performance gate for list
+operations, and lists conformance fixes (AST/native divergences and guide/runtime mismatches).
+
+## Motivation
+
+FUSE is a CLI/HTTP language, but today a CLI tool cannot read a file, cannot look at a single
+character of a string, and cannot choose its exit code. This blocks tooling written in FUSE and,
+in particular, the long-term self-hosting goal (a lexer is the smallest meaningful first step).
+
+Probes on branch `1.4.0` at `1b94ed5`, with `fuse run --backend ast` and `--backend native`
+(same outcome on both):
+
+| Probe | Result |
+|---|---|
+| `"abc"[0]` | runtime error: index access not supported |
+| `s.len()`, `s.slice(0, 1)`, `xs.push(2)`, `m.keys()` | runtime error |
+| `len("a")`, `str(1)`, `int("12")`, `exit(3)` | fails: no such builtin |
+| `fs.read("x")` | fails: unknown identifier `fs` |
+| `"a" < "b"` | fails: strings have no ordering |
+| `input()` at end of stdin | fatal `input requires stdin data in non-interactive mode` |
+| `xs + [x]`, `s + "x"`, `==` on strings | work |
+| character classification with a `Map<String, Bool>` literal | works |
+| recursive `enum Expr` with `Add(Expr, Expr)` and `match` | works |
+| `-- --path=x --verbose` bound to `fn main(path: String, verbose: Bool = false)` | works |
+
+A lexer needs to read its input, walk its characters and set an exit code; none of the three is
+possible today. At realistic input sizes, list performance is a further blocker (section 3).
+
+## Non-goals
+
+- A general standard library: no `split`, `trim`, case mapping, formatting, regex helpers,
+  parsing helpers (`json.decode("12")` already yields an `Int`).
+- Directories, globbing, file handles, streaming, `fs.exists`/`fs.list` (deferred to the bootstrap RFC
+  if the bootstrap design needs them).
+- Methods on builtin values, bare global builtins, or any new syntax besides the `fs`
+  capability name.
+- Changing semantic authority (parser + frontend canonicalization + sema stay authoritative).
+- Character-code or ordering builtins (`ord`): classification via `Map<String, Bool>` lookup
+  already works.
+
+## Detailed design
+
+### 1. Naming principle: namespaced builtins only
+
+All additions live in namespaces (`text`, `list`, `fs`, `process`), matching `json.*`, `time.*`,
+`crypto.*`. No bare global builtins are added.
+
+Reasons: (a) probing shows builtin/user-declaration shadowing already diverges between backends
+(Appendix A, R3), so a new bare name such as `len` would silently change programs that declare
+`fn len`; (b) local bindings already shadow namespaces on both backends
+(locals named `json`, `time`, `text`, `list`, `fs` and `process` all run), so namespaces are safe to add.
+
+### 2. `text` and `list`
+
+- `text.len(s)` returns the number of Unicode scalar values in `s`.
+- `text.byte_len(s)` returns the length of `s` in UTF-8 bytes. It exists so a FUSE lexer can
+  report byte-offset spans like `crates/fusec/src/lexer.rs`; without `ord` or string ordering,
+  FUSE code cannot derive a character's encoded width.
+- `text.chars(s)` returns a `List<String>` with one element per scalar value; `text.chars("")`
+  is `[]`.
+- `text.slice(s, start, count)` returns the substring of `count` scalar values starting at
+  `start`. `start >= 0`, `count >= 0`, `start + count <= text.len(s)`; otherwise a runtime
+  error with the existing code `runtime_range_error`. The signature uses `count` (not an end
+  index) because `a..b` ranges elsewhere in FUSE are inclusive.
+- `list.len(xs)` returns the element count of any `List<T>` in O(1). It is a compiler-known
+  builtin; no interface or generic machinery is involved.
+- All five are pure and need no capability.
+
+### 3. List performance gate
+
+No new API, but the primitives above are not usable for tooling at current list costs (Appendix C:
+scan time grows quadratically, and native memory reaches 8.5 GB at 8,000 elements).
+For scale, `lexer.rs` is about 16,700 bytes.
+
+Required before the surface ships, on release builds of both AST and native:
+
+- a program that builds a 20,000-element list with `xs = xs + [e]`, passes it to a function and
+  reads every element by index completes within 2 s and 256 MB peak memory.
+
+The thresholds are proposed, not derived from a benchmark of an improved implementation. Meeting
+them likely needs amortized O(1) append on an unaliased `var`, no full-list copy on read or call,
+and reclaimed native memory. The cause of the current cost has not been traced. Any optimization
+must leave observable list semantics unchanged.
+
+### 4. `?[` out-of-bounds semantics
+
+`guides/reference.md` documents `items?[0]` as `null` when out of bounds, but both backends
+raise `index out of bounds` (Appendix A, R4). Proposal (option A): define `x?[i]` as `null` when
+`x` is `null` or `i` is out of range for a `List`; `Map` missing keys already yield `null`.
+Option B: keep the runtime error and correct the guide.
+
+Recommendation: A. It relaxes a fatal error into `null`, so no program that runs today changes
+meaning, and it makes bounds-safe scanning (`cs?[i] ?? ""`) possible without a length call.
+A search of the specs found no rule for out-of-range optional reads: `spec/fls.md` calls `x?[idx]`
+an optional access form, and `spec/runtime.md` only says optional access in assignment targets
+errors on a `null` base. Assignment targets are unchanged by this proposal.
+String indexing stays unsupported; use `text.chars`.
+
+### 5. `fs` capability
+
+Grammar delta:
+
+```ebnf
+Capability := "db" | "crypto" | "network" | "time" | "fs"
+```
+
+Builtins:
+
+- `fs.read(path: String) -> String!fs.error`: reads the whole file as UTF-8.
+- `fs.write(path: String, contents: String) -> Unit!fs.error`: creates or truncates the file;
+  the parent directory must exist; no atomicity guarantee.
+- `fs.error` fields: `code: String`, `message: String`, `path: String`.
+- Codes: `not_found`, `permission_denied`, `is_directory`, `invalid_utf8`, `invalid_path`,
+  `io_error`.
+- Paths are passed to the OS unchanged and resolve against the process working directory (not
+  the package root). There is no sandbox; the capability gate is compile-time only, like the
+  other capabilities.
+
+Capability rules are identical to the existing ones: a module using `fs.*` must declare
+`requires fs`; callers of imported functions must declare the callee module's capabilities;
+`transaction:` rejects non-`db` capability use (this includes `fs`); `spawn` blocks reject
+`fs.*` alongside the other side-effect builtins; `--strict-architecture` capability purity
+includes `fs`. AOT sealing is unaffected (no runtime compilation involved).
+
+`fs.read` is runtime I/O. It is not an import loader and does not touch import resolution;
+`governance/EXTENSIBILITY_BOUNDARIES.md` §2 gets one sentence stating this.
+
+### 6. `process.exit`
+
+`process.exit(code: Int)` flushes stdout/stderr and terminates the process with `code`.
+`code` must be in `0..255`, otherwise `runtime_range_error` is raised instead of exiting.
+It does not use the AOT fatal envelope. `fuse run` forwards the code.
+
+Static restriction: rejected inside `service` route bodies, `spawn` blocks, `transaction:`
+blocks and `test` blocks with `FUSE_EXIT_CONTEXT`. No capability is required (see Open
+questions). The call is a statement of type `Unit`; unreachable-code diagnostics are out of
+scope.
+
+### 7. Conformance fixes shipped in `1.4.0`
+
+These restore documented or AST behavior and need no RFC (`CONTRIBUTING.md`: "bug fixes that
+restore already documented behavior"). All reproducers are in Appendix A.
+
+| # | Defect | Expected | Gate |
+|---|---|---|---|
+| F1 | `break`/`continue` inside a `match` block arm inside a loop fails native compile | same as AST | `parity_ast_native` |
+| F2 | `opt ?! Err(...)` propagation: native ends the program with `run error: ...`, AST returns an `Err` to the caller's `match` | AST behavior | `parity_ast_native` |
+| F3 | user `fn print` shadows the builtin in AST, but the builtin wins in native | user declaration wins on both | `ast_authority_parity` |
+
+### 8. Charter compliance
+
+| Question (`IDENTITY_CHARTER.md` filter) | Answer |
+|---|---|
+| Strengthens CLI/HTTP boundary-centric development? | Yes: file access is a typed, capability-gated boundary with a declared error domain; exit codes make CLI contracts explicit. |
+| Preserves deterministic cross-backend semantics? | Yes, by design; every surface gets AST/native/AOT parity tests. File results depend only on the OS. |
+| Specifiable without hidden behavior? | Yes: no implicit conversions, no syntax beyond one capability name. |
+| Keeps the language equally small? | Eight functions, four namespaces, one capability value. |
+| Compatible with the "Will Not Do" list? | Yes: checked against the full list; no conflict. |
+
+## Alternatives considered
+
+1. Methods on builtin values (`s.len()`). Rejected: builtin values have no method dispatch
+   (`value is not a struct`), and adding it needs either magic or interface impls on builtins.
+2. Bare globals (`len`, `exit`). Rejected: see section 1 (shadowing divergence, name collisions).
+3. `text.slice(s, from, to)`. Rejected: ranges are inclusive elsewhere; `count` avoids off-by-one.
+4. Fix only `input()` EOF. Rejected: no output path, no random access, still no characters.
+5. Extend compile-time asset imports. Rejected: paths are known only at runtime.
+6. Host intrinsics declared from FUSE source (FFI). Rejected: conflicts with the closed,
+   boundary-first identity and the no-plugin stance.
+
+## Compatibility and migration
+
+Additive, targeting `1.4.0` together with the conformance fixes (`1.3.0` is the HTMX release).
+
+| Surface | Change | Migration |
+|---|---|---|
+| `text`, `list`, `fs`, `process` namespaces | new | none; locals shadow namespaces (verified for all four) |
+| `requires fs` | new capability value | none |
+| `x?[i]` on lists | out-of-bounds yields `null` (option A) | none for programs that run today |
+| F1–F3 | native behavior corrected | none |
+| List performance | faster, less memory; semantics unchanged | none |
+
+Not yet verified: user-declared functions or types named `text`, `list`, `fs` or `process`.
+Required before acceptance (see Test plan, `namespace_collision`).
+
+New migration note: `guides/migrations/1.3-to-1.4.md` ("no source migration required").
+
+## Test plan
+
+- `text_sema`, `text_runtime`: arity/type errors, empty string, multi-byte scalars, `slice`
+  bounds, `byte_len` on multi-byte scalars, `runtime_range_error`.
+- `list_scaling_gate`: the section 3 program, checked for time and peak memory on AST and native
+  release builds (a script like `scripts/check_lsp_latency_slo.sh`).
+- `list_len_runtime`: empty list, nested lists, parity.
+- `list_optional_index`: `?[` on null base, in range, out of range, `Map` missing key.
+- `fs_capability`: missing `requires fs`, cross-module leakage, `transaction:`/`spawn`/strict
+  architecture rejections.
+- `fs_runtime`: read/write round-trip, each `fs.error` code, invalid UTF-8, relative path.
+- `exit_runtime`: exit codes 0/1/255, range error at 256, `FUSE_EXIT_CONTEXT` in route,
+  `spawn`, `transaction:`, `test`; AOT exit code.
+- `namespace_collision`: local, function, type and parameter named `text`, `list`, `fs`,
+  `process`.
+- `parity_ast_native`, `ast_authority_parity`: F1, F2, F3 reproducers and every new surface.
+- Acceptance example: a new `examples/lexer_sketch.fuse`, written as part of this work. It reads
+  a file with `fs.read`, walks it with `text.chars` and `list.len`, and prints a token stream
+  covering indentation, identifiers and integers. Its output must be identical on AST, native
+  and AOT.
+
+## Documentation updates
+
+`spec/fls.md` (capability grammar), `spec/runtime.md` (builtins, `fs`, `exit`, `?[`),
+`guides/reference.md` (builtin tables, correct or implement R4/R5), `README.md` (capability
+list), `governance/scope.md` (add this work to the post-`1.3.0` priorities),
+`governance/EXTENSIBILITY_BOUNDARIES.md` (§2 note), `CHANGELOG.md`,
+`guides/migrations/1.3-to-1.4.md`, LSP completion for the new namespaces, quick fix for
+`requires fs`, VS Code grammar.
+
+## Risks
+
+| Risk | Likelihood | Mitigation |
+|---|---|---|
+| Namespace names collide with user types/functions | Medium | `namespace_collision` tests before acceptance; fall back to `std.text` if needed |
+| `fs` gives programs arbitrary file access with a compile-time-only gate | Medium | Document plainly; sandboxing is a separate RFC |
+| List performance gate needs deeper runtime changes than expected | Medium | Land it first; the primitives wait on it |
+| Scalar-value semantics make `text.len` O(n) | Low | Documented; callers cache the result |
+| Scope creep toward a stdlib | Medium | Non-goals list; every addition needs its own RFC |
+
+## Rollout plan
+
+All in `1.4.0`, in this order:
+
+1. F1–F3 with regression tests. F1 affects `break` in a `match` arm, a natural pattern in a scanning loop.
+2. List performance gate (section 3).
+3. Sections 2 and 4–6, `?[` decision, docs, migration note, acceptance example.
+
+Then the bootstrap RFC builds on the released surface, starting with a FUSE lexer compared token by
+token (including byte spans) against `crates/fusec/src/lexer.rs`.
+
+Completion: all test-plan items green, release gates pass, acceptance example identical on
+AST/native/AOT.
+
+## Open questions
+
+1. Should `process.exit` require a capability (for example `requires process`)?
+2. Should `fs.exists` and `fs.read_bytes` join this RFC?
+3. `return Err(...)` / `Ok(...)` as constructor expressions: shown in `guides/reference.md`,
+   rejected by both backends (R5). Implement (additive, patterns already exist) or correct the
+   guide? Recommendation: implement, as a separate decision.
+4. Map and Bytes length (`map.len`, `bytes.len`) are left out because the lexer does not need them.
+
+## Decision log
+
+- 2026-12-15: Proposed
+- 2026-12-15: Revised: added `text.byte_len` and the list performance gate; retargeted to `1.4.0`;
+  corrected the bootstrap RFC number; limited evidence to probes run on `1.4.0`
+
+## Appendix A: Reproducers (`1.4.0` at `1b94ed5`; both backends unless noted)
+
+R1 / F1: `break` inside a `match` block arm. AST prints `3`; native fails to compile.
+
+```fuse
+fn main():
+  var n = 0
+  while n < 5:
+    match n:
+      3:
+        break
+      _:
+        n = n + 1
+  print(n)
+app "p":
+  main()
+```
+
+R2 / F2: `?!` propagation. AST prints `err big @5`; native prints `run error: LexError(big)`.
+
+```fuse
+type LexError:
+  message: String
+  pos: Int
+
+fn g(x: Int) -> Int!LexError:
+  let o: Int? = null
+  if x > 1:
+    return o ?! LexError(message="big", pos=x)
+  return x
+
+fn main():
+  match g(5):
+    Ok(v) -> print(v)
+    Err(e) -> print("err ${e.message} @${e.pos}")
+app "p":
+  main()
+```
+
+R3 / F3: shadowing. AST prints nothing (user function wins); native prints `1` (builtin wins).
+
+```fuse
+fn print(x: Int) -> Int:
+  return x
+fn main():
+  print(1)
+app "p":
+  main()
+```
+
+R4: `?[` out of bounds. Both backends: `run error: index out of bounds`; the guide says `null`.
+
+```fuse
+fn main():
+  let xs = ["a", "b"]
+  print(xs?[9] ?? "none")
+app "p":
+  main()
+```
+
+R5: `return Err(...)`. AST: `unknown identifier Err`; native: compile failure in `f`. The guide
+shows this form.
+
+```fuse
+type LexError:
+  message: String
+  pos: Int
+
+fn f(x: Int) -> Int!LexError:
+  if x > 1:
+    return Err(LexError(message="big", pos=x))
+  return x
+
+fn main():
+  match f(5):
+    Ok(v) -> print(v)
+    Err(e) -> print("err ${e.message}")
+app "p":
+  main()
+```
+
+## Appendix B: Notes for a FUSE lexer
+
+- `at` is a keyword (`service X at "/path"`), so it cannot name a helper function.
+- Until Open question 3 is resolved, a lexer cannot construct `Err(...)` with `return`; it has to
+  report errors another way, for example as an error token.
+- A port of `crates/fusec/src/lexer.rs` also needs doc comments, string interpolation, multi-line
+  strings, delimiter nesting and postfix continuation lines.
+
+## Appendix C: List scaling measurements
+
+Branch `1.4.0` at `1b94ed5`, release build, one run each, 10 GB virtual memory cap, 100 s timeout.
+Timings are indicative.
+
+| Elements | AST build | AST build + scan | Native build | Native build + scan | Native peak memory |
+|---|---|---|---|---|---|
+| 4,000 | 2.4 s | 17 s | 9 s | 12 s | 2.1 GB |
+| 8,000 | 9 s | 26 s | 18 s | 37 s | 8.5 GB |
+| 16,000 | 45 s | over 100 s | out of memory | out of memory | over the cap |
+
+Program ("build" runs the second loop zero times):
+
+```fuse
+fn peek(cs: List<String>, i: Int) -> String:
+  return cs[i]
+
+fn main():
+  var cs = ["a"]
+  var k = 1
+  while k < 8000:
+    cs = cs + ["a"]
+    k = k + 1
+  var i = 0
+  var hits = 0
+  while i < 8000:
+    if peek(cs, i) == "a":
+      hits = hits + 1
+    i = i + 1
+  print(hits)
+
+app "p":
+  main()
+```
