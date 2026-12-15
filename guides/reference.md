@@ -1259,7 +1259,7 @@ supported for asset files (no named or aliased asset imports).
 |---|---|
 | `asset(path: String) -> String` | Resolve hashed public URL (requires `FUSE_ASSET_MAP`) |
 | `svg.inline(path: String) -> Html` | Inline SVG as `Html` |
-| `html.text(s: String) -> Html` | Text node |
+| `html.text(s: String) -> Html` | Text node (escaped on render) |
 | `html.raw(s: String) -> Html` | Unescaped HTML node |
 | `html.render(h: Html) -> String` | Render `Html` to string |
 

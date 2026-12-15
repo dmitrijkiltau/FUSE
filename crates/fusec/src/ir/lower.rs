@@ -824,6 +824,15 @@ fn component_decl_to_fn(decl: &ComponentDecl) -> FnDecl {
         }),
         span,
     });
+    params.push(Param {
+        name: mk_ident("slot"),
+        ty: mk_generic("Map", vec![mk_simple("String"), mk_simple("String")]),
+        default: Some(Expr {
+            kind: ExprKind::MapLit(Vec::new()),
+            span,
+        }),
+        span,
+    });
     FnDecl {
         name: decl.name.clone(),
         type_params: decl.type_params.clone(),

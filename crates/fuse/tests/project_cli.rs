@@ -402,12 +402,36 @@ fn resolve_target_dir_for_tests() -> PathBuf {
     root.join("target")
 }
 
-fn try_find_latest_rlib_for_tests(dir: &Path, prefix: &str) -> Option<PathBuf> {
-    if !dir.exists() {
-        return None;
+fn subdirectories_for_tests(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect()
+}
+
+/// `deps/` (classic Cargo layout) plus `build/<pkg>/<hash>/out` (newer layout).
+fn link_dep_dirs_for_tests(target_dir: &Path, profile: &str) -> Vec<PathBuf> {
+    let profile_dir = target_dir.join(profile);
+    let mut dirs = vec![profile_dir.join("deps")];
+    for package in subdirectories_for_tests(&profile_dir.join("build")) {
+        for unit in subdirectories_for_tests(&package) {
+            dirs.push(unit.join("out"));
+        }
     }
-    let entries = fs::read_dir(dir).expect("read deps dir");
+    dirs.retain(|dir| dir.is_dir());
+    dirs
+}
+
+fn try_find_latest_rlib_for_tests(dirs: &[PathBuf], prefix: &str) -> Option<PathBuf> {
     let mut best: Option<(SystemTime, PathBuf)> = None;
+    let entries = dirs
+        .iter()
+        .filter_map(|dir| fs::read_dir(dir).ok())
+        .flatten();
     for entry in entries {
         let entry = entry.expect("read deps entry");
         let path = entry.path();
@@ -436,33 +460,33 @@ fn try_find_latest_rlib_for_tests(dir: &Path, prefix: &str) -> Option<PathBuf> {
 
 fn native_link_search_paths_for_tests(target_dir: &Path, profile: &str) -> Vec<PathBuf> {
     let build_dir = target_dir.join(profile).join("build");
-    if !build_dir.exists() {
-        return Vec::new();
-    }
     let mut out = Vec::new();
-    let entries = fs::read_dir(&build_dir).expect("read build dir");
-    for entry in entries {
-        let path = entry.expect("read build entry").path().join("output");
-        if !path.exists() {
-            continue;
-        }
-        let contents = fs::read_to_string(path).expect("read build output metadata");
-        for line in contents.lines() {
-            let Some(search) = line.strip_prefix("cargo:rustc-link-search=") else {
-                continue;
-            };
-            let search = search.trim();
-            if search.is_empty() {
-                continue;
+    for entry in subdirectories_for_tests(&build_dir) {
+        let mut outputs = vec![entry.join("output")];
+        outputs.extend(
+            subdirectories_for_tests(&entry)
+                .into_iter()
+                .map(|unit| unit.join("run").join("stdout")),
+        );
+        for path in outputs.into_iter().filter(|path| path.is_file()) {
+            let contents = fs::read(path).expect("read build output metadata");
+            for line in String::from_utf8_lossy(&contents).lines() {
+                let Some(search) = line.strip_prefix("cargo:rustc-link-search=") else {
+                    continue;
+                };
+                let search = search.trim();
+                if search.is_empty() {
+                    continue;
+                }
+                out.push(PathBuf::from(search));
             }
-            out.push(PathBuf::from(search));
         }
     }
     out
 }
 
 fn probe_link_deps_for_tests(
-    deps_dir: &Path,
+    deps_dirs: &[PathBuf],
     fusec_rlib: &Path,
     bincode_rlib: &Path,
     link_searches: &[PathBuf],
@@ -491,12 +515,15 @@ fn probe_link_deps_for_tests(
         .arg(&probe_src)
         .arg("-o")
         .arg(&probe_bin)
-        .arg("-L")
-        .arg(format!("dependency={}", deps_dir.display()))
         .arg("--extern")
         .arg(format!("fusec={}", fusec_rlib.display()))
         .arg("--extern")
         .arg(format!("bincode={}", bincode_rlib.display()));
+    for dir in deps_dirs {
+        probe_cmd
+            .arg("-L")
+            .arg(format!("dependency={}", dir.display()));
+    }
     for search in link_searches {
         probe_cmd.arg("-L").arg(search);
     }
@@ -509,15 +536,15 @@ fn probe_link_deps_for_tests(
 fn resolve_usable_link_deps_for_tests(
     target_dir: &Path,
     profile: &str,
-) -> Option<(PathBuf, PathBuf, PathBuf, Vec<PathBuf>)> {
-    let deps_dir = target_dir.join(profile).join("deps");
-    let fusec_rlib = try_find_latest_rlib_for_tests(&deps_dir, "libfusec")?;
-    let bincode_rlib = try_find_latest_rlib_for_tests(&deps_dir, "libbincode")?;
+) -> Option<(Vec<PathBuf>, PathBuf, PathBuf, Vec<PathBuf>)> {
+    let deps_dirs = link_dep_dirs_for_tests(target_dir, profile);
+    let fusec_rlib = try_find_latest_rlib_for_tests(&deps_dirs, "libfusec")?;
+    let bincode_rlib = try_find_latest_rlib_for_tests(&deps_dirs, "libbincode")?;
     let link_searches = native_link_search_paths_for_tests(target_dir, profile);
-    if !probe_link_deps_for_tests(&deps_dir, &fusec_rlib, &bincode_rlib, &link_searches) {
+    if !probe_link_deps_for_tests(&deps_dirs, &fusec_rlib, &bincode_rlib, &link_searches) {
         return None;
     }
-    Some((deps_dir, fusec_rlib, bincode_rlib, link_searches))
+    Some((deps_dirs, fusec_rlib, bincode_rlib, link_searches))
 }
 
 fn relink_aot_runner_for_tests(dir: &Path, release: bool) {
@@ -530,8 +557,8 @@ fn relink_aot_runner_for_tests(dir: &Path, release: bool) {
             None
         }
     });
-    let (deps_dir, fusec_rlib, bincode_rlib, link_searches) = deps.unwrap_or_else(|| {
-        let primary = target_dir.join(profile).join("deps");
+    let (deps_dirs, fusec_rlib, bincode_rlib, link_searches) = deps.unwrap_or_else(|| {
+        let primary = target_dir.join(profile);
         panic!(
             "no usable link deps for profile={profile} in {}; debug_fallback={release}",
             primary.display()
@@ -547,14 +574,15 @@ fn relink_aot_runner_for_tests(dir: &Path, release: bool) {
         .arg(&runner)
         .arg("-o")
         .arg(&output)
-        .arg("-L")
-        .arg(format!("dependency={}", deps_dir.display()))
         .arg("--extern")
         .arg(format!("fusec={}", fusec_rlib.display()))
         .arg("--extern")
         .arg(format!("bincode={}", bincode_rlib.display()))
         .arg("-C")
         .arg(format!("link-arg={}", object.display()));
+    for dir in deps_dirs {
+        rustc.arg("-L").arg(format!("dependency={}", dir.display()));
+    }
     for search in link_searches {
         rustc.arg("-L").arg(search);
     }

@@ -97,9 +97,8 @@ impl HtmlNode {
 
     fn render_into(&self, out: &mut String) {
         match self {
-            HtmlNode::Text(text) | HtmlNode::Raw(text) => {
-                out.push_str(text);
-            }
+            HtmlNode::Text(text) => escape_html_into(out, text),
+            HtmlNode::Raw(text) => out.push_str(text),
             HtmlNode::Element {
                 tag,
                 attrs,
@@ -113,17 +112,38 @@ impl HtmlNode {
                     out.push(' ');
                     out.push_str(key);
                     out.push_str("=\"");
-                    out.push_str(value);
+                    escape_html_into(out, value);
                     out.push('"');
                 }
                 out.push('>');
+                let raw_text =
+                    tag.eq_ignore_ascii_case("script") || tag.eq_ignore_ascii_case("style");
                 for child in children {
-                    child.render_into(out);
+                    match child {
+                        // Entities are not decoded inside raw-text elements, so only
+                        // stop the text from closing the element early.
+                        HtmlNode::Text(text) if raw_text => {
+                            out.push_str(&text.replace("</", "<\\/"));
+                        }
+                        _ => child.render_into(out),
+                    }
                 }
                 out.push_str("</");
                 out.push_str(tag);
                 out.push('>');
             }
+        }
+    }
+}
+
+fn escape_html_into(out: &mut String, text: &str) {
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
         }
     }
 }

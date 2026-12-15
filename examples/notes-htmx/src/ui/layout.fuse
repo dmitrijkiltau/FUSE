@@ -1,4 +1,5 @@
 import { NoteRow } from "../domain"
+import { create_form } from "./components"
 
 # ── fragments ────────────────────────────────────────────────────────────────
 
@@ -37,47 +38,6 @@ fn notes_list(notes: List<NoteRow>) -> Html:
     return p(class="state"):
       "No notes yet — be the first to post one."
   return items
-
-# Pattern 2: create_form is a self-contained fragment with id="create-form".
-# On failed validation the handler returns this with a non-empty error string;
-# hx_swap="outerHTML" replaces the form in place with the re-rendered version
-# (including the inline error banner rendered inline here).
-# On success the handler returns this with error="" (clean form).
-fn create_form(error: String) -> Html:
-  return form(
-    id="create-form"
-    class="note-form"
-    hx_post="/notes"
-    hx_target="#create-form"
-    hx_swap="outerHTML"
-  ):
-    if error != "":
-      div(class="note-form__errors"):
-        p(class="error-msg"):
-          html.text(error)
-    div(class="form-group"):
-      label(class="form-label" for="note-title"):
-        "Title"
-      input(
-        class="form-input"
-        type="text"
-        id="note-title"
-        name="title"
-        placeholder="Note title"
-      )
-    div(class="form-group"):
-      label(class="form-label" for="note-content"):
-        "Content"
-      textarea(
-        class="form-textarea"
-        id="note-content"
-        name="content"
-        placeholder="Write something..."
-      ):
-        ""
-    div(class="form-footer"):
-      button(type="submit" class="btn btn--primary"):
-        "Post"
 
 fn login_form(error: String) -> Html:
   return form(

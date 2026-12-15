@@ -2,6 +2,44 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.3.0] - 2026-12-15
+
+### Added
+
+- `form T` route clause: binds `application/x-www-form-urlencoded` request bodies to a declared
+  type, with the same boundary validation as `body` and the corresponding OpenAPI `requestBody`.
+  Other content types return `400 form_content_type_mismatch`.
+  - diagnostics: `FUSE_FORM_UNSUPPORTED_TYPE`, `FUSE_FORM_BODY_CONFLICT`
+- `std:htmx` stdlib module: `HX-*` request inspection and response directive functions.
+  - diagnostic: `FUSE_HTMX_WRONG_CONTEXT`
+- `@no_openapi` route annotation: excludes a route from OpenAPI output and the built-in UI.
+  - diagnostics: `FUSE_ANNOTATION_WRONG_CONTEXT`, `FUSE_ANNOTATION_NO_ARGS`
+- LSP support for the v1.3 surfaces, including `form` type completion and hover, `Htmx.*` and
+  `hx_*` attribute completion, and a quick fix for `form`/`body` conflicts.
+- `guides/htmx.md` and the `examples/notes-htmx/` reference application.
+
+### Security
+
+- HTML rendering now escapes text nodes and attribute values. Earlier releases wrote them verbatim,
+  so user input rendered through `html.text(...)` or an attribute could inject markup and scripts.
+
+### Fixed
+
+- Component slots now work on the native backend (previously `unknown identifier slot`).
+- Member access on a map now works on the native backend, matching the AST backend.
+- `fuse build --aot` / `--release` link again with Cargo releases that place libraries under
+  `target/<profile>/build/` instead of `target/<profile>/deps/`.
+
+### Known issues
+
+- Slot fills are only recognised for components declared in the calling module.
+- Slot values must be `String`; non-`String` slot types fail type checking.
+
+### Migration
+
+- If a program passed markup or HTML entities to `html.text(...)`, a bare HTML-block string, or an
+  attribute value, it now renders literally. Use `html.raw(...)` for trusted markup.
+
 ## [1.2.0] - 2026-03-29
 
 ### Added

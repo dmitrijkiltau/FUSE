@@ -1785,6 +1785,14 @@ extern "C" fn fuse_native_get_struct_field(
     let Some(struct_value) = heap.get(struct_handle) else {
         return builtin_runtime_error(out, heap, "field lookup failed: invalid struct handle");
     };
+    // Member access on a map reads the key (null when absent), as on the AST backend.
+    if let HeapValue::Map(entries) = struct_value {
+        *out = entries
+            .get(&field)
+            .copied()
+            .unwrap_or_else(NativeValue::null);
+        return 0;
+    }
     let HeapValue::Struct { fields, .. } = struct_value else {
         return builtin_runtime_error(out, heap, "field lookup failed: value is not a struct");
     };

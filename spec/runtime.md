@@ -682,6 +682,10 @@ Compile-time sugar affecting HTML builtins:
 
 - HTML block syntax (`div(): ...`) lowers to normal calls with explicit attrs + `List<Html>` children
 - bare string literals in HTML blocks lower to `html.text(...)`
+- rendering escapes `&`, `<`, `>`, and `"` in text nodes and attribute values; `html.raw(...)`
+  output is emitted unescaped
+- text inside `script` and `style` elements is not entity-escaped; only `</` is rewritten to `<\/`,
+  so untrusted data must not be interpolated into those elements
 - `if`/`for` child statements in HTML blocks lower to internal list-producing control expressions
 - attribute shorthand (`div(class=expr)`) lowers to attrs maps
 - HTML attribute names normalize `_` to `-` universally before render

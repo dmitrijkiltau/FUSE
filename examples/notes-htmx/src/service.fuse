@@ -5,6 +5,7 @@ import Htmx from "std:htmx"
 import { BadRequest } from "std.Error"
 import { new_note_id, insert_note, delete_note_by_id, all_notes } from "./db"
 import Layout from "./ui/layout"
+import { create_form } from "./ui/components"
 
 type UsernameForm:
   username: String
@@ -55,8 +56,8 @@ service Notes at "/":
   # ── Pattern 2: typed form submission with validation errors ───────────────
   # `form NoteForm` binds the URL-encoded request body to NoteForm.
   # The handler performs semantic validation and, on failure, returns the
-  # create_form fragment with a non-empty `error` attr.  NoteForm renders that
-  # attr as an inline error banner (the "validation error slot").
+  # create_form fragment with an error message, which is passed into NoteForm's
+  # `errors` slot as an inline banner.
   #
   # Pattern 4: unsigned-in submissions are redirected to /login via
   # Htmx.redirect, which emits HX-Redirect and leaves the DOM untouched.
@@ -70,13 +71,13 @@ service Notes at "/":
       Htmx.redirect("/login")
       return html.raw("")
     if form.title == "":
-      return Layout.create_form("Title cannot be empty.")
+      return create_form("Title cannot be empty.")
     if form.content == "":
-      return Layout.create_form("Content cannot be empty.")
+      return create_form("Content cannot be empty.")
     let id = new_note_id() ?!
     insert_note(id, form.title, form.content, author)
     Htmx.trigger("note:created")
-    return Layout.create_form("")
+    return create_form("")
 
   # ── Pattern 3: event-driven UI update ────────────────────────────────────
   # The delete button uses hx_swap="none" so no direct DOM swap occurs.
