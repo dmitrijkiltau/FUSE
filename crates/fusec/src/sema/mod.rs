@@ -86,10 +86,12 @@ pub fn analyze_registry_with_options(
 /// Type arguments inferred for one generic call written without them.
 pub(crate) struct InferredTypeArgs {
     pub module_id: ModuleId,
-    /// Enclosing function or component name; empty elsewhere.
+    /// Enclosing function, component or `impl` method; empty elsewhere.
     pub scope: String,
     pub span: Span,
     pub type_args: Vec<TypeRef>,
+    /// Set when the callee is a generic `impl` method.
+    pub method: Option<check::MethodTarget>,
 }
 
 /// Inferred type arguments for every generic call where all of them are concrete.
@@ -206,6 +208,7 @@ fn analyze_modules(
                     scope: call.scope,
                     span: call.span,
                     type_args,
+                    method: call.method,
                 });
             }
         }

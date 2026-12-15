@@ -35,14 +35,11 @@ All notable changes to this project are documented in this file.
 - Generic functions and components now run when type arguments are inferred, and when the type
   arguments are declared in a different module than the generic.
 - Interface method calls on a component's parameters and slots now run.
+- Generic `impl` methods (`fn name<T>` inside an `impl` block) now run.
 - `check` now reports errors inside the arguments of builtin calls such as `print(...)`.
 - Member access on a map now works on the native backend, matching the AST backend.
 - `fuse build --aot` / `--release` link again with Cargo releases that place libraries under
   `target/<profile>/build/` instead of `target/<profile>/deps/`.
-
-### Known issues
-
-- Generic `impl` methods (`fn name<T>` inside an `impl` block) pass `check` but fail at runtime.
 
 ### Migration
 

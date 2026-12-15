@@ -1,4 +1,4 @@
-//! Generic functions and components, with inferred or explicit type arguments, must run the
+//! Generic functions, components and `impl` methods, with inferred or explicit type arguments, must run the
 //! same on every backend, including across modules.
 
 use std::path::{Path, PathBuf};
@@ -186,5 +186,89 @@ fn builtin_arguments_accept_mixed_type_literals() {
         "check failed: {}",
         String::from_utf8_lossy(&check.stderr)
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const METHODS_LIB: &str = r#"
+interface Show:
+  fn show() -> String
+
+interface Tools:
+  fn label<T>(value: T) -> String
+  fn twice<T>(value: T) -> String
+  fn make<T>(value: T) -> List<T>
+  fn loud<T>(value: T) -> String where T: Show
+
+type Box:
+  name: String
+
+impl Tools for Box:
+  fn label<T>(value: T) -> String:
+    return "${self.name}=${value}"
+  fn twice<T>(value: T) -> String:
+    return "${self.label(value)}|${self.label<T>(value)}|${wrap(value)}"
+  fn make<T>(value: T) -> List<T>:
+    return [value, value]
+  fn loud<T>(value: T) -> String where T: Show:
+    return "${value.show()}!"
+
+fn wrap<T>(value: T) -> String:
+  return "(${value})"
+
+fn via<T>(tool: T) -> String where T: Tools:
+  return tool.label(7)
+"#;
+
+const METHODS_TYPES: &str = r#"
+import { Show } from "./lib"
+
+type Item:
+  title: String
+
+impl Show for Item:
+  fn show() -> String:
+    return "item ${self.title}"
+"#;
+
+const METHODS_MAIN: &str = r#"
+import { Box, via } from "./lib"
+import { Item } from "./types"
+import types from "./types"
+
+app "t":
+  let b = Box(name="b")
+  print(b.twice(1))
+  print(b.twice("s"))
+  print(Box.make(2))
+  print(Box.make<String>("z"))
+  print(via(b))
+  print(Box.loud(Item(title="one")))
+  print(Box.loud<types.Item>(Item(title="two")))
+"#;
+
+#[test]
+fn generic_impl_methods_run_the_same_on_ast_and_native() {
+    let (dir, path) = project("methods", METHODS_MAIN);
+    std::fs::write(dir.join("lib.fuse"), METHODS_LIB).expect("write lib");
+    std::fs::write(dir.join("types.fuse"), METHODS_TYPES).expect("write types");
+    let check = fusec(&["--check"], &path);
+    assert!(
+        check.status.success(),
+        "check failed: {}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    for backend in ["ast", "native"] {
+        let output = fusec(&["--run", "--backend", backend], &path);
+        assert!(
+            output.status.success(),
+            "{backend} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim_end(),
+            "b=1|b=1|(1)\nb=s|b=s|(s)\n[2, 2]\n[z, z]\nb=7\nitem one!\nitem two!",
+            "{backend}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

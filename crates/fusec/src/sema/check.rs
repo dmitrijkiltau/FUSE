@@ -81,6 +81,22 @@ pub(crate) struct InferredCall {
     pub scope: String,
     pub span: Span,
     pub type_args: Vec<Ty>,
+    /// Set when the callee is a generic `impl` method.
+    pub method: Option<MethodTarget>,
+}
+
+/// A generic `impl` method, as named by its declaration.
+#[derive(Clone)]
+pub(crate) struct MethodTarget {
+    pub module_id: ModuleId,
+    pub interface: String,
+    pub target: String,
+    pub method: String,
+}
+
+/// Names the body of an `impl` method among inferred calls.
+pub(crate) fn impl_method_scope(interface: &str, target: &str, method: &str) -> String {
+    format!("{interface}.{target}.{method}")
 }
 
 pub struct Checker<'a> {
@@ -109,6 +125,8 @@ pub struct Checker<'a> {
     /// inferred calls that share a span across specialisations.
     inference_scope: String,
     inferred_calls: Vec<InferredCall>,
+    /// Generic `impl` methods resolved by member access, keyed by member name.
+    method_targets: HashMap<Span, MethodTarget>,
     /// Type arguments bound by the most recent generic call.
     call_bindings: HashMap<String, Ty>,
     current_self_type: Option<Ty>,
@@ -246,6 +264,7 @@ impl<'a> Checker<'a> {
             used_capabilities: HashSet::new(),
             inference_scope: String::new(),
             inferred_calls: Vec::new(),
+            method_targets: HashMap::new(),
             call_bindings: HashMap::new(),
             current_self_type: None,
             type_param_scopes: vec![HashMap::new()],
@@ -578,7 +597,13 @@ impl<'a> Checker<'a> {
             let uses_self = self
                 .impl_method_uses_self(self.module_id, &decl.interface.name, &decl.target.name, &method.name.name)
                 .unwrap_or(false);
+            self.inference_scope = impl_method_scope(
+                &decl.interface.name,
+                &decl.target.name,
+                &method.name.name,
+            );
             self.check_impl_method(method, target_ty.clone(), uses_self);
+            self.inference_scope.clear();
         }
 
         let Some(interface_info) = interface_info else {
@@ -1654,7 +1679,13 @@ impl<'a> Checker<'a> {
                 let callee_ty = self.check_expr(callee);
                 match callee_ty {
                     Ty::Fn(raw_sig) => {
-                        let sig = self.instantiate_function_call_sig(expr.span, &raw_sig, args, type_args);
+                        let method = match &callee.kind {
+                            ExprKind::Member { name, .. } => self.method_targets.remove(&name.span),
+                            _ => None,
+                        };
+                        let sig = self.instantiate_function_call_sig(
+                            expr.span, &raw_sig, args, type_args, method,
+                        );
                         let bindings = std::mem::take(&mut self.call_bindings);
                         // Slots typed by a type parameter can be checked now it is bound.
                         for slot in deferred_slots {
@@ -2114,6 +2145,7 @@ impl<'a> Checker<'a> {
         sig: &FnSig,
         args: &[CallArg],
         type_args: &[crate::ast::TypeRef],
+        method: Option<MethodTarget>,
     ) -> FnSig {
         if sig.type_params.is_empty() {
             if !type_args.is_empty() {
@@ -2187,8 +2219,9 @@ impl<'a> Checker<'a> {
             }
         }
 
-        if type_args.is_empty() {
+        if type_args.is_empty() || method.is_some() {
             self.inferred_calls.push(InferredCall {
+                method,
                 scope: self.inference_scope.clone(),
                 span,
                 type_args: sig
@@ -4051,7 +4084,18 @@ impl<'a> Checker<'a> {
                 ),
             );
         }
-        let (module_id, method, _interface) = candidates.remove(0);
+        let (module_id, method, interface) = candidates.remove(0);
+        if !method.type_params.is_empty() {
+            self.method_targets.insert(
+                name.span,
+                MethodTarget {
+                    module_id,
+                    interface,
+                    target: target_name.to_string(),
+                    method: method.name.clone(),
+                },
+            );
+        }
         let target_ty = self.resolve_simple_type_name_in(module_id, target_name, method.span);
         let prev_self = self.current_self_type.clone();
         self.current_self_type = Some(target_ty.clone());

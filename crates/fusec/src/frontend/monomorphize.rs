@@ -5,6 +5,7 @@ use crate::ast::{
     TypeParam, TypeRef, TypeRefKind,
 };
 use crate::loader::{ModuleId, ModuleLink, ModuleMap, ModuleRegistry};
+use crate::sema::check::{MethodTarget, impl_method_scope};
 use crate::span::Span;
 
 /// Upper bound on specialisation rounds, so that a generic which keeps
@@ -16,7 +17,7 @@ const MAX_ROUNDS: usize = 64;
 /// until no new specialisations are needed (handles generics calling generics).
 pub fn monomorphize_registry(registry: &ModuleRegistry) -> ModuleRegistry {
     let mut working = registry.clone();
-    if GenericIndex::build(&working).items.is_empty() {
+    if GenericIndex::build(&working).items.is_empty() && !has_generic_methods(&working) {
         return working;
     }
     let mut already_generated: HashSet<(ModuleId, String)> = HashSet::new();
@@ -85,6 +86,15 @@ impl GenericIndex {
     }
 }
 
+fn has_generic_methods(registry: &ModuleRegistry) -> bool {
+    registry.modules.values().any(|unit| {
+        unit.program.items.iter().any(|item| {
+            matches!(item, Item::Impl(decl)
+                if decl.methods.iter().any(|method| !method.type_params.is_empty()))
+        })
+    })
+}
+
 fn sorted_module_ids(registry: &ModuleRegistry) -> Vec<ModuleId> {
     let mut ids: Vec<_> = registry.modules.keys().copied().collect();
     ids.sort_unstable();
@@ -97,12 +107,18 @@ fn sorted_module_ids(registry: &ModuleRegistry) -> Vec<ModuleId> {
 
 fn apply_inferred_type_args(registry: &mut ModuleRegistry) -> bool {
     let index = GenericIndex::build(registry);
-    let inferred: HashMap<(ModuleId, String, Span), Vec<TypeRef>> =
+    let inferred: HashMap<(ModuleId, String, Span), (Vec<TypeRef>, Option<MethodTarget>)> =
         crate::sema::infer_type_args(registry)
             .into_iter()
-            .map(|call| ((call.module_id, call.scope, call.span), call.type_args))
+            .map(|call| {
+                (
+                    (call.module_id, call.scope, call.span),
+                    (call.type_args, call.method),
+                )
+            })
             .collect();
     let mut changed = false;
+    let mut method_calls: Vec<(ModuleId, MethodTarget, String, Vec<TypeRef>)> = Vec::new();
 
     for module_id in sorted_module_ids(registry) {
         let Some(unit) = registry.modules.get_mut(&module_id) else {
@@ -118,16 +134,36 @@ fn apply_inferred_type_args(registry: &mut ModuleRegistry) -> bool {
             else {
                 return;
             };
-            if !type_args.is_empty()
-                || resolve_callee(callee, module_id, &modules, &import_items, &index).is_none()
-            {
+            let Some((found, method)) = inferred.get(&(module_id, scope.to_string(), span)) else {
                 return;
-            }
-            if let Some(found) = inferred.get(&(module_id, scope.to_string(), span)) {
+            };
+            if let Some(target) = method {
+                // A method call is renamed to its specialisation right away, as
+                // the receiver's type is only known here.
+                let ExprKind::Member { name, .. } = &mut callee.kind else {
+                    return;
+                };
+                let written = std::mem::take(type_args);
+                let args = if written.is_empty() {
+                    found.clone()
+                } else {
+                    written
+                };
+                let arg_names: Vec<String> = args.iter().map(type_ref_to_name).collect();
+                name.name = mono_method_name(&target.method, &arg_names);
+                method_calls.push((module_id, target.clone(), name.name.clone(), args));
+                changed = true;
+            } else if type_args.is_empty()
+                && resolve_callee(callee, module_id, &modules, &import_items, &index).is_some()
+            {
                 *type_args = found.clone();
                 changed = true;
             }
         });
+    }
+
+    for (caller_id, target, mono_name, type_args) in method_calls {
+        specialize_method(registry, caller_id, &target, &mono_name, type_args);
     }
 
     changed
@@ -217,6 +253,58 @@ fn collect_and_specialize(
     }
 
     changed
+}
+
+/// Add a concrete copy of a generic method to the `impl` block that declares it,
+/// where interface desugaring picks it up like any other method.
+fn specialize_method(
+    registry: &mut ModuleRegistry,
+    caller_id: ModuleId,
+    target: &MethodTarget,
+    mono_name: &str,
+    mut type_args: Vec<TypeRef>,
+) {
+    for type_arg in &mut type_args {
+        import_type_arg(registry, caller_id, target.module_id, type_arg);
+    }
+    let Some(unit) = registry.modules.get_mut(&target.module_id) else {
+        return;
+    };
+    for item in &mut unit.program.items {
+        let Item::Impl(decl) = item else {
+            continue;
+        };
+        if decl.interface.name != target.interface || decl.target.name != target.target {
+            continue;
+        }
+        if decl
+            .methods
+            .iter()
+            .any(|method| method.name.name == mono_name)
+        {
+            return;
+        }
+        let Some(method) = decl
+            .methods
+            .iter()
+            .find(|method| method.name.name == target.method)
+        else {
+            return;
+        };
+        if method.type_params.len() != type_args.len() {
+            // arity mismatch – sema will report this; skip
+            return;
+        }
+        let bindings: HashMap<String, TypeRef> = method
+            .type_params
+            .iter()
+            .map(|param| param.name.name.clone())
+            .zip(type_args)
+            .collect();
+        let mono = specialize_fn(method, &bindings, mono_name);
+        decl.methods.push(mono);
+        return;
+    }
 }
 
 /// The specialised copy lives in the generic's module, so that module must be
@@ -380,7 +468,7 @@ fn rewrite_call_sites(registry: &mut ModuleRegistry) {
 // ---------------------------------------------------------------------------
 
 /// Visit every expression of a program, children first.  The first argument of
-/// `visit` is the enclosing function or component name, empty elsewhere.
+/// `visit` names the enclosing function, component or `impl` method, empty elsewhere.
 fn visit_exprs(program: &mut Program, visit: &mut impl FnMut(&str, &mut Expr)) {
     for item in &mut program.items {
         match item {
@@ -408,7 +496,12 @@ fn visit_exprs(program: &mut Program, visit: &mut impl FnMut(&str, &mut Expr)) {
             Item::Test(decl) => visit_block(&mut decl.body, "", visit),
             Item::Impl(decl) => {
                 for method in &mut decl.methods {
-                    visit_block(&mut method.body, "", visit);
+                    let scope = impl_method_scope(
+                        &decl.interface.name,
+                        &decl.target.name,
+                        &method.name.name,
+                    );
+                    visit_block(&mut method.body, &scope, visit);
                 }
             }
             _ => {}
@@ -878,6 +971,11 @@ fn type_ref_to_name(ty: &TypeRef) -> String {
 
 fn mono_fn_name(fn_name: &str, type_arg_names: &[String]) -> String {
     format!("{}_{}", fn_name, type_arg_names.join("_"))
+}
+
+/// Kept apart from user method names, as both share the `impl` block.
+fn mono_method_name(method: &str, type_arg_names: &[String]) -> String {
+    format!("{method}__mono_{}", type_arg_names.join("_"))
 }
 
 fn canonical_name(module_id: ModuleId, name: &str) -> String {
