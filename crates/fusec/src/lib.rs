@@ -1,3 +1,7 @@
+// Unused here, but native AOT linking needs the rlib from `cargo build -p fusec`
+// (see `crates/fuse/src/aot.rs`).
+use bincode as _;
+
 pub mod ast;
 pub mod callbind;
 pub mod cli;
