@@ -89,6 +89,21 @@ fn User():
 }
 
 #[test]
+fn builtin_error_exposes_message() {
+    let src = r#"
+requires time
+
+fn describe() -> String:
+  match time.parse("x", "%Y"):
+    Ok(_):
+      return "ok"
+    Err(err):
+      return err.message
+"#;
+    assert_diags(src, &[]);
+}
+
+#[test]
 fn checks_bang_chain_error_types() {
     let src = r#"
 type User:

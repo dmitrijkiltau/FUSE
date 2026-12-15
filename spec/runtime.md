@@ -618,7 +618,7 @@ See also: [Builtins and runtime subsystems](#builtins-and-runtime-subsystems), [
 - `time.now() -> Int` returns Unix epoch milliseconds
 - `time.sleep(ms: Int)` blocks the current execution for `ms` milliseconds
 - `time.format(epoch: Int, fmt: String) -> String` formats epoch milliseconds (UTC)
-- `time.parse(text: String, fmt: String) -> Int!Error` parses text to epoch milliseconds
+- `time.parse(text: String, fmt: String) -> Int!Error` parses text to epoch milliseconds; the `Error` value exposes `message: String`
 - `crypto.hash(algo: String, data: Bytes) -> Bytes` supports `sha256` / `sha512`
 - `crypto.hmac(algo: String, key: Bytes, data: Bytes) -> Bytes` supports `sha256` / `sha512`
 - `crypto.random_bytes(n: Int) -> Bytes` returns cryptographically secure random bytes

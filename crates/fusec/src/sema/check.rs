@@ -2123,6 +2123,7 @@ impl<'a> Checker<'a> {
             }
             Ty::Module(ref module_name) => self.lookup_module_member(module_name, name),
             Ty::External(ref external) => self.lookup_external_member(external, name, base),
+            Ty::Error if name.name == "message" => Ty::String,
             Ty::Unknown => Ty::Unknown,
             other => {
                 self.diags.error(
