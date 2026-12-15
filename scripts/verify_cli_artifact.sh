@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="$ROOT/dist"
+source "$ROOT/scripts/lib/zip_read.sh"
 
 PLATFORM=""
 ARCHIVE=""
@@ -81,7 +82,7 @@ cleanup() {
 trap cleanup EXIT
 
 if [[ "$ARCHIVE" == *.zip ]]; then
-  unzip -Z1 "$ARCHIVE" >"$LIST_FILE"
+  zip_list "$ARCHIVE" >"$LIST_FILE"
 else
   tar -tzf "$ARCHIVE" >"$LIST_FILE"
 fi

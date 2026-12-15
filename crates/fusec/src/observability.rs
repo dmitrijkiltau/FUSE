@@ -1,7 +1,10 @@
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
+#[cfg(unix)]
 use std::sync::Once;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+#[cfg(unix)]
+use std::sync::atomic::AtomicI32;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use fuse_rt::json as rt_json;
@@ -14,7 +17,9 @@ pub const RESPONSE_REQUEST_ID_HEADER: &str = "X-Request-Id";
 
 static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
+#[cfg(unix)]
 static LAST_SHUTDOWN_SIGNAL: AtomicI32 = AtomicI32::new(0);
+#[cfg(unix)]
 static SHUTDOWN_SIGNAL_INIT: Once = Once::new();
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="$ROOT/dist"
+source "$ROOT/scripts/lib/zip_read.sh"
 
 PLATFORM=""
 VSIX=""
@@ -76,7 +77,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-unzip -l "$VSIX" >"$LIST_FILE"
+zip_list "$VSIX" >"$LIST_FILE"
 
 assert_contains() {
   local needle="$1"
