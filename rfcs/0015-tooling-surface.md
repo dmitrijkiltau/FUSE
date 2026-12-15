@@ -182,6 +182,40 @@ restore already documented behavior"). All reproducers are in Appendix A.
 | Keeps the language equally small? | Eight functions, four namespaces, one capability value. |
 | Compatible with the "Will Not Do" list? | Yes: checked against the full list; no conflict. |
 
+### 9. CI gate duration
+
+Implementation-only (no language contract change); tracked here because `1.4.0` adds tests and a
+performance gate to the same pipelines. Measured on 2026-12-15, `ubuntu-24.04`:
+
+| Workflow | Warm cache | No cache |
+|---|---|---|
+| Pre-release Gate (`release_smoke.sh`) | 4m14s | 7m15s and 8m47s |
+| Reliability Repeat (`--iterations 2`) | 2m37s | 7m48s |
+
+Findings:
+
+- The slow runs logged `No cache found` and compiled 124 crates; warm runs compiled 11–17.
+- `scripts/cargo_env.sh` defaults `CARGO_BUILD_JOBS=1` for every `cargo test` (a workaround for
+  `Invalid cross-device link` errors on some local filesystems), so CI compiles test dependencies
+  one crate at a time.
+- `Swatinem/rust-cache` does not save a cache from a failed job by default, so the run after a
+  failure starts cold.
+- A cache saved by a pull request is not visible to `main`, and GitHub evicts caches unused for
+  7 days. The first runs on `main` after the merge were cold (previous runs there: March).
+- In the warm Pre-release Gate, `cargo test -p fuse` takes 112 s of 232 s; its largest test is
+  `aot_parity_lock` (84 s).
+
+Changes, in both `pre-release-gate.yml` and `reliability-repeat.yml`:
+
+1. Set `CARGO_BUILD_JOBS: 4` in the job `env` (standard runners for public repositories have
+   4 vCPUs). The script keeps its local default and its retry on the cross-device error.
+2. Set `cache-on-failure: true` on the `Swatinem/rust-cache` step.
+3. Add a `schedule` trigger (twice a week) so `main` keeps a cache that pull requests can restore.
+
+The savings are not yet measured. Accept the change after one cold and one warm run of each
+workflow are compared with the table above. No gate is removed or weakened. If warm runs are still
+too slow, look at `aot_parity_lock` next.
+
 ## Alternatives considered
 
 1. Methods on builtin values (`s.len()`). Rejected: builtin values have no method dispatch
@@ -254,6 +288,7 @@ list), `governance/scope.md` (add this work to the post-`1.3.0` priorities),
 
 All in `1.4.0`, in this order:
 
+0. CI gate changes (section 9), as a separate PR.
 1. F1–F3 with regression tests. F1 affects `break` in a `match` arm, a natural pattern in a scanning loop.
 2. List performance gate (section 3).
 3. Sections 2 and 4–6, `?[` decision, docs, migration note, acceptance example.
@@ -278,6 +313,7 @@ AST/native/AOT.
 - 2026-12-15: Proposed
 - 2026-12-15: Revised: added `text.byte_len` and the list performance gate; retargeted to `1.4.0`;
   corrected the bootstrap RFC number; limited evidence to probes run on `1.4.0`
+- 2026-12-15: Added section 9 (CI gate duration)
 
 ## Appendix A: Reproducers (`1.4.0` at `1b94ed5`; both backends unless noted)
 
