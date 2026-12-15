@@ -363,9 +363,7 @@ fn link_native_binary(
         release,
         &deps_dir,
     )?;
-    let selected_deps_dir = fusec_rlib
-        .parent()
-        .ok_or_else(|| format!("invalid fusec rlib path: {}", fusec_rlib.display()))?;
+    let selected_deps_dirs = dependency_dirs_for(&fusec_rlib)?;
     super::emit_aot_build_progress(6, "link final binary");
     let mut rustc_cmd = ProcessCommand::new("rustc");
     apply_toolchain_env(
@@ -379,14 +377,17 @@ fn link_native_binary(
         .arg(runner)
         .arg("-o")
         .arg(out_path)
-        .arg("-L")
-        .arg(format!("dependency={}", selected_deps_dir.display()))
         .arg("--extern")
         .arg(format!("fusec={}", fusec_rlib.display()))
         .arg("--extern")
         .arg(format!("bincode={}", bincode_rlib.display()))
         .arg("-C")
         .arg(format!("link-arg={}", object.display()));
+    for dir in &selected_deps_dirs {
+        rustc_cmd
+            .arg("-L")
+            .arg(format!("dependency={}", dir.display()));
+    }
     for search in native_link_searches {
         rustc_cmd.arg("-L").arg(search);
     }
@@ -552,7 +553,6 @@ fn resolve_usable_link_dependencies(
         target_dir,
         rustc_tmpdir,
         cargo_incremental,
-        deps_dir,
         &resolved.0,
         &resolved.1,
         &resolved.2,
@@ -570,8 +570,10 @@ fn resolve_link_dependencies(
     profile: &str,
     deps_dir: &Path,
 ) -> Option<(PathBuf, PathBuf, Vec<String>)> {
-    let fusec_rlib = find_latest_rlib(deps_dir, "libfusec").ok()?;
-    let bincode_rlib = find_latest_rlib(deps_dir, "libbincode").ok()?;
+    let mut dirs = vec![deps_dir.to_path_buf()];
+    dirs.extend(build_out_dirs(&target_dir.join(profile).join("build")));
+    let fusec_rlib = find_latest_rlib(&dirs, "libfusec")?;
+    let bincode_rlib = find_latest_rlib(&dirs, "libbincode")?;
     let link_searches = collect_rustc_link_search_paths(target_dir, profile).ok()?;
     Some((fusec_rlib, bincode_rlib, link_searches))
 }
@@ -580,7 +582,6 @@ fn probe_link_dependencies(
     target_dir: &Path,
     rustc_tmpdir: &Path,
     cargo_incremental: &str,
-    deps_dir: &Path,
     fusec_rlib: &Path,
     bincode_rlib: &Path,
     native_link_searches: &[String],
@@ -609,12 +610,15 @@ fn probe_link_dependencies(
         .arg(&probe_src)
         .arg("-o")
         .arg(&probe_bin)
-        .arg("-L")
-        .arg(format!("dependency={}", deps_dir.display()))
         .arg("--extern")
         .arg(format!("fusec={}", fusec_rlib.display()))
         .arg("--extern")
         .arg(format!("bincode={}", bincode_rlib.display()));
+    for dir in dependency_dirs_for(fusec_rlib)? {
+        rustc_cmd
+            .arg("-L")
+            .arg(format!("dependency={}", dir.display()));
+    }
     for search in native_link_searches {
         rustc_cmd.arg("-L").arg(search);
     }
@@ -695,33 +699,86 @@ fn collect_rustc_link_search_paths(
     profile: &str,
 ) -> Result<Vec<String>, String> {
     let build_dir = target_dir.join(profile).join("build");
-    if !build_dir.exists() {
-        return Ok(Vec::new());
-    }
-    let entries = fs::read_dir(&build_dir)
-        .map_err(|err| format!("failed to read {}: {err}", build_dir.display()))?;
     let mut searches = BTreeSet::new();
-    for entry in entries {
-        let entry =
-            entry.map_err(|err| format!("failed to read {}: {err}", build_dir.display()))?;
-        let output_path = entry.path().join("output");
-        if !output_path.exists() {
-            continue;
-        }
-        let contents = fs::read_to_string(&output_path)
-            .map_err(|err| format!("failed to read {}: {err}", output_path.display()))?;
-        for line in contents.lines() {
-            let Some(search) = line.strip_prefix("cargo:rustc-link-search=") else {
-                continue;
-            };
-            let search = search.trim();
-            if search.is_empty() {
+    for entry in subdirectories(&build_dir) {
+        // Build script output is `build/<pkg>-<hash>/output` in the classic Cargo
+        // layout and `build/<pkg>/<hash>/run/stdout` in the newer one.
+        let mut outputs = vec![entry.join("output")];
+        outputs.extend(
+            subdirectories(&entry)
+                .into_iter()
+                .map(|unit| unit.join("run").join("stdout")),
+        );
+        for output_path in outputs {
+            if !output_path.is_file() {
                 continue;
             }
-            searches.insert(search.to_string());
+            let contents = fs::read(&output_path)
+                .map_err(|err| format!("failed to read {}: {err}", output_path.display()))?;
+            for line in String::from_utf8_lossy(&contents).lines() {
+                let Some(search) = line
+                    .strip_prefix("cargo:rustc-link-search=")
+                    .or_else(|| line.strip_prefix("cargo::rustc-link-search="))
+                else {
+                    continue;
+                };
+                let search = search.trim();
+                if search.is_empty() {
+                    continue;
+                }
+                searches.insert(search.to_string());
+            }
         }
     }
     Ok(searches.into_iter().collect())
+}
+
+fn subdirectories(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect()
+}
+
+/// `build/<pkg>/<hash>/out` directories that hold libraries (newer Cargo layout).
+fn build_out_dirs(build_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = subdirectories(build_dir)
+        .iter()
+        .flat_map(|package| subdirectories(package))
+        .map(|unit| unit.join("out"))
+        .filter(|out| {
+            fs::read_dir(out).is_ok_and(|entries| {
+                entries.flatten().any(|entry| {
+                    matches!(
+                        entry.path().extension().and_then(|ext| ext.to_str()),
+                        Some("rlib" | "so" | "dylib" | "dll")
+                    )
+                })
+            })
+        })
+        .collect();
+    dirs.sort();
+    dirs
+}
+
+/// Directories rustc needs to resolve the transitive dependencies of `fusec_rlib`.
+fn dependency_dirs_for(fusec_rlib: &Path) -> Result<Vec<PathBuf>, String> {
+    let parent = fusec_rlib
+        .parent()
+        .ok_or_else(|| format!("invalid fusec rlib path: {}", fusec_rlib.display()))?;
+    if parent.ends_with("deps") {
+        return Ok(vec![parent.to_path_buf()]);
+    }
+    // `parent` is `build/<pkg>/<hash>/out`.
+    let build_dir = parent
+        .ancestors()
+        .nth(3)
+        .ok_or_else(|| format!("invalid fusec rlib path: {}", fusec_rlib.display()))?;
+    Ok(build_out_dirs(build_dir))
 }
 
 fn find_repo_root(start: &Path) -> Result<PathBuf, String> {
@@ -755,34 +812,24 @@ fn find_repo_root(start: &Path) -> Result<PathBuf, String> {
     Err("failed to locate repo root".to_string())
 }
 
-fn find_latest_rlib(dir: &Path, prefix: &str) -> Result<PathBuf, String> {
-    let mut best: Option<(SystemTime, PathBuf)> = None;
-    let entries =
-        fs::read_dir(dir).map_err(|err| format!("failed to read {}: {err}", dir.display()))?;
-    for entry in entries {
-        let entry = entry.map_err(|err| format!("failed to read {}: {err}", dir.display()))?;
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("rlib") {
-            continue;
-        }
-        let file_name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("");
-        if !file_name.starts_with(prefix) {
-            continue;
-        }
-        let meta = entry
-            .metadata()
-            .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
-        let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-        match best {
-            Some((best_time, _)) if modified <= best_time => {}
-            _ => best = Some((modified, path)),
-        }
-    }
-    best.map(|(_, path)| path)
-        .ok_or_else(|| format!("failed to find {prefix}*.rlib in {}", dir.display()))
+fn find_latest_rlib(dirs: &[PathBuf], prefix: &str) -> Option<PathBuf> {
+    dirs.iter()
+        .filter_map(|dir| fs::read_dir(dir).ok())
+        .flat_map(|entries| entries.flatten())
+        .filter_map(|entry| {
+            let path = entry.path();
+            let name = path.file_name()?.to_str()?;
+            if !name.starts_with(prefix) || !name.ends_with(".rlib") {
+                return None;
+            }
+            let modified = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            Some((modified, path))
+        })
+        .max_by_key(|(modified, _)| *modified)
+        .map(|(_, path)| path)
 }
 
 pub(crate) fn compile_artifacts(
@@ -849,12 +896,17 @@ pub(crate) fn write_compiled_artifacts(
     Ok(())
 }
 
-pub(crate) fn try_load_native(manifest_dir: Option<&Path>) -> Option<fusec::native::NativeProgram> {
+/// The cached build of `entry`, if there is a current one. The build directory
+/// holds a single program, which may come from another entry file.
+pub(crate) fn try_load_native(
+    entry: &Path,
+    manifest_dir: Option<&Path>,
+) -> Option<fusec::native::NativeProgram> {
     let build_dir = super::build_dir(manifest_dir).ok()?;
     let path = build_dir.join("program.native");
     let meta_path = build_dir.join("program.meta");
     let meta = super::load_ir_meta(&meta_path)?;
-    if !super::ir_meta_is_valid(&meta, manifest_dir) {
+    if meta.entry != super::entry_key(entry) || !super::ir_meta_is_valid(&meta, manifest_dir) {
         return None;
     }
     let bytes = fs::read(&path).ok()?;

@@ -1,0 +1,21 @@
+# notes-htmx — reference application for v1.3.0 HTMX integration.
+#
+# Demonstrates:
+#   Pattern 1 — page-or-fragment routing via Htmx.is_request()
+#   Pattern 2 — typed form submission with validation errors (NoteForm + error slot)
+#   Pattern 3 — event-driven UI updates (Htmx.trigger("note:deleted"))
+#   Pattern 4 — redirect after POST (Htmx.redirect("/login"))
+#   Pattern 5 — component attribute passthrough for hx_* attributes
+
+requires network
+
+import Notes from "./service"
+
+config App:
+  port: Int = env_int("APP_PORT") ?? 3000
+  dbUrl: String = env("FUSE_DB_URL") ?? "sqlite://notes-htmx.db"
+
+app "App":
+  log("info", "notes-htmx on port ${App.port}")
+  log("info", "open http://localhost:${App.port}/")
+  serve(App.port)

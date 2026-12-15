@@ -1,80 +1,36 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
-    Block, CallArg, Expr, ExprKind, Item, Literal, Pattern, PatternKind, Program, SlotFill, Stmt,
-    StmtKind, TypeRef, TypeRefKind,
+    Block, CallArg, Expr, ExprKind, Ident, Item, Literal, Pattern, PatternKind, Program, SlotFill,
+    Stmt, StmtKind, StructField, TypeRef, TypeRefKind,
 };
-use crate::span::Span;
 use crate::frontend::html_tag_builtin::should_use_html_tag_builtin;
 use crate::html_tags;
 use crate::loader::ModuleRegistry;
 
-pub fn canonicalize_registry(registry: &mut ModuleRegistry) {
-    let mut ids: Vec<_> = registry.modules.keys().copied().collect();
-    ids.sort_unstable();
-    for id in ids {
-        let Some(unit) = registry.modules.get_mut(&id) else {
-            continue;
-        };
-        let mut fn_names = HashSet::new();
-        let mut config_names = HashSet::new();
-        let mut component_names = HashSet::new();
-        let mut component_params = HashMap::new();
-        let mut component_slot_defaults: HashMap<String, Vec<(String, Expr, Span)>> =
-            HashMap::new();
-        for item in &unit.program.items {
-            match item {
-                Item::Fn(decl) => {
-                    fn_names.insert(decl.name.name.clone());
-                }
-                Item::Config(decl) => {
-                    config_names.insert(decl.name.name.clone());
-                }
-                Item::Component(decl) => {
-                    component_names.insert(decl.name.name.clone());
-                    component_params.insert(
-                        decl.name.name.clone(),
-                        decl.params
-                            .iter()
-                            .map(|param| param.name.name.clone())
-                            .collect(),
-                    );
-                    let defaults: Vec<(String, Expr, Span)> = decl
-                        .slots
-                        .iter()
-                        .filter_map(|s| {
-                            s.default
-                                .as_ref()
-                                .map(|d| (s.name.name.clone(), d.clone(), s.span))
-                        })
-                        .collect();
-                    if !defaults.is_empty() {
-                        component_slot_defaults.insert(decl.name.name.clone(), defaults);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut import_item_names: HashSet<String> = unit.import_items.keys().cloned().collect();
-        import_item_names.extend(unit.import_assets.keys().cloned());
-        let mut canonicalizer = Canonicalizer {
-            fn_names,
-            config_names,
-            component_names,
-            component_params,
-            component_slot_defaults,
-            import_item_names,
-        };
-        canonicalizer.canonicalize_program(&mut unit.program.items);
-    }
+/// Explicit parameter names of each component, keyed by the name it is called by.
+type ComponentParams = HashMap<String, Vec<String>>;
+
+fn component_params(program: &Program) -> ComponentParams {
+    program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Component(decl) => Some((
+                decl.name.name.clone(),
+                decl.params
+                    .iter()
+                    .map(|param| param.name.name.clone())
+                    .collect(),
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
-pub fn canonicalize_program(program: &mut Program) {
+fn canonicalizer_for(program: &Program, components: ComponentParams) -> Canonicalizer {
     let mut fn_names = HashSet::new();
     let mut config_names = HashSet::new();
-    let mut component_names = HashSet::new();
-    let mut component_params = HashMap::new();
-    let mut component_slot_defaults: HashMap<String, Vec<(String, Expr, Span)>> = HashMap::new();
     for item in &program.items {
         match item {
             Item::Fn(decl) => {
@@ -83,49 +39,60 @@ pub fn canonicalize_program(program: &mut Program) {
             Item::Config(decl) => {
                 config_names.insert(decl.name.name.clone());
             }
-            Item::Component(decl) => {
-                component_names.insert(decl.name.name.clone());
-                component_params.insert(
-                    decl.name.name.clone(),
-                    decl.params
-                        .iter()
-                        .map(|param| param.name.name.clone())
-                        .collect(),
-                );
-                let defaults: Vec<(String, Expr, Span)> = decl
-                    .slots
-                    .iter()
-                    .filter_map(|s| {
-                        s.default
-                            .as_ref()
-                            .map(|d| (s.name.name.clone(), d.clone(), s.span))
-                    })
-                    .collect();
-                if !defaults.is_empty() {
-                    component_slot_defaults.insert(decl.name.name.clone(), defaults);
-                }
-            }
             _ => {}
         }
     }
-    let mut canonicalizer = Canonicalizer {
+    Canonicalizer {
         fn_names,
         config_names,
-        component_names,
-        component_params,
-        component_slot_defaults,
+        component_params: components,
         import_item_names: HashSet::new(),
-    };
-    canonicalizer.canonicalize_program(&mut program.items);
+    }
+}
+
+pub fn canonicalize_registry(registry: &mut ModuleRegistry) {
+    let mut ids: Vec<_> = registry.modules.keys().copied().collect();
+    ids.sort_unstable();
+    let exported: HashMap<_, ComponentParams> = registry
+        .modules
+        .iter()
+        .map(|(id, unit)| (*id, component_params(&unit.program)))
+        .collect();
+    for id in ids {
+        let Some(unit) = registry.modules.get_mut(&id) else {
+            continue;
+        };
+        let mut components = component_params(&unit.program);
+        for (name, link) in &unit.import_items {
+            if let Some(params) = exported.get(&link.id).and_then(|items| items.get(name)) {
+                components.insert(name.clone(), params.clone());
+            }
+        }
+        for (alias, link) in &unit.modules.modules {
+            for (name, params) in exported.get(&link.id).into_iter().flatten() {
+                components.insert(format!("{alias}.{name}"), params.clone());
+            }
+        }
+        let mut canonicalizer = canonicalizer_for(&unit.program, components);
+        canonicalizer
+            .import_item_names
+            .extend(unit.import_items.keys().cloned());
+        canonicalizer
+            .import_item_names
+            .extend(unit.import_assets.keys().cloned());
+        canonicalizer.canonicalize_program(&mut unit.program.items);
+    }
+}
+
+pub fn canonicalize_program(program: &mut Program) {
+    let components = component_params(program);
+    canonicalizer_for(program, components).canonicalize_program(&mut program.items);
 }
 
 struct Canonicalizer {
     fn_names: HashSet<String>,
     config_names: HashSet<String>,
-    component_names: HashSet<String>,
-    component_params: HashMap<String, Vec<String>>,
-    /// Maps component name → list of (slot_name, default_expr) for slots that have defaults.
-    component_slot_defaults: HashMap<String, Vec<(String, Expr, Span)>>,
+    component_params: ComponentParams,
     import_item_names: HashSet<String>,
 }
 
@@ -210,6 +177,11 @@ impl Canonicalizer {
                     let mut scope = ScopeStack::new();
                     scope.declare("attrs".to_string());
                     scope.declare("children".to_string());
+                    for slot in &mut decl.slots {
+                        if let Some(default) = &mut slot.default {
+                            self.canonicalize_expr(default, &mut ScopeStack::new());
+                        }
+                    }
                     self.canonicalize_block(&mut decl.body, &mut scope);
                 }
                 Item::App(decl) => self.canonicalize_block(&mut decl.body, &mut ScopeStack::new()),
@@ -327,6 +299,11 @@ impl Canonicalizer {
     }
 
     fn canonicalize_expr(&mut self, expr: &mut Expr, scope: &mut ScopeStack) {
+        if let ExprKind::StructLit { name, fields } = &expr.kind {
+            if self.component_params.contains_key(&name.name) {
+                expr.kind = component_call_from_struct_lit(name, fields);
+            }
+        }
         match &mut expr.kind {
             ExprKind::Literal(_) | ExprKind::Ident(_) => {}
             ExprKind::Binary { left, right, .. } => {
@@ -352,24 +329,13 @@ impl Canonicalizer {
                         || force_html_input_tag_call(&ident.name, args)
                     {
                         canonicalize_html_attr_shorthand(args);
-                    } else if self.component_names.contains(&ident.name) {
-                        let explicit_params = self
-                            .component_params
-                            .get(&ident.name)
-                            .map(Vec::as_slice)
-                            .unwrap_or(&[]);
-                        let slot_defaults = self
-                            .component_slot_defaults
-                            .get(&ident.name)
-                            .map(Vec::as_slice)
-                            .unwrap_or(&[]);
-                        canonicalize_component_call_shorthand(
-                            args,
-                            explicit_params,
-                            slot_fills,
-                            slot_defaults,
-                        );
+                        return;
                     }
+                }
+                if let Some(params) = callee_name(callee)
+                    .and_then(|name| self.component_params.get(&name))
+                {
+                    canonicalize_component_call_shorthand(args, params, slot_fills);
                 }
             }
             ExprKind::Member { base, .. } | ExprKind::OptionalMember { base, .. } => {
@@ -484,18 +450,47 @@ fn force_html_input_tag_call(name: &str, args: &[CallArg]) -> bool {
         )
 }
 
+/// The name a component call refers to: `Name` or `Module.Name`.
+fn callee_name(callee: &Expr) -> Option<String> {
+    match &callee.kind {
+        ExprKind::Ident(ident) => Some(ident.name.clone()),
+        ExprKind::Member { base, name } => match &base.kind {
+            ExprKind::Ident(module) => Some(format!("{}.{}", module.name, name.name)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn component_call_from_struct_lit(name: &Ident, fields: &[StructField]) -> ExprKind {
+    ExprKind::Call {
+        callee: Box::new(crate::parser::dotted_callee(name)),
+        args: fields
+            .iter()
+            .map(|field| CallArg {
+                name: Some(field.name.clone()),
+                value: field.value.clone(),
+                span: field.span,
+                comma_before: field.comma_before,
+                is_block_sugar: false,
+            })
+            .collect(),
+        type_args: Vec::new(),
+        slot_fills: Vec::new(),
+    }
+}
+
 fn canonicalize_component_call_shorthand(
     args: &mut Vec<CallArg>,
     explicit_params: &[String],
     slot_fills: &mut Vec<SlotFill>,
-    slot_defaults: &[(String, Expr, Span)],
 ) {
     // When there are no named HTML attr args, the parser has already laid out the
     // args correctly (block_sugar attrs + children args if there is a block body).
     // In this case just append the slot map without re-canonicalizing.
     if !args.iter().any(|arg| arg.name.is_some()) {
-        if !slot_fills.is_empty() || !slot_defaults.is_empty() {
-            args.push(build_slot_map_arg(slot_fills, slot_defaults));
+        if !slot_fills.is_empty() {
+            args.push(build_slot_map_arg(slot_fills));
         }
         return;
     }
@@ -583,38 +578,33 @@ fn canonicalize_component_call_shorthand(
 
     // Append slot map after attrs+children. If children weren't added by the existing
     // logic (named attrs but no block body), pad with an empty children list first.
-    if !slot_fills.is_empty() || !slot_defaults.is_empty() {
+    if !slot_fills.is_empty() {
         if !children_was_added {
-            let dummy_span = if !slot_fills.is_empty() {
-                slot_fills[0].span
-            } else {
-                slot_defaults[0].2
-            };
+            let span = slot_fills[0].span;
             canonical.push(CallArg {
                 name: None,
                 value: Expr {
                     kind: ExprKind::ListLit(Vec::new()),
-                    span: dummy_span,
+                    span,
                 },
-                span: dummy_span,
+                span,
                 comma_before: None,
                 is_block_sugar: false,
             });
         }
-        canonical.push(build_slot_map_arg(slot_fills, slot_defaults));
+        canonical.push(build_slot_map_arg(slot_fills));
     }
 
     *args = canonical;
 }
 
-fn build_slot_map_arg(slot_fills: &[SlotFill], slot_defaults: &[(String, Expr, Span)]) -> CallArg {
+fn build_slot_map_arg(slot_fills: &[SlotFill]) -> CallArg {
     let map_span = slot_fills
         .iter()
         .map(|fill| fill.span)
         .reduce(|acc, span| acc.merge(span))
-        .unwrap_or_else(|| slot_defaults.first().map(|(_, _, s)| *s).unwrap_or_default());
-    let provided_names: HashSet<&str> = slot_fills.iter().map(|f| f.name.name.as_str()).collect();
-    let mut map_entries: Vec<(Expr, Expr)> = slot_fills
+        .unwrap_or_default();
+    let map_entries: Vec<(Expr, Expr)> = slot_fills
         .iter()
         .map(|fill| {
             let key_expr = Expr {
@@ -624,16 +614,6 @@ fn build_slot_map_arg(slot_fills: &[SlotFill], slot_defaults: &[(String, Expr, S
             (key_expr, fill.value.clone())
         })
         .collect();
-    // Inject default values for slots not provided at the call site.
-    for (name, default_expr, span) in slot_defaults {
-        if !provided_names.contains(name.as_str()) {
-            let key_expr = Expr {
-                kind: ExprKind::Literal(Literal::String(name.clone())),
-                span: *span,
-            };
-            map_entries.push((key_expr, default_expr.clone() as Expr));
-        }
-    }
     CallArg {
         name: None,
         value: Expr {

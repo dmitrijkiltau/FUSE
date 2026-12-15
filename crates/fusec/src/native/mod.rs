@@ -935,7 +935,7 @@ impl<'a> NativeVm<'a> {
                 return Ok(self.http_response_for_request(request, 404, body));
             }
         };
-        let body_value = if let Some(body_ty) = &route.body_type {
+        let body_value = if let Some(body_ty) = &route.body_type.clone() {
             let body_text = String::from_utf8_lossy(&request.body);
             if body_text.trim().is_empty() {
                 return Err(NativeError::Error(self.validation_error_value(
@@ -948,6 +948,22 @@ impl<'a> NativeVm<'a> {
                 NativeError::Error(self.validation_error_value("body", "invalid_json", msg))
             })?;
             Some(self.decode_json_value(&json, body_ty, "body")?)
+        } else if let Some(form_ty) = &route.form_type.clone() {
+            // Check that inbound Content-Type is application/x-www-form-urlencoded
+            let content_type = request
+                .headers
+                .get("content-type")
+                .map(|v| v.as_str())
+                .unwrap_or("");
+            let ct_base = content_type.split(';').next().unwrap_or("").trim();
+            if !ct_base.eq_ignore_ascii_case("application/x-www-form-urlencoded") {
+                let body = self.error_json_from_code(
+                    "form_content_type_mismatch",
+                    "expected Content-Type: application/x-www-form-urlencoded",
+                );
+                return Ok(self.http_response_for_request(request, 400, body));
+            }
+            Some(self.decode_form_value(&request.body, form_ty, "form")?)
         } else {
             None
         };
@@ -1698,6 +1714,78 @@ impl<'a> NativeVm<'a> {
         path: &str,
     ) -> NativeResult<Value> {
         crate::runtime_types::decode_json_value(self, json, ty, path)
+    }
+
+    /// Decode a `application/x-www-form-urlencoded` body into a typed Value.
+    /// `ty` must resolve to a declared struct; each field is coerced from its
+    /// string representation using the same rules as query-param binding.
+    fn decode_form_value(&mut self, body: &[u8], ty: &TypeRef, path: &str) -> NativeResult<Value> {
+        let text = String::from_utf8_lossy(body);
+        let pairs = parse_urlencoded(&text);
+        let type_name = match &ty.kind {
+            crate::ast::TypeRefKind::Simple(ident) => ident.name.clone(),
+            _ => {
+                return Err(NativeError::Error(self.validation_error_value(
+                    path,
+                    "type_mismatch",
+                    "form type must be a struct",
+                )));
+            }
+        };
+        let decl = self
+            .program
+            .ir
+            .types
+            .get(&type_name)
+            .ok_or_else(|| {
+                NativeError::Error(self.validation_error_value(
+                    path,
+                    "type_mismatch",
+                    format!("unknown type {type_name}"),
+                ))
+            })?
+            .clone();
+        let mut values = std::collections::HashMap::new();
+        for (key, raw_val) in &pairs {
+            let field = decl.fields.iter().find(|f| f.name == *key);
+            let Some(field_decl) = field else {
+                return Err(NativeError::Error(self.validation_error_value(
+                    &format!("{path}.{key}"),
+                    "unknown_field",
+                    "unknown field",
+                )));
+            };
+            let field_path = format!("{path}.{key}");
+            let coerced = coerce_form_field(&field_path, &field_decl.ty, raw_val)
+                .map_err(|v| NativeError::Error(v))?;
+            self.validate_value(&coerced, &field_decl.ty, &field_path)?;
+            values.insert(key.clone(), coerced);
+        }
+        for field_decl in &decl.fields {
+            if values.contains_key(&field_decl.name) {
+                continue;
+            }
+            let field_path = format!("{path}.{}", field_decl.name);
+            if let Some(default_fn) = &field_decl.default_fn {
+                let value = self
+                    .call_function_native_only_inner(default_fn, Vec::new())
+                    .map_err(NativeError::Runtime)?;
+                self.validate_value(&value, &field_decl.ty, &field_path)?;
+                values.insert(field_decl.name.clone(), value);
+            } else if self.is_optional_type(&field_decl.ty) {
+                values.insert(field_decl.name.clone(), Value::Null);
+            } else {
+                return Err(NativeError::Error(self.validation_error_value(
+                    &field_path,
+                    "missing_field",
+                    "missing field",
+                )));
+            }
+        }
+        Ok(Value::Struct {
+            name: type_name,
+            fields: values,
+        })
     }
 
     fn decode_struct_json(
@@ -2587,6 +2675,104 @@ fn extract_validation_fields(value: Option<&Value>) -> Vec<rt_error::ValidationF
         });
     }
     out
+}
+
+/// Coerce a raw form string into the expected scalar type, returning a
+/// validation-error `Value` (not a runtime error) on failure so that
+/// coercion failures produce HTTP 400, not HTTP 500.
+fn coerce_form_field(
+    field_path: &str,
+    ty: &TypeRef,
+    raw: &str,
+) -> Result<Value, Value> {
+    use crate::ast::TypeRefKind;
+    use crate::runtime_types::{parse_simple_env, split_type_name, validation_error_value};
+
+    fn coerce_inner(field_path: &str, ty: &TypeRef, raw: &str) -> Result<Value, Value> {
+        match &ty.kind {
+            TypeRefKind::Optional(inner) => {
+                if raw.trim().is_empty() || raw.eq_ignore_ascii_case("null") {
+                    Ok(Value::Null)
+                } else {
+                    coerce_inner(field_path, inner, raw)
+                }
+            }
+            TypeRefKind::Refined { base, .. } => {
+                let (_, simple_name) = split_type_name(&base.name);
+                parse_simple_env(simple_name, raw).map_err(|msg| {
+                    validation_error_value(field_path, "coercion_failed", msg)
+                })
+            }
+            TypeRefKind::Simple(ident) => {
+                let (_, simple_name) = split_type_name(&ident.name);
+                parse_simple_env(simple_name, raw).map_err(|msg| {
+                    validation_error_value(field_path, "coercion_failed", msg)
+                })
+            }
+            _ => Err(validation_error_value(
+                field_path,
+                "type_mismatch",
+                "unsupported form field type",
+            )),
+        }
+    }
+
+    coerce_inner(field_path, ty, raw)
+}
+
+/// Parse an `application/x-www-form-urlencoded` body into (key, value) pairs.
+/// Both keys and values are percent-decoded and `+` is mapped to space.
+fn parse_urlencoded(body: &str) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    if body.trim().is_empty() {
+        return pairs;
+    }
+    for part in body.split('&') {
+        let (raw_key, raw_val) = match part.find('=') {
+            Some(pos) => (&part[..pos], &part[pos + 1..]),
+            None => (part, ""),
+        };
+        let key = percent_decode(raw_key);
+        let val = percent_decode(raw_val);
+        if !key.is_empty() {
+            pairs.push((key, val));
+        }
+    }
+    pairs
+}
+
+/// Percent-decode a URL component, mapping `+` to space.
+fn percent_decode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(' ');
+            i += 1;
+        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push(char::from(hi << 4 | lo));
+                i += 3;
+            } else {
+                out.push('%');
+                i += 1;
+            }
+        } else {
+            out.push(char::from(bytes[i]));
+            i += 1;
+        }
+    }
+    out
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn split_path(path: &str) -> Vec<String> {

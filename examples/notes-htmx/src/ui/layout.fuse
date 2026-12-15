@@ -1,0 +1,167 @@
+import { NoteRow } from "../domain"
+import { Button, NoteForm } from "./components"
+
+# ── fragments ────────────────────────────────────────────────────────────────
+
+fn note_card(note: NoteRow) -> Html:
+  let id = note.id
+  let delete_url = "/notes/${id}"
+  return div(class="note-card" id="note-card-${id}"):
+    h3(class="note-card__title"):
+      html.text(note.title)
+    p(class="note-card__body"):
+      html.text(note.content)
+    div(class="note-card__meta"):
+      span(class="note-card__author"):
+        html.text("by ${note.author}")
+    # Pattern 5: hx_delete/hx_swap are expressed as normal HTML attrs.
+    # Pattern 3: the DELETE response emits HX-Trigger: note:deleted; the notes
+    # list listens for that event and re-fetches (hx_swap="none" here means the
+    # delete request itself causes no direct DOM update — the event does it).
+    button(
+      type="button"
+      class="btn btn--danger btn--sm"
+      hx_delete=delete_url
+      hx_swap="none"
+    ):
+      "Delete"
+
+fn notes_list(notes: List<NoteRow>) -> Html:
+  var items = html.raw("")
+  var has_notes = false
+  for note in notes:
+    has_notes = true
+    items = div(class="note-stack"):
+      items
+      note_card(note)
+  if has_notes == false:
+    return p(class="state"):
+      "No notes yet — be the first to post one."
+  return items
+
+# Pattern 2: create_form is a self-contained fragment with id="create-form".
+# On failed validation the handler returns this with a non-empty error string;
+# hx_swap="outerHTML" replaces the form in place with the re-rendered version,
+# including the error banner passed into NoteForm's `errors` slot.
+# On success the handler returns this with error="" (clean form).
+fn error_banner(error: String) -> Html:
+  if error == "":
+    return html.raw("")
+  return div(class="note-form__errors"):
+    p(class="error-msg"):
+      html.text(error)
+
+fn create_form(error: String) -> Html:
+  return NoteForm(
+    id="create-form"
+    class="note-form"
+    hx_post="/notes"
+    hx_target="#create-form"
+    hx_swap="outerHTML"
+  ):
+    errors: error_banner(error)
+    Button(type="submit" class="btn btn--primary"):
+      "Post"
+
+fn login_form(error: String) -> Html:
+  return form(
+    id="login-form"
+    class="login-form"
+    hx_post="/login"
+    hx_target="#login-form"
+    hx_swap="outerHTML"
+  ):
+    if error != "":
+      div(class="login-form__errors"):
+        p(class="error-msg"):
+          html.text(error)
+    div(class="form-group"):
+      label(class="form-label" for="login-username"):
+        "Display name"
+      input(
+        class="form-input"
+        type="text"
+        id="login-username"
+        name="username"
+        placeholder="Choose a name"
+        minlength="1"
+        required="required"
+      )
+    div(class="form-footer"):
+      button(type="submit" class="btn btn--primary"):
+        "Set name"
+
+# ── shells ────────────────────────────────────────────────────────────────────
+
+fn shell(username: String, notes: List<NoteRow>) -> Html:
+  return div(id="app-shell"):
+    header(class="page__header"):
+      div(class="page__brand"):
+        h1(class="page__title"):
+          "Notes"
+        p(class="page__subtitle"):
+          "HTMX reference app · v1.3"
+      div(class="page__session"):
+        if username != "":
+          span(class="session-name"):
+            html.text("Posting as ${username}")
+          # Pattern 5: hx_delete/hx_target/hx_swap are expressed as normal HTML attrs.
+          button(
+            type="button"
+            class="btn btn--ghost btn--sm"
+            hx_delete="/session"
+            hx_target="#app-shell"
+            hx_swap="outerHTML"
+          ):
+            "Clear name"
+        else:
+          a(class="btn btn--ghost btn--sm" href="/login"):
+            "Set name"
+    main(class="dashboard"):
+      section(class="dashboard__create"):
+        h2(class="section__title"):
+          "New note"
+        if username != "":
+          create_form("")
+        else:
+          p(class="state"):
+            "Set a display name to post notes."
+      section(class="dashboard__feed"):
+        h2(class="section__title"):
+          "All notes"
+        # Pattern 3: this div listens for note:created and note:deleted events
+        # on body and re-fetches /fragments/notes when either fires.
+        div(
+          id="notes-list"
+          hx_get="/fragments/notes"
+          hx_trigger="note:created from:body, note:deleted from:body"
+          hx_swap="innerHTML"
+        ):
+          notes_list(notes)
+
+fn page(username: String, notes: List<NoteRow>) -> Html:
+  return html():
+    head():
+      meta(charset="UTF-8")
+      meta(name="viewport" content="width=device-width, initial-scale=1.0")
+      title():
+        "Notes · HTMX"
+      script(src="https://unpkg.com/htmx.org@1.9.10/dist/htmx.min.js")
+    body():
+      shell(username, notes)
+
+fn login_page(error: String) -> Html:
+  return html():
+    head():
+      meta(charset="UTF-8")
+      meta(name="viewport" content="width=device-width, initial-scale=1.0")
+      title():
+        "Set name · Notes"
+      script(src="https://unpkg.com/htmx.org@1.9.10/dist/htmx.min.js")
+    body():
+      main(class="login-page"):
+        h1():
+          "Set your display name"
+        p():
+          "Choose a name to post notes."
+        login_form(error)

@@ -20,6 +20,29 @@ use super::interface_support::{
 };
 use super::tokens::{load_text_for_uri, parse_fn_parameter_labels};
 
+/// Common `hx-*` attribute names (using `_` normalisation, matching Fuse's `_`→`-` rule).
+/// Offered as suggestions in HTML attribute position; no validation or diagnostics.
+const HX_ATTRS: &[&str] = &[
+    "hx_get",
+    "hx_post",
+    "hx_put",
+    "hx_delete",
+    "hx_patch",
+    "hx_target",
+    "hx_swap",
+    "hx_push_url",
+    "hx_trigger",
+    "hx_boost",
+    "hx_confirm",
+    "hx_indicator",
+    "hx_select",
+    "hx_vals",
+    "hx_headers",
+];
+
+/// Valid annotations that can appear after `@` in route declaration position.
+const ROUTE_ANNOTATIONS: &[&str] = &["no_openapi"];
+
 struct SignatureInfo {
     label: String,
     params: Vec<String>,
@@ -579,6 +602,117 @@ fn builtin_member_signature_info(base: &str, member: &str) -> Option<SignatureIn
             params: vec!["field: String".to_string()],
             documentation: Some(
                 "Aggregates the numeric column `field` and returns its average as `Float`."
+                    .to_string(),
+            ),
+        }),
+        ("Htmx", "is_request") => Some(SignatureInfo {
+            label: "fn Htmx.is_request() -> Bool".to_string(),
+            params: vec![],
+            documentation: Some(
+                "Returns true when the inbound request carries the `HX-Request: true` header."
+                    .to_string(),
+            ),
+        }),
+        ("Htmx", "is_boosted") => Some(SignatureInfo {
+            label: "fn Htmx.is_boosted() -> Bool".to_string(),
+            params: vec![],
+            documentation: Some(
+                "Returns true when the request was triggered by `hx-boost`. Reads `HX-Boosted`."
+                    .to_string(),
+            ),
+        }),
+        ("Htmx", "target") => Some(SignatureInfo {
+            label: "fn Htmx.target() -> String?".to_string(),
+            params: vec![],
+            documentation: Some(
+                "Returns the id of the target element, or null. Reads `HX-Target`.".to_string(),
+            ),
+        }),
+        ("Htmx", "trigger_id") => Some(SignatureInfo {
+            label: "fn Htmx.trigger_id() -> String?".to_string(),
+            params: vec![],
+            documentation: Some(
+                "Returns the id of the triggering element, or null. Reads `HX-Trigger`."
+                    .to_string(),
+            ),
+        }),
+        ("Htmx", "trigger_name") => Some(SignatureInfo {
+            label: "fn Htmx.trigger_name() -> String?".to_string(),
+            params: vec![],
+            documentation: Some(
+                "Returns the name of the triggering element, or null. Reads `HX-Trigger-Name`."
+                    .to_string(),
+            ),
+        }),
+        ("Htmx", "current_url") => Some(SignatureInfo {
+            label: "fn Htmx.current_url() -> String?".to_string(),
+            params: vec![],
+            documentation: Some(
+                "Returns the current URL of the browser, or null. Reads `HX-Current-URL`."
+                    .to_string(),
+            ),
+        }),
+        ("Htmx", "trigger") => Some(SignatureInfo {
+            label: "fn Htmx.trigger(event: String) -> Unit".to_string(),
+            params: vec!["event: String".to_string()],
+            documentation: Some(
+                "Emits `HX-Trigger` response header, causing the browser to trigger the named event."
+                    .to_string(),
+            ),
+        }),
+        ("Htmx", "trigger_with") => Some(SignatureInfo {
+            label: "fn Htmx.trigger_with(event: String, payload: String) -> Unit".to_string(),
+            params: vec!["event: String".to_string(), "payload: String".to_string()],
+            documentation: Some(
+                "Emits `HX-Trigger` with a JSON payload. No-op with a warning if `payload` is not valid JSON."
+                    .to_string(),
+            ),
+        }),
+        ("Htmx", "redirect") => Some(SignatureInfo {
+            label: "fn Htmx.redirect(url: String) -> Unit".to_string(),
+            params: vec!["url: String".to_string()],
+            documentation: Some(
+                "Emits `HX-Redirect` header, causing the client to perform a full-page redirect."
+                    .to_string(),
+            ),
+        }),
+        ("Htmx", "push_url") => Some(SignatureInfo {
+            label: "fn Htmx.push_url(url: String) -> Unit".to_string(),
+            params: vec!["url: String".to_string()],
+            documentation: Some(
+                "Emits `HX-Push-Url`, pushing the given URL onto the browser history stack."
+                    .to_string(),
+            ),
+        }),
+        ("Htmx", "replace_url") => Some(SignatureInfo {
+            label: "fn Htmx.replace_url(url: String) -> Unit".to_string(),
+            params: vec!["url: String".to_string()],
+            documentation: Some(
+                "Emits `HX-Replace-Url`, replacing the current history entry with the given URL."
+                    .to_string(),
+            ),
+        }),
+        ("Htmx", "refresh") => Some(SignatureInfo {
+            label: "fn Htmx.refresh() -> Unit".to_string(),
+            params: vec![],
+            documentation: Some(
+                "Emits `HX-Refresh: true`, causing the browser to perform a full page refresh."
+                    .to_string(),
+            ),
+        }),
+        ("Htmx", "retarget") => Some(SignatureInfo {
+            label: "fn Htmx.retarget(selector: String) -> Unit".to_string(),
+            params: vec!["selector: String".to_string()],
+            documentation: Some(
+                "Emits `HX-Retarget`, overriding the swap target with the given CSS selector."
+                    .to_string(),
+            ),
+        }),
+        ("Htmx", "reswap") => Some(SignatureInfo {
+            label: "fn Htmx.reswap(mode: String) -> Unit".to_string(),
+            params: vec!["mode: String".to_string()],
+            documentation: Some(
+                "Emits `HX-Reswap`, overriding the swap mode (e.g. `outerHTML`, `innerHTML`)."
                     .to_string(),
             ),
         }),
@@ -1177,6 +1311,9 @@ fn collect_call_context_item(item: &Item, cursor: usize, best: &mut Option<CallC
                 if let Some(body_ty) = &route.body_type {
                     collect_call_context_type_ref(body_ty, cursor, best);
                 }
+                if let Some(form_ty) = &route.form_type {
+                    collect_call_context_type_ref(form_ty, cursor, best);
+                }
                 collect_call_context_block(&route.body, cursor, best);
             }
         }
@@ -1498,6 +1635,8 @@ pub(crate) fn handle_completion(
     let in_html_context = cursor_in_html_context(&program, offset);
     let slot_component = component_call_at_cursor(&program, offset);
     let db_string_method = db_string_arg_method_at(&text, offset);
+    let after_at = prefix_start > 0
+        && text.as_bytes().get(prefix_start - 1).copied() == Some(b'@');
     let mut candidates: HashMap<String, CompletionCandidate> = HashMap::new();
 
     // If cursor is inside a DB method's string argument, offer table or column completions.
@@ -1681,6 +1820,28 @@ pub(crate) fn handle_completion(
                     3,
                     Some("html tag builtin".to_string()),
                     3,
+                    0,
+                );
+            }
+            for attr in HX_ATTRS {
+                upsert_completion_candidate(
+                    &mut candidates,
+                    attr,
+                    10,
+                    Some("htmx attribute".to_string()),
+                    3,
+                    0,
+                );
+            }
+        }
+        if after_at {
+            for ann in ROUTE_ANNOTATIONS {
+                upsert_completion_candidate(
+                    &mut candidates,
+                    ann,
+                    14,
+                    Some("route annotation".to_string()),
+                    0,
                     0,
                 );
             }
@@ -2153,6 +2314,7 @@ fn completion_kind_for_symbol_kind(kind: SymbolKind) -> u32 {
         | SymbolKind::Test => 3,
         SymbolKind::Param | SymbolKind::Variable => 6,
         SymbolKind::Field => 5,
+        SymbolKind::Route => 3,
     }
 }
 
@@ -2191,6 +2353,22 @@ fn builtin_receiver_methods(receiver: &str) -> &'static [&'static str] {
         "http" => &["request", "get", "post"],
         "time" => &["now", "sleep", "format", "parse"],
         "crypto" => &["hash", "hmac", "random_bytes", "constant_time_eq"],
+        "Htmx" => &[
+            "is_request",
+            "is_boosted",
+            "target",
+            "trigger_id",
+            "trigger_name",
+            "current_url",
+            "trigger",
+            "trigger_with",
+            "redirect",
+            "push_url",
+            "replace_url",
+            "refresh",
+            "retarget",
+            "reswap",
+        ],
         _ => &[],
     }
 }

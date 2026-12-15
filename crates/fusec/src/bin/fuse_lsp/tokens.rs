@@ -872,6 +872,7 @@ fn semantic_type_for_symbol_kind(kind: SymbolKind) -> Option<usize> {
         SymbolKind::Param => Some(SEM_PARAMETER),
         SymbolKind::Variable => Some(SEM_VARIABLE),
         SymbolKind::Field => Some(SEM_PROPERTY),
+        SymbolKind::Route => None,
     }
 }
 

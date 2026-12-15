@@ -12,6 +12,7 @@ use crate::span::Span;
 use crate::token::{InterpSegment, Keyword, Punct, Token, TokenKind};
 
 const FUSE_RESERVED_KEYWORD: &str = "FUSE_RESERVED_KEYWORD";
+const FUSE_ANNOTATION_NO_ARGS: &str = "FUSE_ANNOTATION_NO_ARGS";
 
 pub struct Parser<'a> {
     tokens: &'a [Token],
@@ -528,7 +529,43 @@ impl<'a> Parser<'a> {
             if self.at_dedent() || self.at_eof() {
                 break;
             }
-            routes.push(self.parse_route_decl());
+            let no_openapi = if self.at_punct(Punct::At) {
+                let ann_start = self.peek_span();
+                self.bump(); // consume `@`
+                let name_ident = self.expect_ident();
+                let has_args = if self.eat_punct(Punct::LParen).is_some() {
+                    // consume contents until matching `)`
+                    while !self.at_punct(Punct::RParen) && !self.at_newline() && !self.at_eof() {
+                        self.bump();
+                    }
+                    self.eat_punct(Punct::RParen);
+                    true
+                } else {
+                    false
+                };
+                let ann_span = ann_start.merge(self.prev_span());
+                if name_ident.name == "no_openapi" {
+                    if has_args {
+                        self.diags.error_with_code(
+                            ann_span,
+                            FUSE_ANNOTATION_NO_ARGS,
+                            "`@no_openapi` does not take arguments",
+                        );
+                    }
+                    self.consume_newlines();
+                    true
+                } else {
+                    self.diags
+                        .error(ann_span, format!("unknown route annotation `@{}`", name_ident.name));
+                    self.consume_newlines();
+                    false
+                }
+            } else {
+                false
+            };
+            let mut route = self.parse_route_decl();
+            route.no_openapi = no_openapi;
+            routes.push(route);
         }
         let end = self.expect_dedent();
         let span = name.span.merge(end);
@@ -578,6 +615,13 @@ impl<'a> Parser<'a> {
             None
         };
         let body_span = body_kw.map(|token| token.span);
+        let form_kw = self.eat_keyword(Keyword::Form);
+        let form_type = if form_kw.is_some() {
+            Some(self.parse_type_ref())
+        } else {
+            None
+        };
+        let form_span = form_kw.map(|token| token.span);
         self.expect_punct(Punct::Arrow);
         let ret_type = self.parse_type_ref();
         self.expect_punct(Punct::Colon);
@@ -588,9 +632,12 @@ impl<'a> Parser<'a> {
             path,
             body_type,
             body_span,
+            form_type,
+            form_span,
             ret_type,
             body,
             span,
+            no_openapi: false,
         }
     }
 
@@ -893,10 +940,17 @@ impl<'a> Parser<'a> {
         self.parse_html_block_suffix(expr)
     }
 
-    /// Returns true if the callee expression refers to a component name.
+    /// Returns true if the callee may be a component, so that its block can start with slot
+    /// fills. Imported components are unknown to the parser, so anything that is not an HTML
+    /// tag qualifies; semantic analysis rejects slot fills on non-components.
     fn is_component_callee(&self, expr: &Expr) -> bool {
+        let may_be_component = |name: &str| {
+            self.component_names.contains(name) || !html_tags::is_html_tag(name)
+        };
         match &expr.kind {
-            ExprKind::Ident(ident) => self.component_names.contains(&ident.name),
+            ExprKind::Ident(ident) => may_be_component(&ident.name),
+            ExprKind::StructLit { name, .. } => may_be_component(&name.name),
+            ExprKind::Member { .. } => true,
             ExprKind::Call { callee, .. } => self.is_component_callee(callee),
             _ => false,
         }
@@ -976,10 +1030,7 @@ impl<'a> Parser<'a> {
             // When followed by an HTML block suffix, re-interpret it as a Call so
             // the canonicalize pass can apply the component attrs+children contract.
             ExprKind::StructLit { name, fields } => {
-                let callee = Expr {
-                    kind: ExprKind::Ident(name.clone()),
-                    span: name.span,
-                };
+                let callee = dotted_callee(&name);
                 let mut args: Vec<CallArg> = fields
                     .into_iter()
                     .map(|f| CallArg {
@@ -1348,7 +1399,7 @@ impl<'a> Parser<'a> {
                     PatternKind::Ident(ident)
                 }
             }
-            TokenKind::Keyword(Keyword::Body) => {
+            TokenKind::Keyword(Keyword::Body) | TokenKind::Keyword(Keyword::Form) => {
                 let ident = self.expect_ident_or_body();
                 if self.eat_punct(Punct::LParen).is_some() {
                     let mut args = Vec::new();
@@ -1884,7 +1935,7 @@ impl<'a> Parser<'a> {
                     span,
                 }
             }
-            TokenKind::Ident(_) | TokenKind::Keyword(Keyword::Body) => {
+            TokenKind::Ident(_) | TokenKind::Keyword(Keyword::Body) | TokenKind::Keyword(Keyword::Form) => {
                 let ident = self.expect_ident_or_body();
                 let span = ident.span;
                 Expr {
@@ -2417,6 +2468,10 @@ impl<'a> Parser<'a> {
                 name: "body".to_string(),
                 span: tok.span,
             },
+            TokenKind::Keyword(Keyword::Form) => Ident {
+                name: "form".to_string(),
+                span: tok.span,
+            },
             TokenKind::Keyword(Keyword::Get) => Ident {
                 name: "get".to_string(),
                 span: tok.span,
@@ -2600,6 +2655,29 @@ impl<'a> Parser<'a> {
             self.tokens[self.pos - 1].span
         }
     }
+}
+
+/// Rebuilds the callee of `Name(...)` or `Module.Name(...)` from a struct literal name.
+pub(crate) fn dotted_callee(name: &Ident) -> Expr {
+    let mut parts = name.name.split('.').map(|part| Ident {
+        name: part.to_string(),
+        span: name.span,
+    });
+    let first = parts.next().unwrap_or_else(|| name.clone());
+    let mut callee = Expr {
+        kind: ExprKind::Ident(first),
+        span: name.span,
+    };
+    for part in parts {
+        callee = Expr {
+            kind: ExprKind::Member {
+                base: Box::new(callee),
+                name: part,
+            },
+            span: name.span,
+        };
+    }
+    callee
 }
 
 fn collect_top_level_component_names(tokens: &[Token]) -> HashSet<String> {

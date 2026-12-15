@@ -1,0 +1,33 @@
+requires db
+
+import { BadRequest } from "std.Error"
+import { NoteRow } from "./domain"
+
+migration 001:
+  db.exec("create table if not exists notes (id text primary key, title text not null, content text not null, author text not null)")
+
+fn all_notes() -> List<NoteRow>:
+  var rows: List<NoteRow> = []
+  transaction:
+    rows = db
+      .from("notes")
+      .select(["id", "title", "content", "author"])
+      .order_by("id", "desc")
+      .all<NoteRow>()
+  return rows
+
+fn insert_note(id: String, title: String, content: String, author: String):
+  transaction:
+    db.from("notes").insert(NoteRow(id=id, title=title, content=content, author=author)).exec()
+
+fn delete_note_by_id(id: String):
+  transaction:
+    db.from("notes").delete().where("id", "=", id).exec()
+
+fn new_note_id() -> String!BadRequest:
+  var seed = ""
+  transaction:
+    @raw_query("SQLite randomblob id generation") let row = db.one("select lower(hex(randomblob(8))) as id")
+      ?! BadRequest(message="failed to allocate note id")
+    seed = row["id"]
+  return "note-${seed}"

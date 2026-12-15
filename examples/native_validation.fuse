@@ -1,5 +1,11 @@
+type ValidationField:
+  path: String
+  code: String
+  message: String
+
 type std.Error:
   message: String
+  fields: List<ValidationField>
 
 type User:
   id: Id

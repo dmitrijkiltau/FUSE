@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::ast::{
-    Capability, FieldDecl, Item, Program, TypeDecl, TypeDerive, TypeRef, TypeRefKind,
+    Capability, FieldDecl, Ident, Item, Program, TypeDecl, TypeDerive, TypeRef, TypeRefKind,
 };
 use crate::diag::{Diag, Diagnostics};
 use crate::loader::{ModuleId, ModuleRegistry};
@@ -79,6 +79,69 @@ pub fn analyze_registry_with_options(
     registry: &ModuleRegistry,
     options: AnalyzeOptions,
 ) -> (Analysis, Vec<Diag>) {
+    let (analysis, diags, _) = analyze_modules(registry, options);
+    (analysis, diags)
+}
+
+/// Type arguments inferred for one generic call written without them.
+pub(crate) struct InferredTypeArgs {
+    pub module_id: ModuleId,
+    /// Enclosing function, component or `impl` method; empty elsewhere.
+    pub scope: String,
+    pub span: Span,
+    pub type_args: Vec<TypeRef>,
+    /// Set when the callee is a generic `impl` method.
+    pub method: Option<check::MethodTarget>,
+}
+
+/// Inferred type arguments for every generic call where all of them are concrete.
+pub(crate) fn infer_type_args(registry: &ModuleRegistry) -> Vec<InferredTypeArgs> {
+    analyze_modules(registry, AnalyzeOptions::default()).2
+}
+
+fn type_ref_for(ty: &types::Ty, span: Span) -> Option<TypeRef> {
+    use types::Ty;
+    let ident = |name: &str| Ident {
+        name: name.to_string(),
+        span,
+    };
+    let simple = |name: &str| TypeRefKind::Simple(ident(name));
+    let generic = |base: &str, args: &[&Ty]| {
+        let args = args
+            .iter()
+            .map(|arg| type_ref_for(arg, span))
+            .collect::<Option<Vec<_>>>()?;
+        Some(TypeRefKind::Generic {
+            base: ident(base),
+            args,
+        })
+    };
+    let kind = match ty {
+        Ty::Unit => simple("Unit"),
+        Ty::Int => simple("Int"),
+        Ty::Float => simple("Float"),
+        Ty::Bool => simple("Bool"),
+        Ty::String => simple("String"),
+        Ty::Bytes => simple("Bytes"),
+        Ty::Html => simple("Html"),
+        Ty::Id => simple("Id"),
+        Ty::Email => simple("Email"),
+        Ty::Error => simple("Error"),
+        Ty::Struct(name) | Ty::Enum(name) | Ty::Config(name) => simple(name),
+        Ty::List(item) => generic("List", &[item])?,
+        Ty::Map(key, value) => generic("Map", &[key, value])?,
+        Ty::Option(inner) => TypeRefKind::Optional(Box::new(type_ref_for(inner, span)?)),
+        Ty::Refined { base, .. } => return type_ref_for(base, span),
+        _ => return None,
+    };
+    Some(TypeRef { kind, span })
+}
+
+fn analyze_modules(
+    registry: &ModuleRegistry,
+    options: AnalyzeOptions,
+) -> (Analysis, Vec<Diag>, Vec<InferredTypeArgs>) {
+    let mut inferred = Vec::new();
     let mut diags = Diagnostics::default();
     let mut symbols_by_id: std::collections::HashMap<ModuleId, symbols::ModuleSymbols> =
         std::collections::HashMap::new();
@@ -133,6 +196,22 @@ pub fn analyze_registry_with_options(
         );
         checker.check_program(&unit.program);
         used_caps_by_id.insert(*id, checker.used_capabilities().clone());
+        for call in checker.take_inferred_calls() {
+            let type_args: Option<Vec<TypeRef>> = call
+                .type_args
+                .iter()
+                .map(|ty| type_ref_for(ty, call.span))
+                .collect();
+            if let Some(type_args) = type_args {
+                inferred.push(InferredTypeArgs {
+                    module_id: *id,
+                    scope: call.scope,
+                    span: call.span,
+                    type_args,
+                    method: call.method,
+                });
+            }
+        }
     }
     if options.strict_architecture {
         validate_strict_capability_purity(
@@ -160,6 +239,7 @@ pub fn analyze_registry_with_options(
             symbols: root_symbols,
         },
         diags.into_vec(),
+        inferred,
     )
 }
 

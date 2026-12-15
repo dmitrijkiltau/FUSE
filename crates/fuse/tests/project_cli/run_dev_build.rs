@@ -541,7 +541,7 @@ exit 42
 }
 
 #[test]
-fn build_writes_hash_based_meta_v3() {
+fn build_writes_hash_based_meta_v4() {
     let dir = temp_project_dir();
     fs::create_dir_all(&dir).expect("create temp dir");
     fs::write(
@@ -582,7 +582,8 @@ app "Demo":
 
     let meta = read_program_meta(&dir);
 
-    assert_eq!(meta.version, 3, "meta: {meta:?}");
+    assert_eq!(meta.version, 4, "meta: {meta:?}");
+    assert!(meta.entry.ends_with("main.fuse"), "meta: {meta:?}");
     assert!(meta.native_cache_version > 0, "meta: {meta:?}");
     assert!(
         meta.manifest_hash.as_deref().is_some_and(is_hex_sha1),
@@ -998,6 +999,45 @@ version = 2
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "source-lock");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn run_uses_the_cached_build_only_for_the_entry_it_was_built_from() {
+    let dir = temp_project_dir();
+    fs::create_dir_all(&dir).expect("create temp dir");
+    write_basic_manifest_project(&dir, "app \"Demo\":\n  print(\"manifest entry\")\n");
+    fs::write(
+        dir.join("other.fuse"),
+        "app \"Demo\":\n  print(\"other entry\")\n",
+    )
+    .expect("write other.fuse");
+
+    let fuse = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_fuse"))
+            .arg(args[0])
+            .arg("--manifest-path")
+            .arg(&dir)
+            .args(&args[1..])
+            .output()
+            .expect("run fuse");
+        assert!(
+            output.status.success(),
+            "{args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim_end().to_string()
+    };
+
+    fuse(&["build"]);
+    assert_eq!(fuse(&["run"]), "manifest entry");
+    assert_eq!(fuse(&["run", "other.fuse"]), "other entry");
+
+    // Building another file replaces the cache, which a plain run must not pick up.
+    fuse(&["build", "other.fuse"]);
+    assert_eq!(fuse(&["run", "other.fuse"]), "other entry");
+    assert_eq!(fuse(&["run"]), "manifest entry");
 
     let _ = fs::remove_dir_all(&dir);
 }

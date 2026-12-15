@@ -82,6 +82,9 @@ pub(crate) struct IrMeta {
     pub(crate) version: u32,
     #[serde(default)]
     pub(crate) native_cache_version: u32,
+    /// Entry file the program was compiled from.
+    #[serde(default)]
+    pub(crate) entry: String,
     #[serde(default)]
     pub(crate) files: Vec<IrFileMeta>,
     #[serde(default)]

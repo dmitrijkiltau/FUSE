@@ -2122,6 +2122,9 @@ fn serialize_symbol_def(def: &SymbolDef) -> JsonValue {
             .as_deref()
             .map_or(JsonValue::Null, |d| JsonValue::String(d.to_string())),
     );
+    if def.deprecated {
+        m.insert("dep".to_string(), JsonValue::Bool(true));
+    }
     JsonValue::Object(m)
 }
 
@@ -2158,6 +2161,7 @@ fn deserialize_symbol_def(v: &JsonValue) -> Option<SymbolDef> {
         Some(JsonValue::String(s)) => Some(s.clone()),
         _ => None,
     };
+    let deprecated = matches!(m.get("dep"), Some(JsonValue::Bool(true)));
     Some(SymbolDef {
         name,
         span: fusec::span::Span::new(span_start, span_end),
@@ -2165,6 +2169,7 @@ fn deserialize_symbol_def(v: &JsonValue) -> Option<SymbolDef> {
         detail,
         container,
         doc,
+        deprecated,
     })
 }
 

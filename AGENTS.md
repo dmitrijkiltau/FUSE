@@ -1,6 +1,6 @@
-# Project agent instructions
+See @CLAUDE.md for operating rules and context on token-efficient execution.
 
-See `CONTRIBUTING.md` for the full development setup, required checks, and spec sync rules.
+See @CONTRIBUTING.md for the full development setup, required checks, and spec sync rules.
 
 ## AI-specific context
 

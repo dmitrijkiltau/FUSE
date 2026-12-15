@@ -156,6 +156,7 @@ pub struct ServiceRoute {
     pub path: String,
     pub params: Vec<String>,
     pub body_type: Option<TypeRef>,
+    pub form_type: Option<TypeRef>,
     pub ret_type: TypeRef,
     pub handler: String,
 }

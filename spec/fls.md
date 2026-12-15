@@ -31,7 +31,7 @@ Normative terms in this document:
 - Keywords:
   `app, service, at, get, post, put, patch, delete, fn, type, enum, interface, impl, let, var, return, if, else,
   match, for, in, while, transaction, break, continue, requires, import, from, as, config, migration, test,
-  body, and, or, without, spawn, await, box`
+  body, form, and, or, without, spawn, await, box`
 - Literals:
   - integers (`123`)
   - floats (`3.14`)
@@ -164,7 +164,9 @@ TransactionStmt := "transaction" ":" NEWLINE Block
 AppDecl        := "app" StringLit ":" NEWLINE Block
 ServiceDecl    := "service" Ident "at" StringLit ":" NEWLINE INDENT { RouteDecl } DEDENT
 
-RouteDecl      := HttpVerb StringLit [ "body" TypeRef ] "->" TypeRef ":" NEWLINE Block
+RouteDecl      := [ RouteAnnotation ] HttpVerb StringLit [ RoutePayload ] "->" TypeRef ":" NEWLINE Block
+RouteAnnotation := "@no_openapi"
+RoutePayload   := "body" TypeRef | "form" TypeRef
 HttpVerb       := "get" | "post" | "put" | "patch" | "delete"
 
 ConfigDecl     := "config" Ident ":" NEWLINE INDENT { ConfigField } DEDENT
@@ -272,8 +274,8 @@ Notes:
   in JSON diagnostics output.
 - Named call args can use keyword names (`type="button"`, `for="x"`), and named args may omit commas
   when separated by layout (`button(class="x" id="y")` split across lines).
-- In HTML attribute shorthand, `_` in attribute names is normalized to `-`
-  (`aria_label` -> `aria-label`, `data_view` -> `data-view`).
+- In HTML attribute shorthand, `_` in any attribute name is normalized to `-`
+  (`aria_label` -> `aria-label`, `data_view` -> `data-view`, `hx_post` -> `hx-post`).
 - Postfix chains can continue across line breaks when the next token is a postfix continuation
   (`(`, `.`, `[`, `?`, `?!`), so long call/member/index chains can be wrapped line-by-line.
 - Call-site type arguments are supported only for typed query reads and grouped-count projection:
@@ -315,8 +317,11 @@ Notes:
   Slot value types are checked against declarations; mismatches produce `FUSE_SLOT_TYPE_MISMATCH`.
 - At component call sites, `IDENT ":" Expr` lines in the indented body are parsed as slot fills
   (not HTML children). HTML attributes go inside `()`. Slot fill values are evaluated at call time
-  (eagerly), not lazily. Default slot values are injected into the slot map at call time for any
-  slot not provided by the caller.
+  (eagerly), not lazily. A slot that is not provided (or is `null`) takes its default, which is
+  evaluated in the scope of the component's own module when the component runs.
+- Slots may have any type, and each slot is checked against its own declaration.
+- Imported components, referenced by name or as `Module.Component`, accept the same attributes,
+  children, and slot fills as local ones.
 - Calls to imported components require the caller to declare every capability required by the
   callee component's module; missing capabilities produce `FUSE_COMPONENT_CAPABILITY_MISSING`.
 - Component calls outside `app`, `service`, `component`, or `fn ... -> Html` HTML-rendering context produce
@@ -369,7 +374,7 @@ Declarations:
 - `FnDecl { name, type_params, params, ret, where_clause, body, doc }`
 - `ComponentDecl { name, type_params, params, where_clause, body, doc }`; implicit params `attrs: Map<String, String>` and `children: List<Html>` are injected into the body scope alongside any explicit params; the return type is `Html`
 - `ServiceDecl { name, base_path, routes, doc }`
-- `RouteDecl { verb, path, body_type, ret_type, body }`
+- `RouteDecl { verb, path, body_type, form_type, ret_type, body, no_openapi }`
 - `ConfigDecl { name, fields, doc }`
 - `ConfigField { name, ty, value }`
 - `AppDecl { name, body, doc }`
@@ -683,6 +688,41 @@ The `body` keyword introduces the request body type:
 post "/users" body UserCreate -> User:
   ...
 ```
+
+The `form` keyword introduces an `application/x-www-form-urlencoded` request body type:
+
+```fuse
+post "/login" form LoginForm -> Session:
+  return Auth.login(form.username, form.password)
+```
+
+Static semantics for route payload declarations:
+
+- a route may declare at most one payload binder; using both `body` and `form` on the same route
+  produces `FUSE_FORM_BODY_CONFLICT`
+- `body T` and `form T` require `T` to resolve to a declared `type`
+- `form T` binds the identifier `form` inside the route body, analogous to `body` for JSON payloads
+- `form T` is restricted to flat boundary-safe field types: scalar/refined scalar fields and
+  optional forms of those fields are allowed
+- `form T` must not contain nested nominal types, `List` fields, or `Result`-typed fields;
+  violations produce `FUSE_FORM_UNSUPPORTED_TYPE`
+
+`@no_openapi` is a built-in route annotation:
+
+```fuse
+service Notes at "/":
+  @no_openapi
+  get "/notes/row" -> Html:
+    ...
+```
+
+Static semantics for `@no_openapi`:
+
+- it is valid only on route declarations inside a `service` block; other positions produce
+  `FUSE_ANNOTATION_WRONG_CONTEXT`
+- it does not accept arguments; `@no_openapi(...)` produces `FUSE_ANNOTATION_NO_ARGS`
+- annotated routes are otherwise parsed and type-checked normally; the annotation only affects
+  OpenAPI generation/runtime docs UI inclusion, which is defined in `runtime.md`
 
 Binding/encoding/error semantics for routes are runtime behavior and are defined in `runtime.md`.
 

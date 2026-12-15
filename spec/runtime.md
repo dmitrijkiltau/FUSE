@@ -450,6 +450,9 @@ Validation errors are printed as JSON on stderr and usually exit with code 2.
 - route params use `{name: Type}` and must occupy the whole segment
 - params parse with env-like scalar/optional/refined rules
 - `body` introduces a JSON request body bound to `body` in the handler
+- `form` introduces an `application/x-www-form-urlencoded` request body bound to `form` in the handler
+- `form` uses the same declared-`type` boundary validation path as `body`, but the inbound source is a
+  URL-decoded form field map instead of JSON
 
 #### Response
 
@@ -468,6 +471,23 @@ Validation errors are printed as JSON on stderr and usually exit with code 2.
 - route handlers may read inbound headers with `request.header(name)` (case-insensitive)
 - route handlers may read cookie values with `request.cookie(name)`
 - `request.*` and `response.*` primitives are only valid while evaluating an HTTP route handler
+
+#### `form` binding
+
+- `form T` accepts requests only when the inbound `Content-Type` is
+  `application/x-www-form-urlencoded`
+- missing or mismatched content type returns `400` with error code `form_content_type_mismatch`
+- request bodies are URL-decoded using ordinary HTML form rules (`+` for spaces,
+  percent-decoding for escaped bytes)
+- decoded form values enter the same struct-field validation path used by JSON `body` binding
+- required fields that are absent produce the standard `std.Error.Validation` 400 response
+- scalar coercion follows query-parameter rules:
+  - `String`/refined `String` fields consume the decoded string directly
+  - `Int`/refined `Int` fields parse from base-10 strings
+  - `Float`/refined `Float` fields parse from decimal strings
+  - `Bool` fields accept `true` or `false`
+  - `T?` fields decode as `null` when absent, otherwise decode as `T`
+- coercion/validation failures return `400` using the standard `std.Error.Validation` payload
 
 #### Environment knobs
 
@@ -499,6 +519,10 @@ Validation errors are printed as JSON on stderr and usually exit with code 2.
   the standard `internal_error` JSON envelope
 - `fuse dev` configures the built-in OpenAPI UI by default; `fuse run` configures it only when
   `[serve].openapi_ui = true`
+- success responses of routes returning `Html` (or `Html!E`) are described as `text/html` with a
+  string schema; other success responses and all error responses are `application/json`
+- routes annotated with `@no_openapi` are omitted from both generated OpenAPI JSON and the built-in
+  docs UI route listing
 
 #### Observability baseline
 
@@ -582,6 +606,7 @@ See also: [Builtins and runtime subsystems](#builtins-and-runtime-subsystems), [
 - `response.header(name: String, value: String)` appends response headers
 - `response.cookie(name: String, value: String)` appends HTTP-only session cookies
 - `response.delete_cookie(name: String)` emits cookie expiration headers
+- `import Htmx from "std:htmx"` exposes HTMX request/response helpers in route handlers
 - `http.request(method: String, url: String, body?: String, headers?: Map<String, String>, timeout_ms?: Int) -> http.response!http.error`
 - `http.get(url: String, headers?: Map<String, String>, timeout_ms?: Int) -> http.response!http.error`
 - `http.post(url: String, body: String, headers?: Map<String, String>, timeout_ms?: Int) -> http.response!http.error`
@@ -593,7 +618,7 @@ See also: [Builtins and runtime subsystems](#builtins-and-runtime-subsystems), [
 - `time.now() -> Int` returns Unix epoch milliseconds
 - `time.sleep(ms: Int)` blocks the current execution for `ms` milliseconds
 - `time.format(epoch: Int, fmt: String) -> String` formats epoch milliseconds (UTC)
-- `time.parse(text: String, fmt: String) -> Int!Error` parses text to epoch milliseconds
+- `time.parse(text: String, fmt: String) -> Int!Error` parses text to epoch milliseconds; the `Error` value exposes `message: String`
 - `crypto.hash(algo: String, data: Bytes) -> Bytes` supports `sha256` / `sha512`
 - `crypto.hmac(algo: String, key: Bytes, data: Bytes) -> Bytes` supports `sha256` / `sha512`
 - `crypto.random_bytes(n: Int) -> Bytes` returns cryptographically secure random bytes
@@ -659,8 +684,13 @@ Compile-time sugar affecting HTML builtins:
 
 - HTML block syntax (`div(): ...`) lowers to normal calls with explicit attrs + `List<Html>` children
 - bare string literals in HTML blocks lower to `html.text(...)`
+- rendering escapes `&`, `<`, `>`, and `"` in text nodes and attribute values; `html.raw(...)`
+  output is emitted unescaped
+- text inside `script` and `style` elements is not entity-escaped; only `</` is rewritten to `<\/`,
+  so untrusted data must not be interpolated into those elements
 - `if`/`for` child statements in HTML blocks lower to internal list-producing control expressions
 - attribute shorthand (`div(class=expr)`) lowers to attrs maps
+- HTML attribute names normalize `_` to `-` universally before render
 - comma-separated HTML attrs and map-literal HTML attrs are compile-time parser errors
   (`FUSE_HTML_ATTR_COMMA`, `FUSE_HTML_ATTR_MAP`); runtime semantics are unchanged
 - component slot fills (`header: "value"` in the indented call body) lower to a map keyed by slot
@@ -670,6 +700,8 @@ Compile-time sugar affecting HTML builtins:
   `slot` map at call time for any slot not provided by the caller, before the component body executes
 - `slot.Name` inside a component body is equivalent to `slot["Name"]`; if the slot map has no entry for
   `Name` and no default was declared, the result is `null`
+- `hx_*` attributes are ordinary HTML attributes after normalization (`hx_post` -> `hx-post`);
+  the runtime does not apply HTMX-specific validation or transformation to them
 
 ### Compile-time capability requirements
 
@@ -682,6 +714,7 @@ fallback behavior.
 - `http.request/get/post` calls require `requires network`
 - `time.*` calls require `requires time`
 - `crypto.*` calls require `requires crypto`
+- `std:htmx` helpers require `requires network`
 - calls to imported module functions require the caller to declare the callee module's capabilities
 - calls to imported components require the caller to declare the callee component module's capabilities
 - `transaction:` blocks require `requires db`, forbid non-`db` module capabilities, and reject
@@ -692,6 +725,59 @@ fallback behavior.
   - capability purity (no unused declared capabilities)
   - cross-layer import-cycle rejection
   - error-domain isolation across module boundaries
+
+### `std:htmx`
+
+`std:htmx` is a built-in stdlib import for HTMX-oriented request inspection and response header
+emission. It does not introduce a special runtime mode: HTMX flows are ordinary HTTP routes,
+typically returning `Html`.
+
+Import:
+
+```fuse
+requires network
+import Htmx from "std:htmx"
+```
+
+Request inspection functions:
+
+- `Htmx.is_request() -> Bool`
+  - returns `true` when inbound header `HX-Request: true` is present, else `false`
+- `Htmx.is_boosted() -> Bool`
+  - returns `true` when inbound header `HX-Boosted: true` is present, else `false`
+- `Htmx.target() -> String?`
+  - returns the inbound `HX-Target` header value when present
+- `Htmx.trigger_id() -> String?`
+  - returns the inbound `HX-Trigger` header value when present
+- `Htmx.trigger_name() -> String?`
+  - returns the inbound `HX-Trigger-Name` header value when present
+- `Htmx.current_url() -> String?`
+  - returns the inbound `HX-Current-URL` header value when present
+
+Response directive functions:
+
+- `Htmx.trigger(event: String)`
+  - appends `HX-Trigger: <event>`
+- `Htmx.trigger_with(event: String, payload: String)`
+  - if `payload` is valid JSON, appends `HX-Trigger` with that event/payload object form
+  - if `payload` is not valid JSON, the call is a no-op and emits a runtime warning
+- `Htmx.redirect(url: String)`
+  - appends `HX-Redirect: <url>`
+- `Htmx.push_url(url: String)`
+  - appends `HX-Push-Url: <url>`
+- `Htmx.replace_url(url: String)`
+  - appends `HX-Replace-Url: <url>`
+- `Htmx.refresh()`
+  - appends `HX-Refresh: true`
+- `Htmx.retarget(selector: String)`
+  - appends `HX-Retarget: <selector>`
+- `Htmx.reswap(mode: String)`
+  - appends `HX-Reswap: <mode>`
+
+Operational constraints:
+
+- these helpers are only valid in HTTP route-handler execution context
+- semantic analysis enforces this together with `requires network` via `FUSE_HTMX_WRONG_CONTEXT`
 
 ### Database (SQLite only)
 

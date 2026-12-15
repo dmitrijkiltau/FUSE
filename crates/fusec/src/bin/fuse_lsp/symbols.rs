@@ -58,6 +58,7 @@ pub(crate) struct SymbolDef {
     pub(crate) detail: String,
     pub(crate) doc: Option<String>,
     pub(crate) container: Option<String>,
+    pub(crate) deprecated: bool,
 }
 
 pub(crate) struct SymbolRef {
@@ -94,6 +95,7 @@ pub(crate) enum SymbolKind {
     Param,
     Variable,
     Field,
+    Route,
 }
 
 impl SymbolKind {
@@ -113,6 +115,7 @@ impl SymbolKind {
             SymbolKind::Param => 13,
             SymbolKind::Variable => 13,
             SymbolKind::Field => 8,
+            SymbolKind::Route => 6,
         }
     }
 
@@ -132,6 +135,7 @@ impl SymbolKind {
             SymbolKind::Param => 11,
             SymbolKind::Variable => 12,
             SymbolKind::Field => 13,
+            SymbolKind::Route => 14,
         }
     }
 
@@ -151,6 +155,7 @@ impl SymbolKind {
             11 => Some(SymbolKind::Param),
             12 => Some(SymbolKind::Variable),
             13 => Some(SymbolKind::Field),
+            14 => Some(SymbolKind::Route),
             _ => None,
         }
     }
@@ -171,6 +176,7 @@ impl SymbolKind {
             SymbolKind::Param => "Parameter",
             SymbolKind::Variable => "Variable",
             SymbolKind::Field => "Field",
+            SymbolKind::Route => "Route",
         }
     }
 }
@@ -216,6 +222,9 @@ pub(crate) fn collect_qualified_refs(program: &Program) -> Vec<QualifiedNameRef>
                     collect_qualified_type_ref(&route.ret_type, &mut out);
                     if let Some(body) = &route.body_type {
                         collect_qualified_type_ref(body, &mut out);
+                    }
+                    if let Some(form) = &route.form_type {
+                        collect_qualified_type_ref(form, &mut out);
                     }
                     collect_qualified_block(&route.body, &mut out);
                 }
@@ -714,6 +723,7 @@ impl<'a> IndexBuilder<'a> {
                             span: slot.name.span,
                             doc: None,
                             container: Some(decl.name.name.clone()),
+                            deprecated: false,
                         });
                         self.component_slot_defs
                             .insert((decl.name.name.clone(), slot.name.name.clone()), def_id);
@@ -1004,9 +1014,29 @@ impl<'a> IndexBuilder<'a> {
     fn visit_service_decl(&mut self, decl: &ServiceDecl) {
         let container = self.current_container();
         for route in &decl.routes {
+            let verb_str = match route.verb {
+                fusec::ast::HttpVerb::Get => "GET",
+                fusec::ast::HttpVerb::Post => "POST",
+                fusec::ast::HttpVerb::Put => "PUT",
+                fusec::ast::HttpVerb::Patch => "PATCH",
+                fusec::ast::HttpVerb::Delete => "DELETE",
+            };
+            let route_name = format!("{} {}", verb_str, route.path.value);
+            self.defs.push(SymbolDef {
+                name: route_name.clone(),
+                span: route.span,
+                kind: SymbolKind::Route,
+                detail: route_name,
+                doc: None,
+                container: container.clone(),
+                deprecated: route.no_openapi,
+            });
             self.visit_type_ref(&route.ret_type);
             if let Some(body_ty) = &route.body_type {
                 self.visit_type_ref(body_ty);
+            }
+            if let Some(form_ty) = &route.form_type {
+                self.visit_type_ref(form_ty);
             }
             self.enter_scope();
             if let Some(body_ty) = &route.body_type {
@@ -1021,6 +1051,19 @@ impl<'a> IndexBuilder<'a> {
                     container.clone(),
                 );
                 self.insert_local("body", def_id);
+            }
+            if let Some(form_ty) = &route.form_type {
+                let detail = format!("param form: {}", self.type_ref_text(form_ty));
+                let span = route.form_span.unwrap_or(form_ty.span);
+                let def_id = self.define_span_decl_with_container(
+                    span,
+                    "form".to_string(),
+                    SymbolKind::Param,
+                    detail,
+                    None,
+                    container.clone(),
+                );
+                self.insert_local("form", def_id);
             }
             self.visit_block_body(&route.body);
             self.exit_scope();
@@ -1421,6 +1464,7 @@ impl<'a> IndexBuilder<'a> {
             detail,
             doc,
             container,
+            deprecated: false,
         });
         self.globals.insert(ident.name.clone(), def_id);
         def_id
@@ -1465,6 +1509,7 @@ impl<'a> IndexBuilder<'a> {
             detail,
             doc,
             container,
+            deprecated: false,
         });
         def_id
     }
@@ -1486,6 +1531,7 @@ impl<'a> IndexBuilder<'a> {
             detail,
             doc,
             container,
+            deprecated: false,
         });
         def_id
     }

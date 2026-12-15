@@ -1,0 +1,7 @@
+# ---- database row types ----
+
+type NoteRow:
+  id: String
+  title: String
+  content: String
+  author: String

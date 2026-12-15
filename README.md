@@ -221,6 +221,7 @@ The outbound client supports both `http://` and validated `https://` URLs.
 | `fuse deps publish-check` | Check workspace manifest/lock readiness for publish |
 | `fuse migrate` | Run database migrations |
 | `fuse lsp` | Start the language server |
+| `fuse version` / `fuse --version` / `fuse -V` | Print the CLI version |
 
 Global CLI output option:
 

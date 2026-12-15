@@ -277,6 +277,7 @@ pub(crate) struct HostCalls {
     query_params: FuncId,
     json_encode: FuncId,
     json_decode: FuncId,
+    json_is_valid: FuncId,
     html_text: FuncId,
     html_raw: FuncId,
     html_node: FuncId,
@@ -469,6 +470,10 @@ impl JitRuntime {
         builder.symbol(
             "fuse_native_json_decode",
             fuse_native_json_decode as *const u8,
+        );
+        builder.symbol(
+            "fuse_native_json_is_valid",
+            fuse_native_json_is_valid as *const u8,
         );
         builder.symbol("fuse_native_html_text", fuse_native_html_text as *const u8);
         builder.symbol("fuse_native_html_raw", fuse_native_html_raw as *const u8);
@@ -1156,6 +1161,9 @@ impl HostCalls {
         let json_decode = module
             .declare_function("fuse_native_json_decode", Linkage::Import, &builtin_sig)
             .expect("declare json decode hostcall");
+        let json_is_valid = module
+            .declare_function("fuse_native_json_is_valid", Linkage::Import, &builtin_sig)
+            .expect("declare json is_valid hostcall");
         let html_text = module
             .declare_function("fuse_native_html_text", Linkage::Import, &builtin_sig)
             .expect("declare html text hostcall");
@@ -1259,6 +1267,7 @@ impl HostCalls {
             query_params,
             json_encode,
             json_decode,
+            json_is_valid,
             html_text,
             html_raw,
             html_node,
@@ -1776,6 +1785,14 @@ extern "C" fn fuse_native_get_struct_field(
     let Some(struct_value) = heap.get(struct_handle) else {
         return builtin_runtime_error(out, heap, "field lookup failed: invalid struct handle");
     };
+    // Member access on a map reads the key (null when absent), as on the AST backend.
+    if let HeapValue::Map(entries) = struct_value {
+        *out = entries
+            .get(&field)
+            .copied()
+            .unwrap_or_else(NativeValue::null);
+        return 0;
+    }
     let HeapValue::Struct { fields, .. } = struct_value else {
         return builtin_runtime_error(out, heap, "field lookup failed: value is not a struct");
     };
@@ -4152,6 +4169,36 @@ extern "C" fn fuse_native_json_decode(
         return builtin_runtime_error(out, heap, "json.decode result unsupported");
     };
     *out = native;
+    0
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn fuse_native_json_is_valid(
+    heap: *mut NativeHeap,
+    args: *const NativeValue,
+    len: u64,
+    out: *mut NativeValue,
+) -> u8 {
+    let heap = unsafe { heap.as_mut() };
+    let Some(heap) = heap else {
+        return 2;
+    };
+    let Some(out) = (unsafe { out.as_mut() }) else {
+        return 2;
+    };
+    if len == 0 {
+        return builtin_runtime_error(out, heap, "json.is_valid expects a string argument");
+    }
+    let args = unsafe { std::slice::from_raw_parts(args, len as usize) };
+    let heap_ref: &NativeHeap = heap;
+    let Some(value) = args.first().and_then(|arg| arg.to_value(heap_ref)) else {
+        return builtin_runtime_error(out, heap, "json.is_valid expects a string argument");
+    };
+    let text = match value {
+        Value::String(text) => text,
+        _ => return builtin_runtime_error(out, heap, "json.is_valid expects a string argument"),
+    };
+    *out = NativeValue::bool(rt_json::decode(&text).is_ok());
     0
 }
 
@@ -6986,6 +7033,7 @@ fn compile_function<M: Module>(
                                 "query.params" => hostcalls.query_params,
                                 "json.encode" => hostcalls.json_encode,
                                 "json.decode" => hostcalls.json_decode,
+                                "json.is_valid" => hostcalls.json_is_valid,
                                 "html.text" => hostcalls.html_text,
                                 "html.raw" => hostcalls.html_raw,
                                 "html.node" => hostcalls.html_node,
@@ -7928,6 +7976,7 @@ fn block_starts(code: &[Instr]) -> Option<Vec<usize>> {
                     | "query.params"
                     | "json.encode"
                     | "json.decode"
+                    | "json.is_valid"
                     | "html.text"
                     | "html.raw"
                     | "html.node"
@@ -8155,6 +8204,7 @@ fn builtin_result_kind(name: &str) -> JitType {
         "time.now" => JitType::Int,
         "query.count" => JitType::Int,
         "crypto.constant_time_eq" => JitType::Bool,
+        "json.is_valid" => JitType::Bool,
         _ => JitType::Value,
     }
 }
@@ -8512,6 +8562,7 @@ fn analyze_types(
                                 | "query.params"
                                 | "json.encode"
                                 | "json.decode"
+                                | "json.is_valid"
                                 | "html.text"
                                 | "html.raw"
                                 | "html.node"

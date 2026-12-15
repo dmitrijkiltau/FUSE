@@ -249,9 +249,13 @@ pub struct RouteDecl {
     pub path: StringLit,
     pub body_type: Option<TypeRef>,
     pub body_span: Option<Span>,
+    pub form_type: Option<TypeRef>,
+    pub form_span: Option<Span>,
     pub ret_type: TypeRef,
     pub body: Block,
     pub span: Span,
+    #[serde(default)]
+    pub no_openapi: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

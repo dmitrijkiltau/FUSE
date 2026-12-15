@@ -2,6 +2,55 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.3.0] - 2026-12-15
+
+### Added
+
+- `form T` route clause: binds `application/x-www-form-urlencoded` request bodies to a declared
+  type, with the same boundary validation as `body` and the corresponding OpenAPI `requestBody`.
+  Other content types return `400 form_content_type_mismatch`.
+  - diagnostics: `FUSE_FORM_UNSUPPORTED_TYPE`, `FUSE_FORM_BODY_CONFLICT`
+- `std:htmx` stdlib module: `HX-*` request inspection and response directive functions.
+  - diagnostic: `FUSE_HTMX_WRONG_CONTEXT`
+- `@no_openapi` route annotation: excludes a route from OpenAPI output and the built-in UI.
+  - diagnostics: `FUSE_ANNOTATION_WRONG_CONTEXT`, `FUSE_ANNOTATION_NO_ARGS`
+- LSP support for the v1.3 surfaces, including `form` type completion and hover, `Htmx.*` and
+  `hx_*` attribute completion, and a quick fix for `form`/`body` conflicts.
+- `guides/htmx.md` and the `examples/notes-htmx/` reference application.
+- `fuse version`, `fuse --version`, and `fuse -V` print the CLI version.
+
+### Security
+
+- HTML rendering now escapes text nodes and attribute values. Earlier releases wrote them verbatim,
+  so user input rendered through `html.text(...)` or an attribute could inject markup and scripts.
+
+### Fixed
+
+- Imported components now run. Calls by name or as `Module.Component` accept attributes, children,
+  and slot fills; previously most such calls passed `check` and failed at runtime.
+- Component slots now work on the native backend (previously `unknown identifier slot`).
+- Non-`String` slot types, such as `Html`, now type-check.
+- Type mismatches are now reported for slots that have a default (`FUSE_SLOT_TYPE_MISMATCH`).
+- `fuse openapi` describes `Html` route responses as `text/html` instead of `application/json`.
+- `fuse run` on the native backend no longer runs a cached build of a different entry file. Passing
+  a file inside a package, or running after `fuse build <file>`, could execute the wrong program.
+- Generic components (`component Name<T>`) now run.
+- Generic functions and components now run when type arguments are inferred, and when the type
+  arguments are declared in a different module than the generic.
+- Interface method calls on a component's parameters and slots now run.
+- Generic `impl` methods (`fn name<T>` inside an `impl` block) now run.
+- `check` now reports errors inside the arguments of builtin calls such as `print(...)`.
+- Member access on a map now works on the native backend, matching the AST backend.
+- `fuse build --aot` / `--release` link again with Cargo releases that place libraries under
+  `target/<profile>/build/` instead of `target/<profile>/deps/`.
+
+### Migration
+
+- If a program passed markup or HTML entities to `html.text(...)`, a bare HTML-block string, or an
+  attribute value, it now renders literally. Use `html.raw(...)` for trusted markup.
+- A wrong-typed value passed to a slot that has a default now fails `check`.
+- Type errors inside builtin call arguments, previously ignored, now fail `check`.
+
 ## [1.2.0] - 2026-03-29
 
 ### Added

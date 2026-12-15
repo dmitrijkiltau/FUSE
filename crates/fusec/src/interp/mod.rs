@@ -13,9 +13,10 @@ use fuse_rt::{
     validate as rt_validate,
 };
 
+use crate::frontend::component::component_fn_decl;
 use crate::ast::{
-    AppDecl, BinaryOp, Block, ComponentDecl, ConfigDecl, EnumDecl, Expr, ExprKind, FnDecl,
-    HttpVerb, Ident, InterpPart, Item, Literal, MigrationDecl, Param, Pattern, PatternField,
+    AppDecl, BinaryOp, Block, ConfigDecl, EnumDecl, Expr, ExprKind, FnDecl,
+    HttpVerb, Ident, InterpPart, Item, Literal, MigrationDecl, Pattern, PatternField,
     PatternKind, Program, RouteDecl, ServiceDecl, Stmt, StmtKind, StructField, TestDecl, TypeDecl,
     TypeRef, TypeRefKind, UnaryOp,
 };
@@ -97,9 +98,8 @@ impl HtmlNode {
 
     fn render_into(&self, out: &mut String) {
         match self {
-            HtmlNode::Text(text) | HtmlNode::Raw(text) => {
-                out.push_str(text);
-            }
+            HtmlNode::Text(text) => escape_html_into(out, text),
+            HtmlNode::Raw(text) => out.push_str(text),
             HtmlNode::Element {
                 tag,
                 attrs,
@@ -113,17 +113,38 @@ impl HtmlNode {
                     out.push(' ');
                     out.push_str(key);
                     out.push_str("=\"");
-                    out.push_str(value);
+                    escape_html_into(out, value);
                     out.push('"');
                 }
                 out.push('>');
+                let raw_text =
+                    tag.eq_ignore_ascii_case("script") || tag.eq_ignore_ascii_case("style");
                 for child in children {
-                    child.render_into(out);
+                    match child {
+                        // Entities are not decoded inside raw-text elements, so only
+                        // stop the text from closing the element early.
+                        HtmlNode::Text(text) if raw_text => {
+                            out.push_str(&text.replace("</", "<\\/"));
+                        }
+                        _ => child.render_into(out),
+                    }
                 }
                 out.push_str("</");
                 out.push_str(tag);
                 out.push('>');
             }
+        }
+    }
+}
+
+fn escape_html_into(out: &mut String, text: &str) {
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
         }
     }
 }
@@ -752,7 +773,7 @@ impl Interpreter {
                     functions
                         .entry(0)
                         .or_default()
-                        .insert(decl.name.name.clone(), component_decl_to_fn(decl));
+                        .insert(decl.name.name.clone(), component_fn_decl(decl));
                 }
                 Item::App(app) => {
                     apps.push(app.clone());
@@ -833,7 +854,7 @@ impl Interpreter {
                         functions
                             .entry(*id)
                             .or_default()
-                            .insert(decl.name.name.clone(), component_decl_to_fn(decl));
+                            .insert(decl.name.name.clone(), component_fn_decl(decl));
                     }
                     Item::App(app) => {
                         apps.push(app.clone());
@@ -2115,6 +2136,17 @@ impl Interpreter {
                 let json = rt_json::decode(&text)
                     .map_err(|msg| ExecError::Runtime(format!("invalid json: {msg}")))?;
                 Ok(self.json_to_value(&json))
+            }
+            "json.is_valid" => {
+                let text = match args.get(0) {
+                    Some(Value::String(text)) => text.clone(),
+                    _ => {
+                        return Err(ExecError::Runtime(
+                            "json.is_valid expects a string argument".to_string(),
+                        ));
+                    }
+                };
+                Ok(Value::Bool(rt_json::decode(&text).is_ok()))
             }
             "http.request" | "http.get" | "http.post" => {
                 let builtin = match name {
@@ -4247,7 +4279,7 @@ impl Interpreter {
                 _ => Err(ExecError::Runtime(format!("unknown db method {field}"))),
             },
             Value::Builtin(name) if name == "json" => match field {
-                "encode" | "decode" => Ok(Value::Builtin(format!("json.{field}"))),
+                "encode" | "decode" | "is_valid" => Ok(Value::Builtin(format!("json.{field}"))),
                 _ => Err(ExecError::Runtime(format!("unknown json method {field}"))),
             },
             Value::Builtin(name) if name == "html" => match field {
@@ -4356,7 +4388,9 @@ impl Interpreter {
         }
         if let ExprKind::Ident(module_ident) = &base.kind {
             if let Some(module) = module_map.and_then(|map| map.get(&module_ident.name)) {
-                if module.exports.functions.contains(field) {
+                if module.exports.functions.contains(field)
+                    || module.exports.components.contains(field)
+                {
                     return Ok(Some(Value::Function(FunctionRef {
                         module_id: module.id,
                         name: field.to_string(),
@@ -5642,66 +5676,6 @@ fn normalize_openapi_ui_path(raw: &str) -> String {
 /// Synthesise a `FnDecl` from a `ComponentDecl`, binding the implicit
 /// `attrs: Map<String, String>` and `children: List<Html>` parameters and
 /// an `Html` return type.
-fn component_decl_to_fn(decl: &ComponentDecl) -> FnDecl {
-    let span = decl.span;
-    let mk_ident = |name: &str| Ident {
-        name: name.to_string(),
-        span,
-    };
-    let mk_simple = |name: &str| TypeRef {
-        kind: TypeRefKind::Simple(mk_ident(name)),
-        span,
-    };
-    let mk_generic = |base: &str, args: Vec<TypeRef>| TypeRef {
-        kind: TypeRefKind::Generic {
-            base: mk_ident(base),
-            args,
-        },
-        span,
-    };
-    let attrs_param = Param {
-        name: mk_ident("attrs"),
-        ty: mk_generic("Map", vec![mk_simple("String"), mk_simple("String")]),
-        default: Some(Expr {
-            kind: ExprKind::MapLit(Vec::new()),
-            span,
-        }),
-        span,
-    };
-    let children_param = Param {
-        name: mk_ident("children"),
-        ty: mk_generic("List", vec![mk_simple("Html")]),
-        default: Some(Expr {
-            kind: ExprKind::ListLit(Vec::new()),
-            span,
-        }),
-        span,
-    };
-    let slot_param = Param {
-        name: mk_ident("slot"),
-        ty: mk_generic("Map", vec![mk_simple("String"), mk_simple("String")]),
-        default: Some(Expr {
-            kind: ExprKind::MapLit(Vec::new()),
-            span,
-        }),
-        span,
-    };
-    let mut params = decl.params.clone();
-    params.push(attrs_param);
-    params.push(children_param);
-    params.push(slot_param);
-    FnDecl {
-        name: decl.name.clone(),
-        type_params: decl.type_params.clone(),
-        params,
-        ret: Some(mk_simple("Html")),
-        where_clause: decl.where_clause.clone(),
-        body: decl.body.clone(),
-        doc: decl.doc.clone(),
-        span,
-    }
-}
-
 /// Collect HTML child nodes from a list value, supporting:
 /// - `Html` items: added directly
 /// - `String` items: coerced to `HtmlNode::Text`

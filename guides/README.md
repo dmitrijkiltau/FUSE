@@ -7,6 +7,7 @@ GitHub-readable guide surface for FUSE.
 - [Onboarding](onboarding.md)
 - [Boundary Contracts](boundary-contracts.md)
 - [Developer Reference](reference.md)
+- [HTMX Guide](htmx.md)
 - [Migration: 0.8.x -> 0.9.0](migrations/0.8-to-0.9.md)
 - [Migration: 0.9.x -> 1.0.0](migrations/0.9-to-1.0.md)
 

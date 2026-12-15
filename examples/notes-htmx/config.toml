@@ -1,0 +1,2 @@
+[App]
+dbUrl = "sqlite://notes-htmx.db"

@@ -1,0 +1,48 @@
+# htmx_directives.fuse — used by htmx_module runtime tests (directive functions)
+
+requires network
+
+import Htmx from "std:htmx"
+
+config App:
+  port: Int = 3000
+
+service HtmxDirectives at "/directives":
+  get "/trigger" -> String:
+    Htmx.trigger("note:created")
+    return "ok"
+
+  get "/trigger_with_valid" -> String:
+    Htmx.trigger_with("note:created", "{\"id\": 1}")
+    return "ok"
+
+  get "/trigger_with_invalid" -> String:
+    Htmx.trigger_with("note:created", "not-json")
+    return "ok"
+
+  get "/redirect" -> String:
+    Htmx.redirect("/home")
+    return "ok"
+
+  get "/push_url" -> String:
+    Htmx.push_url("/notes/1")
+    return "ok"
+
+  get "/replace_url" -> String:
+    Htmx.replace_url("/notes/1")
+    return "ok"
+
+  get "/refresh" -> String:
+    Htmx.refresh()
+    return "ok"
+
+  get "/retarget" -> String:
+    Htmx.retarget("#main-content")
+    return "ok"
+
+  get "/reswap" -> String:
+    Htmx.reswap("outerHTML")
+    return "ok"
+
+app "htmx_directives":
+  serve(App.port)

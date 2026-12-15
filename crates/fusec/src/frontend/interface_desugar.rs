@@ -253,6 +253,8 @@ struct InterfaceRewriter<'a> {
     synth_index: &'a SyntheticIndex,
     scopes: Vec<HashMap<String, Ty>>,
     current_self_type: Option<Ty>,
+    /// Declared slot types of the component being rewritten.
+    slot_types: HashMap<String, Ty>,
 }
 
 impl<'a> InterfaceRewriter<'a> {
@@ -275,6 +277,7 @@ impl<'a> InterfaceRewriter<'a> {
             synth_index,
             scopes: vec![HashMap::new()],
             current_self_type: None,
+            slot_types: HashMap::new(),
         }
     }
 
@@ -328,7 +331,24 @@ impl<'a> InterfaceRewriter<'a> {
             Ty::Map(Box::new(Ty::String), Box::new(Ty::String)),
         );
         self.bind_local("children", Ty::List(Box::new(Ty::Html)));
+        for param in &mut decl.params {
+            if let Some(default) = &mut param.default {
+                self.rewrite_expr(default);
+            }
+            let param_ty = self.resolve_type_ref(&param.ty);
+            self.bind_local(&param.name.name, param_ty);
+        }
+        for slot in &mut decl.slots {
+            if let Some(default) = &mut slot.default {
+                self.rewrite_expr(default);
+            }
+            if let Some(ty) = &slot.ty {
+                let slot_ty = self.resolve_type_ref(ty);
+                self.slot_types.insert(slot.name.name.clone(), slot_ty);
+            }
+        }
         self.rewrite_block(&mut decl.body);
+        self.slot_types.clear();
         self.scopes.pop();
     }
 
@@ -772,6 +792,17 @@ impl<'a> InterfaceRewriter<'a> {
     }
 
     fn resolve_member(&self, base: &Expr, name: &Ident, is_optional: bool) -> MemberResolution {
+        // `slot.name` has the slot's declared type.
+        if let ExprKind::Ident(ident) = &base.kind {
+            if ident.name == "slot" && self.lookup_local("slot").is_none() {
+                if let Some(ty) = self.slot_types.get(&name.name) {
+                    return MemberResolution {
+                        ty: ty.clone(),
+                        synthetic: None,
+                    };
+                }
+            }
+        }
         let (base_ty, associated_receiver) = self.member_base(base);
         let mut inner = self.unbox_transparent(base_ty);
         if is_optional {
