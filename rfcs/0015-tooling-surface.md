@@ -24,7 +24,8 @@ walk its characters, and report a result with an exit code:
 | `process.exit` | `(code: Int)` | none (statically restricted) |
 
 It also defines `?[` out-of-bounds behavior for lists, sets a required performance gate for list
-operations, and lists conformance fixes (AST/native divergences and guide/runtime mismatches).
+operations, allows `List<T> + List<T>` in the type checker, and lists conformance fixes
+(AST/native divergences and guide/runtime mismatches).
 
 ## Motivation
 
@@ -44,7 +45,7 @@ The divergences F1–F3 found by the same probes were fixed afterwards (section 
 | `fs.read("x")` | fails: unknown identifier `fs` |
 | `"a" < "b"` | fails: strings have no ordering |
 | `input()` at end of stdin | fatal `input requires stdin data in non-interactive mode` |
-| `xs + [x]`, `s + "x"`, `==` on strings | work |
+| `xs + [x]`, `s + "x"`, `==` on strings | work under `run`; `check` and `build` rejected `xs + [x]` (section 3) |
 | character classification with a `Map<String, Bool>` literal | works |
 | recursive `enum Expr` with `Add(Expr, Expr)` and `match` | works |
 | `-- --path=x --verbose` bound to `fn main(path: String, verbose: Bool = false)` | works |
@@ -92,21 +93,26 @@ Reasons: (a) probing shows builtin/user-declaration shadowing already diverges b
   builtin; no interface or generic machinery is involved.
 - All five are pure and need no capability.
 
-### 3. List performance gate
+### 3. List concatenation and performance gate
 
-No new API, but the primitives above are not usable for tooling at current list costs (Appendix C:
-scan time grows quadratically, and native memory reaches 8.5 GB at 8,000 elements).
+Type rule: `List<T> + List<T>` is valid and yields `List<T>`, with element types unified as in a
+list literal. `fuse run` already executed it, but `check` and `build` (including AOT) rejected it
+with `binary operator requires numeric types`, so no checked program could grow a list. It is the
+only way to append; no `list.push` is added.
+
+No new API, but the primitives above were not usable for tooling at the list costs measured in
+Appendix C (scan time grew quadratically, and native memory reached 8.5 GB at 8,000 elements).
 For scale, `lexer.rs` is about 16,700 bytes.
 
-Required before the surface ships, on release builds of both AST and native:
+Required on release builds of both AST and native:
 
 - a program that builds a 20,000-element list with `xs = xs + [e]`, passes it to a function and
   reads every element by index completes within 2 s and 256 MB peak memory.
 
-The thresholds are proposed, not derived from a benchmark of an improved implementation. Meeting
-them likely needs amortized O(1) append on an unaliased `var`, no full-list copy on read or call,
-and reclaimed native memory. The cause of the current cost has not been traced. Any optimization
-must leave observable list semantics unchanged.
+The cause was full-list copies: both backends copied on read and call, and native also kept a full
+copy from every append. Lists now share storage between versions, with observable list semantics
+unchanged. Measured on the program above: 0.06 s and 12 MB (AST), 0.01 s and 20 MB (native).
+`scripts/list_scaling_gate.sh` enforces the budget in `release_smoke.sh`.
 
 ### 4. `?[` out-of-bounds semantics
 
@@ -180,8 +186,8 @@ reproducers are in Appendix A.
 |---|---|
 | Strengthens CLI/HTTP boundary-centric development? | Yes: file access is a typed, capability-gated boundary with a declared error domain; exit codes make CLI contracts explicit. |
 | Preserves deterministic cross-backend semantics? | Yes, by design; every surface gets AST/native/AOT parity tests. File results depend only on the OS. |
-| Specifiable without hidden behavior? | Yes: no implicit conversions, no syntax beyond one capability name. |
-| Keeps the language equally small? | Eight functions, four namespaces, one capability value. |
+| Specifiable without hidden behavior? | Yes: no implicit conversions, no syntax beyond one capability name; the `+` rule reuses list-literal unification. |
+| Keeps the language equally small? | Eight functions, four namespaces, one capability value, one operand pair for `+`. |
 | Compatible with the "Will Not Do" list? | Yes: checked against the full list (as amended by RFC 0016); no conflict. |
 
 ### 9. CI gate duration
@@ -214,10 +220,15 @@ Changes, in both `pre-release-gate.yml` and `reliability-repeat.yml`:
 2. Set `cache-on-failure: true` on the `Swatinem/rust-cache` step.
 3. Add a `schedule` trigger (twice a week) so `main` keeps a cache that pull requests can restore.
 
-Cold runs after the change (2026-12-15, `ubuntu-24.04`, no cache): Pre-release Gate 4m19s,
-Reliability Repeat 3m26s. Warm runs are not yet measured. Accept the change after one cold and one warm run of each
-workflow are compared with the table above. No gate is removed or weakened. If warm runs are still
-too slow, look at `aot_parity_lock` next.
+Measured after the change (`ubuntu-24.04`):
+
+| Workflow | Warm cache | No cache |
+|---|---|---|
+| Pre-release Gate | 3m24s (was 4m14s) | 4m19s (was 7m15s and 8m47s) |
+| Reliability Repeat | 1m48s (was 2m37s) | 3m26s (was 7m48s) |
+
+Accepted: one cold and one warm run of each workflow were compared, and all four are faster. No
+gate was removed or weakened. If warm runs are still too slow, look at `aot_parity_lock` next.
 
 ## Alternatives considered
 
@@ -241,6 +252,7 @@ Additive, targeting `1.4.0` together with the conformance fixes (`1.3.0` is the 
 | `x?[i]` on lists | out-of-bounds yields `null` (option A) | none for programs that run today |
 | F1–F3 | native behavior corrected | none |
 | List performance | faster, less memory; semantics unchanged | none |
+| `List<T> + List<T>` | accepted by `check` and `build` | none; only relaxes a diagnostic |
 
 Not yet verified: user-declared functions or types named `text`, `list`, `fs` or `process`.
 Required before acceptance (see Test plan, `namespace_collision`).
@@ -251,6 +263,8 @@ New migration note: `guides/migrations/1.3-to-1.4.md` ("no source migration requ
 
 - `text_sema`, `text_runtime`: arity/type errors, empty string, multi-byte scalars, `slice`
   bounds, `byte_len` on multi-byte scalars, `runtime_range_error`.
+- `sema_golden`: `list_concatenation_*` for accepted pairs, incompatible element types and other
+  arithmetic on lists.
 - `list_scaling_gate`: the section 3 program, checked for time and peak memory on AST and native
   release builds (a script like `scripts/check_lsp_latency_slo.sh`).
 - `list_len_runtime`: empty list, nested lists, parity.
@@ -270,7 +284,7 @@ New migration note: `guides/migrations/1.3-to-1.4.md` ("no source migration requ
 
 ## Documentation updates
 
-`spec/fls.md` (capability grammar), `spec/runtime.md` (builtins, `fs`, `exit`, `?[`),
+`spec/fls.md` (capability grammar, `+` operator), `spec/runtime.md` (builtins, `fs`, `exit`, `?[`),
 `guides/reference.md` (builtin tables, correct or implement R4/R5), `README.md` (capability
 list), `governance/scope.md` (add this work to the post-`1.3.0` priorities),
 `governance/EXTENSIBILITY_BOUNDARIES.md` (§2 note), `CHANGELOG.md`,
@@ -291,9 +305,9 @@ list), `governance/scope.md` (add this work to the post-`1.3.0` priorities),
 
 All in `1.4.0`, in this order:
 
-0. CI gate changes (section 9). Committed on `1.4.0`; savings not yet measured.
+0. Done (`9290c16`): CI gate changes (section 9); warm and cold runs measured.
 1. Done (`9290c16`): F1–F3 with regression tests.
-2. List performance gate (section 3).
+2. Done: list performance gate (`c89134b`) and the `List<T> + List<T>` type rule (section 3).
 3. Sections 2 and 4–6, `?[` decision, docs, migration note, acceptance example.
 
 Then the bootstrap RFC builds on the released surface, starting with a FUSE lexer compared token by
@@ -320,6 +334,7 @@ AST/native/AOT.
   corrected the bootstrap RFC number; limited evidence to probes run on `1.4.0`
 - 2026-12-15: Added section 9 (CI gate duration)
 - 2026-12-16: F1–F3 marked fixed; noted the `null ?!` form (open question 3); charter aligned by RFC 0016
+- 2026-12-16: Added the `List<T> + List<T>` type rule; recorded list gate and CI results
 
 ## Appendix A: Reproducers (`1.4.0` at `1b94ed5`; both backends unless noted)
 

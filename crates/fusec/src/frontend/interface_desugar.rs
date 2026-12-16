@@ -1267,6 +1267,14 @@ impl<'a> InterfaceRewriter<'a> {
     fn binary_ty(&self, op: &crate::ast::BinaryOp, left: &Ty, right: &Ty) -> Ty {
         match op {
             crate::ast::BinaryOp::Add => match (left, right) {
+                (Ty::List(left_elem), Ty::List(right_elem)) => {
+                    let elem = if matches!(**left_elem, Ty::Unknown) {
+                        right_elem
+                    } else {
+                        left_elem
+                    };
+                    Ty::List(elem.clone())
+                }
                 (Ty::String, _) | (_, Ty::String) => Ty::String,
                 (Ty::Float, _) | (_, Ty::Float) => Ty::Float,
                 (Ty::Int, Ty::Int) => Ty::Int,

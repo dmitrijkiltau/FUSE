@@ -1175,3 +1175,61 @@ fn foo():
         "expected annotation inside transaction to suppress warning, got: {codes:?}"
     );
 }
+
+#[test]
+fn list_concatenation_type_checks() {
+    let src = r#"
+type Token:
+  text: String
+
+fn push(tokens: List<Token>, token: Token) -> List<Token>:
+  return tokens + [token]
+
+fn optional(xs: List<Int>) -> List<Int?>:
+  return xs + [null]
+
+fn build() -> List<String>:
+  var cs: List<String> = []
+  cs = cs + ["a"]
+  cs = [] + cs + []
+  return cs
+"#;
+    assert_diags(src, &[]);
+}
+
+#[test]
+fn list_concatenation_rejects_incompatible_element_types() {
+    let src = r#"
+fn main():
+  let xs = [1] + ["a"]
+"#;
+    assert_diags(src, &["Error: incompatible types"]);
+}
+
+#[test]
+fn list_concatenation_result_keeps_its_element_type() {
+    let src = r#"
+fn bad(xs: List<Int>) -> List<String>:
+  return xs + [1]
+"#;
+    assert_diags(
+        src,
+        &["Error: type mismatch: expected List<String>, found List<Int>"],
+    );
+}
+
+#[test]
+fn list_arithmetic_other_than_concatenation_is_rejected() {
+    let src = r#"
+fn main():
+  let xs = [1] - [1]
+  let ys = [1] + 1
+"#;
+    assert_diags(
+        src,
+        &[
+            "Error: binary operator requires numeric types",
+            "Error: binary operator requires numeric types",
+        ],
+    );
+}

@@ -483,6 +483,16 @@ Constraint forms:
 - function parameter types are required
 - function return type is optional
 
+### `+` operator
+
+`+` is defined for these operand pairs; other pairs are invalid:
+
+- numeric pairs (`Int`, `Float`): addition; the result is `Float` if either operand is `Float`.
+- pairs where either operand is `String`: concatenation into a `String`.
+- `List<T> + List<T>`: a new list holding the left elements followed by the right elements.
+  Neither operand changes. Element types are unified as in a list literal, so `[]` takes the other
+  operand's element type and incompatible element types are invalid.
+
 ### Comparison operators
 
 - Equality operators (`==`, `!=`) are defined for same-typed scalar pairs:

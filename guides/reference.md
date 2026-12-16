@@ -389,6 +389,17 @@ map["k"]  = "v"              # insert or overwrite
 let safe = items?[0]         # null if out of bounds (optional index)
 ```
 
+### List concatenation
+
+`a + b` on two lists of the same element type returns a new list. There is no `push`; append with a
+one-element list.
+
+```fuse
+var names: List<String> = []
+names = names + ["ada"]      # amortized O(1) when assigned back to the same `var`
+let all = names + ["grace"]  # `names` is unchanged
+```
+
 ---
 
 ## Functions

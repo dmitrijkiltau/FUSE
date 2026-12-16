@@ -12,6 +12,7 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- `fuse check` and `fuse build` accept `List<T> + List<T>`, which `fuse run` already executed.
 - Native backend: `break` and `continue` inside a `match` arm or `if` branch in a loop no longer
   fail to compile.
 - Native backend: functions returning a result type now yield `Ok`/`Err` values to the calling

@@ -4928,6 +4928,12 @@ impl<'a> Checker<'a> {
                     } else {
                         Ty::Int
                     }
+                } else if let (Add, Ty::List(left_elem), Ty::List(right_elem)) = (op, &left, &right)
+                {
+                    // Element compatibility follows list literals.
+                    let elem =
+                        self.unify_types(span, (**left_elem).clone(), (**right_elem).clone());
+                    Ty::List(Box::new(elem))
                 } else if matches!(*op, Add)
                     && (matches!(left, Ty::String) || matches!(right, Ty::String))
                 {
