@@ -17,7 +17,7 @@ use cranelift_object::{ObjectBuilder, ObjectModule};
 
 use crate::ast::{BinaryOp, Expr, Literal, PatternKind, TypeRef, TypeRefKind};
 use crate::db::{DEFAULT_DB_POOL_SIZE, parse_db_pool_size, parse_db_pool_size_value};
-use crate::interp::{HtmlNode, Value};
+use crate::interp::{DYNAMIC_OPS, DynamicOp, HtmlNode, Interpreter, Value};
 use crate::ir::{CallKind, Const, Function, Instr, Program as IrProgram};
 use crate::native::value::{
     HeapValue, NativeHeap, NativeIterator, NativeList, NativeTag, NativeValue, TaskResultValue,
@@ -30,6 +30,7 @@ use crate::refinement::{
 use fuse_rt::{config as rt_config, json as rt_json, validate as rt_validate};
 
 use super::{NativeVm, is_result_type};
+use crate::runtime_tooling;
 
 type EntryFn = unsafe extern "C" fn(*const NativeValue, *mut NativeValue, *mut NativeHeap) -> u8;
 
@@ -222,6 +223,9 @@ pub(crate) struct HostCalls {
     interp_string: FuncId,
     bang: FuncId,
     tx_active: FuncId,
+    dynamic_op: FuncId,
+    /// Builtins that share one hostcall shape, keyed by builtin name.
+    tooling: HashMap<&'static str, FuncId>,
     wrap_result: FuncId,
     iter_init: FuncId,
     iter_next: FuncId,
@@ -365,6 +369,13 @@ impl JitRuntime {
         builder.symbol(
             "fuse_native_spawn_async",
             fuse_native_spawn_async as *const u8,
+        );
+        for (_, symbol, hostcall) in TOOLING_HOSTCALLS {
+            builder.symbol(symbol, hostcall as *const u8);
+        }
+        builder.symbol(
+            "fuse_native_dynamic_op",
+            fuse_native_dynamic_op as *const u8,
         );
         builder.symbol("fuse_native_add", fuse_native_add as *const u8);
         builder.symbol("fuse_native_eq", fuse_native_eq as *const u8);
@@ -956,6 +967,18 @@ impl HostCalls {
         builtin_sig.params.push(AbiParam::new(types::I64));
         builtin_sig.params.push(AbiParam::new(pointer_ty));
         builtin_sig.returns.push(AbiParam::new(types::I8));
+        let tooling = TOOLING_HOSTCALLS
+            .iter()
+            .map(|(name, symbol, _)| {
+                let id = module
+                    .declare_function(symbol, Linkage::Import, &builtin_sig)
+                    .expect("declare tooling builtin hostcall");
+                (*name, id)
+            })
+            .collect();
+        let dynamic_op = module
+            .declare_function("fuse_native_dynamic_op", Linkage::Import, &builtin_sig)
+            .expect("declare dynamic op hostcall");
         let add = module
             .declare_function("fuse_native_add", Linkage::Import, &builtin_sig)
             .expect("declare add hostcall");
@@ -1253,6 +1276,8 @@ impl HostCalls {
             interp_string,
             bang,
             tx_active,
+            dynamic_op,
+            tooling,
             wrap_result,
             iter_init,
             iter_next,
@@ -2456,6 +2481,107 @@ extern "C" fn fuse_native_bang(
             0
         }
     }
+}
+
+type ToolingHostcall =
+    extern "C" fn(*mut NativeHeap, *const NativeValue, u64, *mut NativeValue) -> u8;
+
+fn is_tooling_builtin(name: &str) -> bool {
+    TOOLING_HOSTCALLS
+        .iter()
+        .any(|(builtin, ..)| *builtin == name)
+}
+
+/// One exported symbol per builtin (AOT links by symbol name), all sharing one body.
+macro_rules! tooling_hostcalls {
+    ($($builtin:expr => $symbol:ident),* $(,)?) => {
+        $(
+            #[unsafe(no_mangle)]
+            extern "C" fn $symbol(
+                heap: *mut NativeHeap,
+                args: *const NativeValue,
+                len: u64,
+                out: *mut NativeValue,
+            ) -> u8 {
+                tooling_hostcall($builtin, heap, args, len, out)
+            }
+        )*
+        const TOOLING_HOSTCALLS: [(&str, &str, ToolingHostcall); 9] = [
+            $(($builtin, stringify!($symbol), $symbol)),*
+        ];
+    };
+}
+
+tooling_hostcalls! {
+    "text.len" => fuse_native_text_len,
+    "text.byte_len" => fuse_native_text_byte_len,
+    "text.chars" => fuse_native_text_chars,
+    "text.slice" => fuse_native_text_slice,
+    "list.len" => fuse_native_list_len,
+    "fs.read" => fuse_native_fs_read,
+    "fs.write" => fuse_native_fs_write,
+    "process.exit" => fuse_native_process_exit,
+    "index.optional" => fuse_native_index_optional,
+}
+
+fn tooling_hostcall(
+    name: &str,
+    heap: *mut NativeHeap,
+    args: *const NativeValue,
+    len: u64,
+    out: *mut NativeValue,
+) -> u8 {
+    let heap = unsafe { heap.as_mut() };
+    let Some(heap) = heap else {
+        return 2;
+    };
+    let Some(out) = (unsafe { out.as_mut() }) else {
+        return 2;
+    };
+    let args = if len == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(args, len as usize) }
+    };
+    // These two work on list handles: converting the list would make them O(n).
+    match (name, args) {
+        ("list.len", [list]) => {
+            if let Some(list) = native_list(heap, *list) {
+                *out = NativeValue::int(list.len() as i64);
+                return 0;
+            }
+        }
+        (runtime_tooling::OPTIONAL_INDEX, [base, index]) => {
+            if let Some(list) = native_list(heap, *base) {
+                if index.tag == NativeTag::Int {
+                    *out = usize::try_from(index.payload as i64)
+                        .ok()
+                        .and_then(|idx| list.get(idx))
+                        .unwrap_or_else(NativeValue::null);
+                    return 0;
+                }
+            }
+            // Maps and errors behave exactly like plain indexing.
+            return fuse_native_get_index(heap, args.as_ptr(), len, out);
+        }
+        _ => {}
+    }
+    let Some(values) = args
+        .iter()
+        .map(|arg| arg.to_value(heap))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return builtin_runtime_error(out, heap, format!("invalid arguments to {name}"));
+    };
+    let value = match runtime_tooling::call(name, &values) {
+        Ok(value) => value,
+        Err(message) => return builtin_runtime_error(out, heap, message),
+    };
+    let Some(native) = NativeValue::from_value(&value, heap) else {
+        return builtin_runtime_error(out, heap, format!("{name} result unsupported"));
+    };
+    *out = native;
+    0
 }
 
 #[unsafe(no_mangle)]
@@ -5957,6 +6083,12 @@ fn compile_function<M: Module>(
     let args_ptr = builder.block_params(blocks[0])[0];
     let out_ptr = builder.block_params(blocks[0])[1];
     let heap_ptr = builder.block_params(blocks[0])[2];
+    let ctx_dynamic = DynamicOpContext {
+        hostcall: hostcalls.dynamic_op,
+        pointer_ty,
+        heap_ptr,
+        out_ptr,
+    };
 
     let mut locals = Vec::with_capacity(func.locals);
     let mut local_value_slots: Vec<Option<cranelift_codegen::ir::StackSlot>> =
@@ -7244,6 +7376,9 @@ fn compile_function<M: Module>(
                                 "html.node" => hostcalls.html_node,
                                 "html.render" => hostcalls.html_render,
                                 "svg.inline" => hostcalls.svg_inline,
+                                other if hostcalls.tooling.contains_key(other) => {
+                                    hostcalls.tooling[other]
+                                }
                                 _ => jit_fail!(
                                     func,
                                     Some(ip),
@@ -7631,11 +7766,30 @@ fn compile_function<M: Module>(
                             value: builder.ins().fneg(value.value),
                             kind: JitType::Float,
                         }),
+                        JitType::Value => stack.push(emit_dynamic_op(
+                            &mut builder,
+                            module,
+                            &ctx_dynamic,
+                            DynamicOp::Neg,
+                            value,
+                            None,
+                        )?),
                         _ => return None,
                     }
                 }
                 Instr::Not => {
                     let value = stack.pop()?;
+                    if value.kind == JitType::Value {
+                        stack.push(emit_dynamic_op(
+                            &mut builder,
+                            module,
+                            &ctx_dynamic,
+                            DynamicOp::Not,
+                            value,
+                            None,
+                        )?);
+                        continue;
+                    }
                     if value.kind != JitType::Bool {
                         return None;
                     }
@@ -7703,7 +7857,18 @@ fn compile_function<M: Module>(
                 Instr::Sub | Instr::Mul | Instr::Div | Instr::Mod => {
                     let rhs = stack.pop()?;
                     let lhs = stack.pop()?;
-                    let out = numeric_binop(&mut builder, &lhs, &rhs, &func.code[ip])?;
+                    let out = match numeric_binop(&mut builder, &lhs, &rhs, &func.code[ip]) {
+                        Some(out) => out,
+                        None if either_value(lhs.kind, rhs.kind) => emit_dynamic_op(
+                            &mut builder,
+                            module,
+                            &ctx_dynamic,
+                            dynamic_binary(&func.code[ip])?,
+                            lhs,
+                            Some(rhs),
+                        )?,
+                        None => return None,
+                    };
                     stack.push(out);
                 }
                 Instr::Eq | Instr::NotEq | Instr::Lt | Instr::LtEq | Instr::Gt | Instr::GtEq => {
@@ -7714,7 +7879,18 @@ fn compile_function<M: Module>(
                         continue;
                     }
                     if !matches!(func.code[ip], Instr::Eq | Instr::NotEq) {
-                        return None;
+                        if !either_value(lhs.kind, rhs.kind) {
+                            return None;
+                        }
+                        stack.push(emit_dynamic_op(
+                            &mut builder,
+                            module,
+                            &ctx_dynamic,
+                            dynamic_binary(&func.code[ip])?,
+                            lhs,
+                            Some(rhs),
+                        )?);
+                        continue;
                     }
                     let slot = builder.create_sized_stack_slot(StackSlotData::new(
                         StackSlotKind::ExplicitSlot,
@@ -7776,6 +7952,17 @@ fn compile_function<M: Module>(
                 Instr::And => {
                     let rhs = stack.pop()?;
                     let lhs = stack.pop()?;
+                    if either_value(lhs.kind, rhs.kind) {
+                        stack.push(emit_dynamic_op(
+                            &mut builder,
+                            module,
+                            &ctx_dynamic,
+                            dynamic_binary(&func.code[ip])?,
+                            lhs,
+                            Some(rhs),
+                        )?);
+                        continue;
+                    }
                     if lhs.kind != JitType::Bool || rhs.kind != JitType::Bool {
                         return None;
                     }
@@ -7790,6 +7977,17 @@ fn compile_function<M: Module>(
                 Instr::Or => {
                     let rhs = stack.pop()?;
                     let lhs = stack.pop()?;
+                    if either_value(lhs.kind, rhs.kind) {
+                        stack.push(emit_dynamic_op(
+                            &mut builder,
+                            module,
+                            &ctx_dynamic,
+                            dynamic_binary(&func.code[ip])?,
+                            lhs,
+                            Some(rhs),
+                        )?);
+                        continue;
+                    }
                     if lhs.kind != JitType::Bool || rhs.kind != JitType::Bool {
                         return None;
                     }
@@ -7814,7 +8012,17 @@ fn compile_function<M: Module>(
                     break;
                 }
                 Instr::JumpIfFalse(target) => {
-                    let cond = stack.pop()?;
+                    let mut cond = stack.pop()?;
+                    if cond.kind == JitType::Value {
+                        cond = emit_dynamic_op(
+                            &mut builder,
+                            module,
+                            &ctx_dynamic,
+                            DynamicOp::Condition,
+                            cond,
+                            None,
+                        )?;
+                    }
                     if cond.kind != JitType::Bool {
                         return None;
                     }
@@ -8205,7 +8413,7 @@ fn block_starts(code: &[Instr]) -> Option<Vec<usize>> {
                     | "html.node"
                     | "html.render"
                     | "svg.inline"
-            ) =>
+            ) || is_tooling_builtin(name) =>
             {
                 if ip + 1 < code.len() {
                     starts.insert(ip + 1);
@@ -8428,6 +8636,9 @@ fn builtin_result_kind(name: &str) -> JitType {
         "query.count" => JitType::Int,
         "crypto.constant_time_eq" => JitType::Bool,
         "json.is_valid" => JitType::Bool,
+        "text.len" | "text.byte_len" | "list.len" => JitType::Int,
+        "text.chars" | "text.slice" => JitType::Heap,
+        "process.exit" => JitType::Unit,
         _ => JitType::Value,
     }
 }
@@ -8668,13 +8879,13 @@ fn analyze_types(
                 Instr::Neg => {
                     let kind = stack.pop()?;
                     match kind {
-                        JitType::Int | JitType::Float => stack.push(kind),
+                        JitType::Int | JitType::Float | JitType::Value => stack.push(kind),
                         _ => return None,
                     }
                 }
                 Instr::Not => {
                     let kind = stack.pop()?;
-                    if kind != JitType::Bool {
+                    if !matches!(kind, JitType::Bool | JitType::Value) {
                         return None;
                     }
                     stack.push(JitType::Bool);
@@ -8701,7 +8912,11 @@ fn analyze_types(
                 Instr::Sub | Instr::Mul | Instr::Div | Instr::Mod => {
                     let rhs = stack.pop()?;
                     let lhs = stack.pop()?;
-                    let out = numeric_kind(lhs, rhs, &func.code[ip])?;
+                    let out = match numeric_kind(lhs, rhs, &func.code[ip]) {
+                        Some(out) => out,
+                        None if either_value(lhs, rhs) => JitType::Value,
+                        None => return None,
+                    };
                     stack.push(out);
                 }
                 Instr::Eq | Instr::NotEq | Instr::Lt | Instr::LtEq | Instr::Gt | Instr::GtEq => {
@@ -8709,7 +8924,9 @@ fn analyze_types(
                     let lhs = stack.pop()?;
                     if let Some(out) = compare_kind(lhs, rhs, &func.code[ip]) {
                         stack.push(out);
-                    } else if matches!(func.code[ip], Instr::Eq | Instr::NotEq) {
+                    } else if matches!(func.code[ip], Instr::Eq | Instr::NotEq)
+                        || either_value(lhs, rhs)
+                    {
                         stack.push(JitType::Bool);
                     } else {
                         return None;
@@ -8718,7 +8935,8 @@ fn analyze_types(
                 Instr::And | Instr::Or => {
                     let rhs = stack.pop()?;
                     let lhs = stack.pop()?;
-                    if lhs != JitType::Bool || rhs != JitType::Bool {
+                    let boolish = |kind| matches!(kind, JitType::Bool | JitType::Value);
+                    if !boolish(lhs) || !boolish(rhs) {
                         return None;
                     }
                     stack.push(JitType::Bool);
@@ -8796,6 +9014,7 @@ fn analyze_types(
                                 | "html.node"
                                 | "html.render"
                                 | "svg.inline" => {}
+                                other if is_tooling_builtin(other) => {}
                                 _ => return None,
                             }
                             builtin_result_kind(name)
@@ -8840,7 +9059,7 @@ fn analyze_types(
                 }
                 Instr::JumpIfFalse(target) => {
                     let cond = stack.pop()?;
-                    if cond != JitType::Bool {
+                    if !matches!(cond, JitType::Bool | JitType::Value) {
                         return None;
                     }
                     let target_idx = *block_for_start.get(target)?;
@@ -9213,6 +9432,146 @@ fn numeric_binop(
         }
         _ => None,
     }
+}
+
+fn either_value(lhs: JitType, rhs: JitType) -> bool {
+    lhs == JitType::Value || rhs == JitType::Value
+}
+
+fn dynamic_binary(instr: &Instr) -> Option<DynamicOp> {
+    Some(DynamicOp::Binary(match instr {
+        Instr::Sub => BinaryOp::Sub,
+        Instr::Mul => BinaryOp::Mul,
+        Instr::Div => BinaryOp::Div,
+        Instr::Mod => BinaryOp::Mod,
+        Instr::Lt => BinaryOp::Lt,
+        Instr::LtEq => BinaryOp::LtEq,
+        Instr::Gt => BinaryOp::Gt,
+        Instr::GtEq => BinaryOp::GtEq,
+        Instr::And => BinaryOp::And,
+        Instr::Or => BinaryOp::Or,
+        _ => return None,
+    }))
+}
+
+/// What a dynamic operator needs from the function being compiled.
+struct DynamicOpContext {
+    hostcall: FuncId,
+    pointer_ty: types::Type,
+    heap_ptr: ClifValue,
+    out_ptr: ClifValue,
+}
+
+/// Evaluates an operator whose operand types are only known at run time, returning from
+/// the function on error. Stays within the caller's control flow, so it needs no block
+/// split in `block_starts`.
+fn emit_dynamic_op<M: Module>(
+    builder: &mut FunctionBuilder<'_>,
+    module: &mut M,
+    ctx: &DynamicOpContext,
+    op: DynamicOp,
+    lhs: StackValue,
+    rhs: Option<StackValue>,
+) -> Option<StackValue> {
+    let code = DYNAMIC_OPS
+        .iter()
+        .position(|candidate| dynamic_op_eq(*candidate, op))?;
+    let slot = builder.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        (NATIVE_VALUE_SIZE * 2) as u32,
+        NATIVE_VALUE_ALIGN_SHIFT,
+    ));
+    let args = builder.ins().stack_addr(ctx.pointer_ty, slot, 0);
+    store_native_value(builder, args, 0, lhs)?;
+    let rhs = match rhs {
+        Some(rhs) => rhs,
+        None => StackValue {
+            value: builder.ins().iconst(types::I64, 0),
+            kind: JitType::Unit,
+        },
+    };
+    store_native_value(builder, args, NATIVE_VALUE_SIZE, rhs)?;
+    let out_slot = builder.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        NATIVE_VALUE_SIZE as u32,
+        NATIVE_VALUE_ALIGN_SHIFT,
+    ));
+    let result = builder.ins().stack_addr(ctx.pointer_ty, out_slot, 0);
+    let code = builder.ins().iconst(types::I64, code as i64);
+    let func_ref = module.declare_func_in_func(ctx.hostcall, builder.func);
+    let call = builder
+        .ins()
+        .call(func_ref, &[ctx.heap_ptr, args, code, result]);
+    let status = builder.inst_results(call)[0];
+    let ok_block = builder.create_block();
+    let err_block = builder.create_block();
+    let is_ok = builder.ins().icmp_imm(IntCC::Equal, status, 0);
+    builder.ins().brif(is_ok, ok_block, &[], err_block, &[]);
+    builder.switch_to_block(err_block);
+    copy_native_value(builder, result, ctx.out_ptr);
+    builder.ins().return_(&[status]);
+    builder.switch_to_block(ok_block);
+    let is_bool = match op {
+        DynamicOp::Not | DynamicOp::Condition => true,
+        DynamicOp::Neg => false,
+        DynamicOp::Binary(op) => !matches!(
+            op,
+            BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod
+        ),
+    };
+    load_call_result(
+        builder,
+        result,
+        if is_bool {
+            JitType::Bool
+        } else {
+            JitType::Value
+        },
+    )
+}
+
+fn dynamic_op_eq(lhs: DynamicOp, rhs: DynamicOp) -> bool {
+    match (lhs, rhs) {
+        (DynamicOp::Binary(lhs), DynamicOp::Binary(rhs)) => {
+            std::mem::discriminant(&lhs) == std::mem::discriminant(&rhs)
+        }
+        _ => std::mem::discriminant(&lhs) == std::mem::discriminant(&rhs),
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn fuse_native_dynamic_op(
+    heap: *mut NativeHeap,
+    args: *const NativeValue,
+    code: u64,
+    out: *mut NativeValue,
+) -> u8 {
+    let heap = unsafe { heap.as_mut() };
+    let Some(heap) = heap else {
+        return 2;
+    };
+    let Some(out) = (unsafe { out.as_mut() }) else {
+        return 2;
+    };
+    let args = unsafe { std::slice::from_raw_parts(args, 2) };
+    let (Some(op), Some(lhs), Some(rhs)) = (
+        usize::try_from(code)
+            .ok()
+            .and_then(|code| DYNAMIC_OPS.get(code)),
+        args[0].to_value(heap),
+        args[1].to_value(heap),
+    ) else {
+        return builtin_runtime_error(out, heap, "unsupported operands");
+    };
+    let value = match Interpreter::eval_dynamic_op(*op, lhs, rhs) {
+        Ok(value) => value,
+        Err(message) => return builtin_runtime_error(out, heap, message),
+    };
+    let Some(native) = NativeValue::from_value(&value, heap) else {
+        return builtin_runtime_error(out, heap, "operator result unsupported");
+    };
+    *out = native;
+    0
 }
 
 fn compare_op(

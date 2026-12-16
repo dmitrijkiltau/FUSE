@@ -1540,3 +1540,35 @@ app "p":
         "[1,2]\n[1,2]\n2\n5\n7\n3\n1\na!\n[1,9]\na!\n[1,9]\n"
     );
 }
+
+/// Operands whose type native code only knows at run time: struct fields and elements.
+#[test]
+fn parity_operators_on_field_and_element_operands() {
+    let program = r#"
+type T:
+  n: Int
+  f: Float
+  b: Bool
+
+fn show(t: T, xs: List<Int>, flags: List<Bool>):
+  print("${t.n - 1} ${t.n * 2} ${t.n / 2} ${t.n % 2} ${-t.n}")
+  print("${t.n < 3} ${t.n <= 3} ${t.n > xs[0]} ${xs[0] >= t.n}")
+  print("${t.f * 2.0} ${t.f < 2.0}")
+  print("${t.b and flags[0]} ${flags[1] or t.b} ${!t.b}")
+  if flags[0]:
+    print("flag")
+  var i = 0
+  while i < xs[1]:
+    i = i + 1
+  print(i)
+
+app "p":
+  show(T(n=3, f=1.5, b=true), [1, 2], [true, false])
+"#;
+    assert_parity_stdout(
+        "dynamic_operators",
+        program,
+        &[],
+        "2 6 1 1 -3\nfalse true true false\n3 true\ntrue true false\nflag\n2\n",
+    );
+}

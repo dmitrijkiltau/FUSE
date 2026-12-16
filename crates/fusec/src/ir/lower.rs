@@ -17,6 +17,7 @@ use crate::html_tags::{self, HtmlTagKind};
 use crate::loader::{
     ImportedAsset, ImportedAssetValue, ModuleExports, ModuleId, ModuleLink, ModuleMap, ModuleRegistry,
 };
+use crate::runtime_tooling;
 use crate::span::Span;
 
 use super::{
@@ -1020,6 +1021,16 @@ impl FuncBuilder {
         }
     }
 
+    /// Whether a user declaration of `name` is visible here.
+    fn declares_name(&self, name: &str) -> bool {
+        self.resolve(name).is_some()
+            || self.fn_decls.contains_key(name)
+            || self.config_names.contains(name)
+            || self.enum_names.contains(name)
+            || self.imported_names.contains(name)
+            || self.modules.contains(name)
+    }
+
     fn resolve(&self, name: &str) -> Option<usize> {
         for scope in self.scopes.iter().rev() {
             if let Some(slot) = scope.get(name) {
@@ -1691,6 +1702,21 @@ impl FuncBuilder {
                             return;
                         }
                     }
+                    if let ExprKind::Ident(ident) = &base.kind {
+                        if runtime_tooling::is_namespace(&ident.name)
+                            && !self.declares_name(&ident.name)
+                        {
+                            for arg in args {
+                                self.lower_expr(&arg.value);
+                            }
+                            self.emit(Instr::Call {
+                                name: format!("{}.{}", ident.name, name.name),
+                                argc: args.len(),
+                                kind: CallKind::Builtin,
+                            });
+                            return;
+                        }
+                    }
                     if is_query_method(&name.name) {
                         if !type_args.is_empty() {
                             if !matches!(name.name.as_str(), "one" | "all" | "count_into") {
@@ -1885,7 +1911,11 @@ impl FuncBuilder {
                 let jump_idx = self.emit_placeholder();
                 self.emit(Instr::JumpIfNull(0));
                 self.lower_expr(index);
-                self.emit(Instr::GetIndex);
+                self.emit(Instr::Call {
+                    name: runtime_tooling::OPTIONAL_INDEX.to_string(),
+                    argc: 2,
+                    kind: CallKind::Builtin,
+                });
                 self.patch_jump(jump_idx, self.code.len());
             }
             ExprKind::StructLit { name, fields } => {

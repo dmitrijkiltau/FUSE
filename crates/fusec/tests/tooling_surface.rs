@@ -1,0 +1,403 @@
+//! `text`, `list`, `fs`, `process` and `x?[i]` (RFC 0015): `check` diagnostics and
+//! AST/native runtime behavior.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const BACKENDS: [&str; 2] = ["ast", "native"];
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir =
+        std::env::temp_dir().join(format!("fuse_tooling_{tag}_{}_{nanos}", std::process::id()));
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+fn fusec(args: &[&str], entry: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_fusec"))
+        .args(args)
+        .arg(entry)
+        .output()
+        .expect("run fusec")
+}
+
+fn write_main(tag: &str, source: &str) -> PathBuf {
+    let entry = temp_dir(tag).join("main.fuse");
+    fs::write(&entry, source).expect("write program");
+    entry
+}
+
+fn assert_check_ok(tag: &str, source: &str) {
+    let output = fusec(&["--check"], &write_main(tag, source));
+    assert!(
+        output.status.success(),
+        "{tag}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn assert_check_error(tag: &str, source: &str, expected: &str) {
+    let output = fusec(&["--check"], &write_main(tag, source));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{tag} unexpectedly passed");
+    assert!(stderr.contains(expected), "{tag}: {stderr}");
+}
+
+/// `check` passes, then both backends print `expected` and exit with `code`.
+fn assert_runs(tag: &str, source: &str, code: i32, expected: &str) {
+    assert_check_ok(tag, source);
+    let entry = write_main(tag, source);
+    for backend in BACKENDS {
+        let output = fusec(&["--run", "--backend", backend], &entry);
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{tag} {backend}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            expected,
+            "{tag} {backend}"
+        );
+    }
+}
+
+fn assert_runtime_error(tag: &str, source: &str, expected: &str) {
+    let entry = write_main(tag, source);
+    for backend in BACKENDS {
+        let output = fusec(&["--run", "--backend", backend], &entry);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{tag} {backend} succeeded");
+        assert!(stderr.contains(expected), "{tag} {backend}: {stderr}");
+    }
+}
+
+#[test]
+fn text_sema() {
+    assert_check_error(
+        "text_arg",
+        "app \"p\":\n  print(text.len(1))\n",
+        "type mismatch: expected String, found Int",
+    );
+    assert_check_error(
+        "text_arity",
+        "app \"p\":\n  print(text.slice(\"a\", 0))\n",
+        "expected 3 arguments, got 2",
+    );
+    assert_check_error(
+        "text_unknown",
+        "app \"p\":\n  print(text.upper(\"a\"))\n",
+        "unknown text method upper",
+    );
+    assert_check_error(
+        "list_arg",
+        "app \"p\":\n  print(list.len(\"a\"))\n",
+        "type mismatch: expected List<_>, found String",
+    );
+}
+
+#[test]
+fn text_runtime() {
+    let program = r#"
+app "p":
+  for s in ["", "aé€😀"]:
+    print("${text.len(s)} ${text.byte_len(s)} ${json.encode(text.chars(s))}")
+  print(text.slice("aé€😀", 1, 2))
+  print("[${text.slice("abc", 3, 0)}]")
+  print("[${text.slice("", 0, 0)}]")
+"#;
+    assert_runs(
+        "text_runtime",
+        program,
+        0,
+        "0 0 []\n4 10 [\"a\",\"é\",\"€\",\"😀\"]\né€\n[]\n[]\n",
+    );
+    for (start, count) in [("4", "0"), ("2", "2"), ("0 - 1", "1"), ("0", "0 - 1")] {
+        assert_runtime_error(
+            "text_slice_range",
+            &format!("app \"p\":\n  print(text.slice(\"abc\", {start}, {count}))\n"),
+            "text.slice out of range",
+        );
+    }
+}
+
+#[test]
+fn list_len_runtime() {
+    let program = r#"
+fn total(xs: List<String>) -> Int:
+  var i = 0
+  while i < list.len(xs):
+    i = i + 1
+  return i * 2
+
+app "p":
+  print(list.len([]))
+  print(list.len([[1], [2, 3]]))
+  print(total(["a", "b", "c"]))
+"#;
+    assert_runs("list_len", program, 0, "0\n2\n6\n");
+}
+
+#[test]
+fn list_optional_index() {
+    let program = r#"
+app "p":
+  let xs = ["a", "b"]
+  print(xs?[1] ?? "none")
+  print(xs?[2] ?? "none")
+  print(xs?[0 - 1] ?? "none")
+  let m = {"k": "v"}
+  print(m?["k"] ?? "none")
+  print(m?["z"] ?? "none")
+  let missing: List<String>? = null
+  print(missing?[0] ?? "none")
+  let present: List<String>? = xs
+  print(present?[0] ?? "none")
+"#;
+    assert_runs(
+        "optional_index",
+        program,
+        0,
+        "b\nnone\nnone\nv\nnone\nnone\na\n",
+    );
+    assert_check_error(
+        "optional_index_string",
+        "app \"p\":\n  print(\"abc\"?[0])\n",
+        "optional access on non-optional String",
+    );
+    assert_runtime_error(
+        "plain_index_still_fails",
+        "app \"p\":\n  let xs = [1]\n  print(xs[1])\n",
+        "index out of bounds",
+    );
+}
+
+#[test]
+fn fs_capability() {
+    let missing = "fs call requires capability fs";
+    assert_check_error(
+        "fs_missing",
+        "app \"p\":\n  let r = fs.read(\"x\")\n",
+        missing,
+    );
+    // Naming the builtin is enough: calling through a variable must not skip the gate.
+    assert_check_error("fs_value", "app \"p\":\n  let r = fs.read\n", missing);
+    assert_check_error(
+        "fs_transaction",
+        "requires db\nrequires fs\n\napp \"p\":\n  transaction:\n    let r = fs.read(\"x\")\n",
+        "transaction blocks cannot use capability fs",
+    );
+    assert_check_error(
+        "fs_spawn",
+        "requires fs\n\napp \"p\":\n  let t = spawn:\n    let r = fs.read(\"x\")\n  await t\n",
+        "spawn blocks cannot call side-effect builtin fs.*",
+    );
+
+    let dir = temp_dir("fs_leak");
+    fs::write(
+        dir.join("io.fuse"),
+        "requires fs\n\nfn touch():\n  let r = fs.write(\"x\", \"y\")\n",
+    )
+    .expect("write module");
+    let entry = dir.join("main.fuse");
+    fs::write(
+        &entry,
+        "import { touch } from \"./io\"\n\napp \"p\":\n  touch()\n",
+    )
+    .expect("write program");
+    let output = fusec(&["--check"], &entry);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && stderr.contains("leaks capability fs"),
+        "{stderr}"
+    );
+
+    let unused = write_main("fs_unused", "requires fs\n\napp \"p\":\n  print(1)\n");
+    let output = fusec(&["--check", "--strict-architecture"], &unused);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && stderr.contains("capability purity violation"),
+        "{stderr}"
+    );
+
+    assert_check_ok(
+        "fs_route_error_domain",
+        "requires fs\nrequires network\n\nfn load() -> String!fs.error:\n  return fs.read(\"x\") ?!\n\nservice S at \"\":\n  get \"/x\" -> String!fs.error:\n    load() ?!\n\napp \"p\":\n  print(1)\n",
+    );
+}
+
+#[test]
+fn fs_runtime() {
+    let dir = temp_dir("fs_runtime");
+    fs::write(dir.join("latin1"), [0xff, 0xfe]).expect("write invalid UTF-8");
+    fs::write(dir.join("nul"), "bad\0path").expect("write a path with a NUL byte");
+    let root = dir.to_string_lossy().replace('\\', "/");
+    let program = format!(
+        r#"
+requires fs
+
+fn save(path: String, contents: String):
+  match fs.write(path, contents):
+    Ok(_):
+      print("wrote")
+    Err(e):
+      print(e.code)
+
+fn show(path: String):
+  match fs.read(path):
+    Ok(contents):
+      print("read ${{contents}}")
+    Err(e):
+      print("${{e.code}} ${{e.path == path}}")
+
+app "p":
+  save("{root}/out", "a longer first version")
+  save("{root}/out", "héllo")
+  show("{root}/out")
+  show("{root}/missing")
+  show("{root}")
+  show("{root}/latin1")
+  match fs.read("{root}/nul"):
+    Ok(contents):
+      show(contents)
+    Err(e):
+      print(e.code)
+  save("{root}/no/parent", "x")
+"#
+    );
+    assert_runs(
+        "fs_runtime",
+        &program,
+        0,
+        "wrote\nwrote\nread héllo\nnot_found true\nis_directory true\ninvalid_utf8 true\ninvalid_path true\nnot_found\n",
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = dir.join("locked");
+        fs::write(&locked, "x").expect("write file");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0)).expect("lock file");
+        // Root reads the file regardless of its mode.
+        if fs::read(&locked).is_err() {
+            assert_runs(
+                "fs_permission",
+                &format!(
+                    "requires fs\n\napp \"p\":\n  match fs.read(\"{root}/locked\"):\n    Ok(_):\n      print(\"read\")\n    Err(e):\n      print(e.code)\n"
+                ),
+                0,
+                "permission_denied\n",
+            );
+        }
+    }
+
+    // A relative path resolves against the working directory, not the source file.
+    let entry = write_main(
+        "fs_relative",
+        "requires fs\n\napp \"p\":\n  let r = fs.write(\"relative.txt\", \"x\")\n",
+    );
+    for backend in BACKENDS {
+        let cwd = temp_dir("fs_cwd");
+        let status = Command::new(env!("CARGO_BIN_EXE_fusec"))
+            .args(["--run", "--backend", backend])
+            .arg(&entry)
+            .current_dir(&cwd)
+            .status()
+            .expect("run fusec");
+        assert!(
+            status.success() && cwd.join("relative.txt").exists(),
+            "{backend}"
+        );
+    }
+}
+
+#[test]
+fn exit_runtime() {
+    for code in [0, 1, 255] {
+        assert_runs(
+            "exit_code",
+            &format!("app \"p\":\n  print(\"bye\")\n  process.exit({code})\n  print(\"no\")\n"),
+            code,
+            "bye\n",
+        );
+    }
+    for code in ["256", "0 - 1"] {
+        assert_runtime_error(
+            "exit_range",
+            &format!("app \"p\":\n  process.exit({code})\n"),
+            "process.exit code out of range",
+        );
+    }
+    for (tag, context, source) in [
+        (
+            "exit_route",
+            "route bodies",
+            "requires network\n\nservice S at \"\":\n  get \"/x\" -> String:\n    process.exit(1)\n    \"ok\"\n\napp \"p\":\n  print(1)\n",
+        ),
+        (
+            "exit_spawn",
+            "spawn blocks",
+            "app \"p\":\n  let t = spawn:\n    process.exit(1)\n  await t\n",
+        ),
+        (
+            "exit_transaction",
+            "transaction blocks",
+            "requires db\n\napp \"p\":\n  transaction:\n    process.exit(1)\n",
+        ),
+        (
+            "exit_test",
+            "test blocks",
+            "test \"t\":\n  process.exit(1)\n\napp \"p\":\n  print(1)\n",
+        ),
+    ] {
+        assert_check_error(
+            tag,
+            source,
+            &format!("process.exit is not allowed in {context}"),
+        );
+    }
+}
+
+/// The acceptance example on inputs the AOT lock does not cover.
+#[test]
+fn lexer_sketch_backends_agree() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/lexer_sketch.fuse");
+    let dir = temp_dir("lexer");
+    for (name, input, code, last_line) in [
+        ("no_newline", "a\n  b # note", 0, "eof \"\" 12..12"),
+        ("empty", "", 0, "eof \"\" 0..0"),
+        (
+            "bad_indent",
+            "a\n    b\n  c\n",
+            1,
+            "error: inconsistent indentation at byte 10",
+        ),
+    ] {
+        let path = dir.join(name);
+        fs::write(&path, input).expect("write input");
+        let outputs: Vec<_> = BACKENDS
+            .iter()
+            .map(|backend| {
+                Command::new(env!("CARGO_BIN_EXE_fusec"))
+                    .args(["--run", "--backend", backend])
+                    .arg(&example)
+                    .arg("--")
+                    .arg(format!("--path={}", path.display()))
+                    .output()
+                    .expect("run lexer")
+            })
+            .collect();
+        for output in &outputs {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(output.status.code(), Some(code), "{name}: {stdout}");
+            assert_eq!(stdout.lines().last(), Some(last_line), "{name}");
+        }
+        assert_eq!(outputs[0].stdout, outputs[1].stdout, "{name}");
+    }
+}

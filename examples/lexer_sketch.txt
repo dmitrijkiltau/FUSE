@@ -1,0 +1,8 @@
+# Sample input for lexer_sketch.fuse
+def area(w, h):
+  total = w * h
+
+  if total > 100:
+    note = "größe"
+  return total
+x = area(12, 9)

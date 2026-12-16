@@ -816,6 +816,8 @@ fn classify_runtime_error_code(message: &str) -> &'static str {
         return "runtime_task_expected";
     }
     if message.starts_with("range expects")
+        || message.starts_with("text.slice out of range")
+        || message.starts_with("process.exit code out of range")
         || message == "range start must be <= end"
         || message == "invalid range bounds"
     {

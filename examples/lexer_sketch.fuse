@@ -1,0 +1,143 @@
+# A small indentation-aware lexer: reads a file, walks its characters and prints one
+# token per line with its byte span. Run from the repository root:
+#
+#   fuse run examples/lexer_sketch.fuse
+#   fuse run examples/lexer_sketch.fuse -- --path=some/other/file
+
+requires fs
+
+type Token:
+  kind: String
+  value: String
+  start: Int
+  stop: Int
+
+type LexError:
+  message: String
+  pos: Int
+
+fn char_set(members: String) -> Map<String, Bool>:
+  var set: Map<String, Bool> = {}
+  for ch in text.chars(members):
+    set[ch] = true
+  return set
+
+# `""` past the end, so lookahead needs no bounds check.
+fn char_at(cs: List<String>, i: Int) -> String:
+  return cs?[i] ?? ""
+
+# `and` evaluates both sides, so this must not index `cs` directly.
+fn not_line_end(cs: List<String>, i: Int) -> Bool:
+  let ch = char_at(cs, i)
+  return ch != "\n" and ch != ""
+
+fn without_last(levels: List<Int>) -> List<Int>:
+  var rest: List<Int> = []
+  var i = 0
+  while i < list.len(levels) - 1:
+    rest = rest + [levels[i]]
+    i = i + 1
+  return rest
+
+fn lex(src: String) -> List<Token>!LexError:
+  let cs = text.chars(src)
+  let letters = char_set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_")
+  let digits = char_set("0123456789")
+
+  var tokens: List<Token> = []
+  var levels = [0]
+  var line_start = true
+  var i = 0
+  var pos = 0
+
+  while i < list.len(cs):
+    if line_start:
+      let line_pos = pos
+      var width = 0
+      while char_at(cs, i) == " ":
+        width = width + 1
+        i = i + 1
+        pos = pos + 1
+
+      let first = char_at(cs, i)
+      # Blank and comment-only lines do not change indentation.
+      if first == "\n" or first == "#" or first == "":
+        while not_line_end(cs, i):
+          pos = pos + text.byte_len(cs[i])
+          i = i + 1
+        i = i + 1
+        pos = pos + 1
+        continue
+
+      if width > levels[list.len(levels) - 1]:
+        levels = levels + [width]
+        tokens = tokens + [Token(kind="indent", value="", start=line_pos, stop=pos)]
+      else:
+        while width < levels[list.len(levels) - 1]:
+          levels = without_last(levels)
+          tokens = tokens + [Token(kind="dedent", value="", start=pos, stop=pos)]
+        if width != levels[list.len(levels) - 1]:
+          return null ?! LexError(message="inconsistent indentation", pos=pos)
+      line_start = false
+      continue
+
+    let ch = cs[i]
+    let start = pos
+
+    if ch == "\n":
+      tokens = tokens + [Token(kind="newline", value="", start=start, stop=start + 1)]
+      line_start = true
+      i = i + 1
+      pos = pos + 1
+    else if ch == " ":
+      i = i + 1
+      pos = pos + 1
+    else if ch == "#":
+      while not_line_end(cs, i):
+        pos = pos + text.byte_len(cs[i])
+        i = i + 1
+    else if letters?[ch] ?? false:
+      var word = ""
+      while letters?[char_at(cs, i)] ?? digits?[char_at(cs, i)] ?? false:
+        word = word + cs[i]
+        pos = pos + 1
+        i = i + 1
+      tokens = tokens + [Token(kind="ident", value=word, start=start, stop=pos)]
+    else if digits?[ch] ?? false:
+      var number = ""
+      while digits?[char_at(cs, i)] ?? false:
+        number = number + cs[i]
+        pos = pos + 1
+        i = i + 1
+      tokens = tokens + [Token(kind="int", value=number, start=start, stop=pos)]
+    else:
+      pos = pos + text.byte_len(ch)
+      i = i + 1
+      tokens = tokens + [Token(kind="symbol", value=ch, start=start, stop=pos)]
+
+  if !line_start:
+    tokens = tokens + [Token(kind="newline", value="", start=pos, stop=pos)]
+  while list.len(levels) > 1:
+    levels = without_last(levels)
+    tokens = tokens + [Token(kind="dedent", value="", start=pos, stop=pos)]
+  return tokens + [Token(kind="eof", value="", start=pos, stop=pos)]
+
+fn report(src: String):
+  match lex(src):
+    Ok(tokens):
+      for token in tokens:
+        print("${token.kind} ${json.encode(token.value)} ${token.start}..${token.stop}")
+    Err(e):
+      print("error: ${e.message} at byte ${e.pos}")
+      process.exit(1)
+
+fn main(path: String = "examples/lexer_sketch.txt"):
+  match fs.read(path):
+    Ok(src):
+      report(src)
+    Err(e):
+      print("error: cannot read ${e.path} (${e.code})")
+      process.exit(1)
+
+app "lexer_sketch":
+  main()

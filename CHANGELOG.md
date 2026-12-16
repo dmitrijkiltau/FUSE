@@ -4,7 +4,18 @@ All notable changes to this project are documented in this file.
 
 ## [1.4.0] - Unreleased
 
+### Added
+
+- `text.len`, `text.byte_len`, `text.chars`, `text.slice`, and `list.len`.
+- `fs` capability with `fs.read`, `fs.write`, and the builtin `fs.error` type.
+- `process.exit(code)`; diagnostic `FUSE_EXIT_CONTEXT`.
+- LSP completion, signature help, and highlighting for the new namespaces; quick fix for
+  `requires fs`.
+- `examples/lexer_sketch.fuse`.
+
 ### Changed
+
+- `list?[idx]` yields `null` when `idx` is out of range instead of raising a runtime error.
 
 - Lists no longer copy on every read, call or index access, and `xs = xs + [e]` is amortized O(1)
   on the AST and native backends. Native memory use for list building is now linear. List semantics
@@ -19,6 +30,9 @@ All notable changes to this project are documented in this file.
   function, so a `?!` failure can be matched by the caller instead of ending the program.
 - Native backend: a user-declared or imported function now wins over a builtin of the same name,
   as in the AST backend.
+- Native backend: arithmetic, ordering comparisons, `!`, `and`/`or`, and conditions no longer fail
+  to compile when an operand is a list element or a struct field.
+- `fuse check` and `fuse build` accept `?[` on a list or map that is not optional.
 
 ## [1.3.0] - 2026-12-15
 

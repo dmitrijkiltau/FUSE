@@ -48,6 +48,9 @@ const FUSE_WHERE_MULTI_CONSTRAINT: &str = "FUSE_WHERE_MULTI_CONSTRAINT";
 const FUSE_FORM_BODY_CONFLICT: &str = "FUSE_FORM_BODY_CONFLICT";
 const FUSE_FORM_UNSUPPORTED_TYPE: &str = "FUSE_FORM_UNSUPPORTED_TYPE";
 const FUSE_HTMX_WRONG_CONTEXT: &str = "FUSE_HTMX_WRONG_CONTEXT";
+const FUSE_EXIT_CONTEXT: &str = "FUSE_EXIT_CONTEXT";
+/// Builtin error domain of `fs.read` and `fs.write`.
+const FS_ERROR: &str = "fs.error";
 const FUSE_ANNOTATION_WRONG_CONTEXT: &str = "FUSE_ANNOTATION_WRONG_CONTEXT";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -119,6 +122,8 @@ pub struct Checker<'a> {
     transaction_scope_depth: usize,
     in_migration_block: bool,
     in_html_context: bool,
+    /// Set while checking a `route` or `test` body, where `process.exit` is rejected.
+    exit_forbidden: Option<&'static str>,
     declared_capabilities: HashSet<Capability>,
     used_capabilities: HashSet<Capability>,
     /// Name of the function or component being checked, used to tell apart
@@ -260,6 +265,7 @@ impl<'a> Checker<'a> {
             transaction_scope_depth: 0,
             in_migration_block: false,
             in_html_context: false,
+            exit_forbidden: None,
             declared_capabilities,
             used_capabilities: HashSet::new(),
             inference_scope: String::new(),
@@ -288,7 +294,9 @@ impl<'a> Checker<'a> {
                 }
                 Item::Test(decl) => {
                     self.env.push();
+                    self.exit_forbidden = Some("test blocks");
                     let _ = self.check_block(&decl.body);
+                    self.exit_forbidden = None;
                     self.env.pop();
                 }
                 Item::Migration(decl) => {
@@ -749,6 +757,7 @@ impl<'a> Checker<'a> {
     fn check_service_decl(&mut self, decl: &crate::ast::ServiceDecl) {
         for route in &decl.routes {
             self.env.push();
+            self.exit_forbidden = Some("route bodies");
             let prev_return = self.current_return.clone();
             let prev_html = self.in_html_context;
             let route_ret = self.resolve_type_ref(&route.ret_type);
@@ -812,6 +821,7 @@ impl<'a> Checker<'a> {
             let _ = self.check_block(&route.body);
             self.current_return = prev_return;
             self.in_html_context = prev_html;
+            self.exit_forbidden = None;
             self.env.pop();
         }
     }
@@ -2796,6 +2806,7 @@ impl<'a> Checker<'a> {
             match inner {
                 Ty::Option(inner_ty) => inner = *inner_ty,
                 Ty::Unknown => return Ty::Option(Box::new(Ty::Unknown)),
+                Ty::List(_) | Ty::Map(_, _) => {}
                 other => {
                     self.diags.error(
                         base.span,
@@ -2826,10 +2837,10 @@ impl<'a> Checker<'a> {
                 Ty::Unknown
             }
         };
-        if is_optional {
-            Ty::Option(Box::new(value_ty))
-        } else {
-            value_ty
+        match value_ty {
+            value_ty @ Ty::Option(_) => value_ty,
+            value_ty if is_optional => Ty::Option(Box::new(value_ty)),
+            value_ty => value_ty,
         }
     }
 
@@ -2862,6 +2873,8 @@ impl<'a> Checker<'a> {
             "http.error" => self.lookup_http_error_member(name),
             "time" => self.lookup_time_member(name),
             "crypto" => self.lookup_crypto_member(name),
+            "text" | "list" | "fs" | "process" => self.lookup_tooling_member(external, name),
+            FS_ERROR if matches!(name.name.as_str(), "code" | "message" | "path") => Ty::String,
             _ => {
                 self.diags.error(
                     name.span,
@@ -2869,6 +2882,79 @@ impl<'a> Checker<'a> {
                 );
                 Ty::Unknown
             }
+        }
+    }
+
+    /// `text`, `list`, `fs` and `process` members. Capability and context rules apply to
+    /// naming the member, so they cannot be skipped by calling through a variable.
+    fn lookup_tooling_member(&mut self, namespace: &str, name: &crate::ast::Ident) -> Ty {
+        let (params, ret): (Vec<(&str, Ty)>, Ty) = match (namespace, name.name.as_str()) {
+            ("text", "len" | "byte_len") => (vec![("s", Ty::String)], Ty::Int),
+            ("text", "chars") => (vec![("s", Ty::String)], Ty::List(Box::new(Ty::String))),
+            ("text", "slice") => (
+                vec![("s", Ty::String), ("start", Ty::Int), ("count", Ty::Int)],
+                Ty::String,
+            ),
+            ("list", "len") => (vec![("xs", Ty::List(Box::new(Ty::Unknown)))], Ty::Int),
+            ("fs", "read") => (vec![("path", Ty::String)], Self::fs_result(Ty::String)),
+            ("fs", "write") => (
+                vec![("path", Ty::String), ("contents", Ty::String)],
+                Self::fs_result(Ty::Unit),
+            ),
+            ("process", "exit") => (vec![("code", Ty::Int)], Ty::Unit),
+            _ => {
+                self.diags.error(
+                    name.span,
+                    format!("unknown {namespace} method {}", name.name),
+                );
+                return Ty::Unknown;
+            }
+        };
+        match namespace {
+            "fs" => {
+                if self.in_spawn_scope() {
+                    self.diags.error(
+                        name.span,
+                        "spawn blocks cannot call side-effect builtin fs.*",
+                    );
+                }
+                self.require_capability(name.span, Capability::Fs, "fs call");
+            }
+            "process" => self.check_exit_context(name.span),
+            _ => {}
+        }
+        Ty::Fn(FnSig {
+            type_params: Vec::new(),
+            params: params
+                .into_iter()
+                .map(|(name, ty)| ParamSig {
+                    name: name.to_string(),
+                    ty,
+                    has_default: false,
+                })
+                .collect(),
+            ret: Box::new(ret),
+        })
+    }
+
+    fn fs_result(ok: Ty) -> Ty {
+        Ty::Result(Box::new(ok), Box::new(Ty::External(FS_ERROR.to_string())))
+    }
+
+    fn check_exit_context(&mut self, span: Span) {
+        let context = if self.in_spawn_scope() {
+            Some("spawn blocks")
+        } else if self.transaction_scope_depth > 0 {
+            Some("transaction blocks")
+        } else {
+            self.exit_forbidden
+        };
+        if let Some(context) = context {
+            self.diags.error_with_code(
+                span,
+                FUSE_EXIT_CONTEXT,
+                format!("process.exit is not allowed in {context}"),
+            );
         }
     }
 
@@ -4526,6 +4612,9 @@ impl<'a> Checker<'a> {
             );
             return Ty::Unknown;
         }
+        if crate::runtime_tooling::is_namespace(&ident.name) {
+            return Ty::External(ident.name.clone());
+        }
         self.diags
             .error(ident.span, format!("unknown identifier {}", ident.name));
         Ty::Unknown
@@ -4771,6 +4860,17 @@ impl<'a> Checker<'a> {
             if self.lookup_type_param_bound(name).is_some() {
                 return Ty::TypeParam(name.to_string());
             }
+        }
+        // A module imported as `fs` wins over the builtin error type.
+        if name == FS_ERROR
+            && self
+                .module_maps
+                .get(&module_id)
+                .unwrap_or(self.modules)
+                .get("fs")
+                .is_none()
+        {
+            return Ty::External(FS_ERROR.to_string());
         }
         if !name.starts_with("std.") {
             if let Some((module_name, item_name)) = split_qualified_type_name(name) {
@@ -5196,6 +5296,7 @@ impl<'a> Checker<'a> {
     fn validate_error_domain_type(&mut self, span: Span, domain_ty: &Ty, context: &str) {
         match domain_ty {
             Ty::Struct(_) | Ty::Enum(_) | Ty::Unknown => {}
+            Ty::External(name) if name == FS_ERROR => {}
             Ty::Error => self.diags.error(
                 span,
                 format!(

@@ -121,12 +121,13 @@ raise `index out of bounds` (Appendix A, R4). Proposal (option A): define `x?[i]
 `x` is `null` or `i` is out of range for a `List`; `Map` missing keys already yield `null`.
 Option B: keep the runtime error and correct the guide.
 
-Recommendation: A. It relaxes a fatal error into `null`, so no program that runs today changes
+Decided: A. It relaxes a fatal error into `null`, so no program that runs today changes
 meaning, and it makes bounds-safe scanning (`cs?[i] ?? ""`) possible without a length call.
 A search of the specs found no rule for out-of-range optional reads: `spec/fls.md` calls `x?[idx]`
 an optional access form, and `spec/runtime.md` only says optional access in assignment targets
 errors on a `null` base. Assignment targets are unchanged by this proposal.
-String indexing stays unsupported; use `text.chars`.
+String indexing stays unsupported; use `text.chars`. So that A is usable, `check` also accepts
+`?[` on a `List` or `Map` that is not optional; it rejected that before, although `run` executed it.
 
 ### 5. `fs` capability
 
@@ -179,6 +180,12 @@ reproducers are in Appendix A.
 | F1 | `break`/`continue` inside a `match` block arm inside a loop fails native compile | same as AST | `parity_loop_control_inside_match_and_if` |
 | F2 | `opt ?! Err(...)` propagation: native ends the program with `run error: ...`, AST returns an `Err` to the caller's `match` | AST behavior | `parity_bang_propagates_err_to_caller`, `parity_bang_inside_transaction_rolls_back_before_caller_resumes` |
 | F3 | user `fn print` shadows the builtin in AST, but the builtin wins in native | user declaration wins on both | `user_function_shadows_bare_builtin_across_backends` |
+
+Found while writing the acceptance example and fixed with step 3:
+
+| # | Defect (before the fix) | Behavior now | Regression test |
+|---|---|---|---|
+| F4 | native fails to compile arithmetic other than `+`, ordering, `!`, `and`/`or`, and conditions when an operand is a list element or struct field (`t.v < 5`) | same as AST | `parity_operators_on_field_and_element_operands` |
 
 ### 8. Charter compliance
 
@@ -271,7 +278,8 @@ New migration note: `guides/migrations/1.3-to-1.4.md` ("no source migration requ
 - `list_optional_index`: `?[` on null base, in range, out of range, `Map` missing key.
 - `fs_capability`: missing `requires fs`, cross-module leakage, `transaction:`/`spawn`/strict
   architecture rejections.
-- `fs_runtime`: read/write round-trip, each `fs.error` code, invalid UTF-8, relative path.
+- `fs_runtime`: read/write round-trip, each `fs.error` code except `io_error` (no portable
+  trigger), invalid UTF-8, relative path.
 - `exit_runtime`: exit codes 0/1/255, range error at 256, `FUSE_EXIT_CONTEXT` in route,
   `spawn`, `transaction:`, `test`; AOT exit code.
 - `namespace_collision`: local, function, type and parameter named `text`, `list`, `fs`,
@@ -308,7 +316,7 @@ All in `1.4.0`, in this order:
 0. Done (`9290c16`): CI gate changes (section 9); warm and cold runs measured.
 1. Done (`9290c16`): F1–F3 with regression tests.
 2. Done: list performance gate (`c89134b`) and the `List<T> + List<T>` type rule (section 3).
-3. Sections 2 and 4–6, `?[` decision, docs, migration note, acceptance example.
+3. Done: sections 2 and 4–6, `?[` option A, F4, docs, migration note, acceptance example.
 
 Then the bootstrap RFC builds on the released surface, starting with a FUSE lexer compared token by
 token (including byte spans) against `crates/fusec/src/lexer.rs`.
@@ -321,8 +329,9 @@ AST/native/AOT.
 1. Should `process.exit` require a capability (for example `requires process`)?
 2. Should `fs.exists` and `fs.read_bytes` join this RFC?
 3. `return Err(...)` / `Ok(...)` as constructor expressions: shown in `guides/reference.md`,
-   rejected by `check` and both backends (R5). Implement (additive, patterns already exist) or
-   correct the guide? Recommendation: implement, as a separate decision. Not a blocker: since the
+   rejected by `check` and both backends (R5). The guide now shows the working forms.
+   Implement the constructors (additive, patterns already exist)? Recommendation: yes, as a
+   separate decision. Not a blocker: since the
    F2 fix, `return null ?! LexError(...)` returns an `Err` on both backends, and a plain
    `return x` returns `Ok`.
 4. Map and Bytes length (`map.len`, `bytes.len`) are left out because the lexer does not need them.
@@ -335,10 +344,12 @@ AST/native/AOT.
 - 2026-12-15: Added section 9 (CI gate duration)
 - 2026-12-16: F1–F3 marked fixed; noted the `null ?!` form (open question 3); charter aligned by RFC 0016
 - 2026-12-16: Added the `List<T> + List<T>` type rule; recorded list gate and CI results
+- 2026-12-16: Implemented step 3 with `?[` option A; added F4
 
 ## Appendix A: Reproducers (`1.4.0` at `1b94ed5`; both backends unless noted)
 
-R1–R3 are fixed (`9290c16`; regression tests in section 7). R4 and R5 still reproduce.
+R1–R3 are fixed (`9290c16`; regression tests in section 7). R4 is fixed by section 4. R5 still
+reproduces.
 
 R1 / F1 (fixed): `break` inside a `match` block arm. AST printed `3`; native failed to compile.
 Both now print `3`.
@@ -391,7 +402,7 @@ app "p":
   main()
 ```
 
-R4: `?[` out of bounds. Both backends: `run error: index out of bounds`; the guide says `null`.
+R4 (fixed): `?[` out of bounds. Both backends, before: `run error: index out of bounds`; the guide says `null`.
 
 ```fuse
 fn main():
@@ -402,7 +413,7 @@ app "p":
 ```
 
 R5: `return Err(...)`. AST: `unknown identifier Err`; native: compile failure in `f`. The guide
-shows this form.
+showed this form.
 
 ```fuse
 type LexError:

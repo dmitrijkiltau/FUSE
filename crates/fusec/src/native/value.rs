@@ -60,6 +60,10 @@ impl NativeList {
         }
     }
 
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
     pub fn get(&self, index: usize) -> Option<NativeValue> {
         if index >= self.len {
             return None;

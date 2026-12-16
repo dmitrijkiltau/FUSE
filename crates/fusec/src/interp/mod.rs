@@ -34,6 +34,7 @@ use crate::observability;
 use crate::refinement::{
     NumberLiteral, RefinementConstraint, base_is_string_like, parse_constraints,
 };
+use crate::runtime_tooling;
 use crate::span::Span;
 
 #[derive(Clone, Debug)]
@@ -613,6 +614,32 @@ fn self_add_assignment<'a>(target: &'a Expr, expr: &'a Expr) -> Option<(&'a str,
         _ => None,
     }
 }
+
+/// An operator native code evaluates through [`Interpreter::eval_dynamic_op`].
+#[derive(Clone, Copy)]
+pub(crate) enum DynamicOp {
+    Binary(BinaryOp),
+    Neg,
+    Not,
+    Condition,
+}
+
+/// Every [`DynamicOp`], so native code can pass one to a hostcall as its index.
+pub(crate) const DYNAMIC_OPS: [DynamicOp; 13] = [
+    DynamicOp::Binary(BinaryOp::Sub),
+    DynamicOp::Binary(BinaryOp::Mul),
+    DynamicOp::Binary(BinaryOp::Div),
+    DynamicOp::Binary(BinaryOp::Mod),
+    DynamicOp::Binary(BinaryOp::Lt),
+    DynamicOp::Binary(BinaryOp::LtEq),
+    DynamicOp::Binary(BinaryOp::Gt),
+    DynamicOp::Binary(BinaryOp::GtEq),
+    DynamicOp::Binary(BinaryOp::And),
+    DynamicOp::Binary(BinaryOp::Or),
+    DynamicOp::Neg,
+    DynamicOp::Not,
+    DynamicOp::Condition,
+];
 
 #[derive(Clone, Default)]
 struct Env {
@@ -1510,12 +1537,12 @@ impl Interpreter {
                 else_block,
             } => {
                 let cond_val = self.eval_expr(cond)?;
-                if self.as_bool(&cond_val)? {
+                if Self::as_bool(&cond_val)? {
                     self.eval_block(then_block)
                 } else {
                     for (cond, block) in else_if {
                         let cond_val = self.eval_expr(cond)?;
-                        if self.as_bool(&cond_val)? {
+                        if Self::as_bool(&cond_val)? {
                             return self.eval_block(block);
                         }
                     }
@@ -1584,7 +1611,7 @@ impl Interpreter {
             StmtKind::While { cond, block } => {
                 loop {
                     let cond_val = self.eval_expr(cond)?;
-                    if !self.as_bool(&cond_val)? {
+                    if !Self::as_bool(&cond_val)? {
                         break;
                     }
                     match self.eval_block(block) {
@@ -1633,27 +1660,23 @@ impl Interpreter {
                 match op {
                     BinaryOp::Add => self.eval_add(left_val, right_val),
                     BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => {
-                        self.eval_arith(op, left_val, right_val)
+                        Self::eval_arith(op, left_val, right_val)
                     }
                     BinaryOp::Eq
                     | BinaryOp::NotEq
                     | BinaryOp::Lt
                     | BinaryOp::LtEq
                     | BinaryOp::Gt
-                    | BinaryOp::GtEq => self.eval_compare(op, left_val, right_val),
-                    BinaryOp::And | BinaryOp::Or => self.eval_bool(op, left_val, right_val),
-                    BinaryOp::Range => self.eval_range(left_val, right_val),
+                    | BinaryOp::GtEq => Self::eval_compare(op, left_val, right_val),
+                    BinaryOp::And | BinaryOp::Or => Self::eval_bool(op, left_val, right_val),
+                    BinaryOp::Range => Self::eval_range(left_val, right_val),
                 }
             }
             ExprKind::Unary { op, expr } => {
                 let value = self.eval_expr(expr)?.unboxed();
                 match op {
-                    UnaryOp::Neg => match value {
-                        Value::Int(v) => Ok(Value::Int(-v)),
-                        Value::Float(v) => Ok(Value::Float(-v)),
-                        _ => Err(ExecError::Runtime("unary '-' expects number".to_string())),
-                    },
-                    UnaryOp::Not => Ok(Value::Bool(!self.as_bool(&value)?)),
+                    UnaryOp::Neg => Self::eval_neg(value),
+                    UnaryOp::Not => Ok(Value::Bool(!Self::as_bool(&value)?)),
                 }
             }
             ExprKind::Call {
@@ -1760,7 +1783,15 @@ impl Interpreter {
                     Ok(Value::Null)
                 } else {
                     let index_val = self.eval_expr(index)?.unboxed();
-                    self.eval_index(base_val, index_val)
+                    match (&base_val, &index_val) {
+                        // Out of range on a list is `null`, like a missing map key.
+                        (Value::List(items), Value::Int(idx))
+                            if usize::try_from(*idx).map_or(true, |idx| idx >= items.len()) =>
+                        {
+                            Ok(Value::Null)
+                        }
+                        _ => self.eval_index(base_val, index_val),
+                    }
                 }
             }
             ExprKind::StructLit { name, fields } => self.eval_struct_lit(name, fields),
@@ -1830,12 +1861,12 @@ impl Interpreter {
                 else_children,
             } => {
                 let cond_value = self.eval_expr(cond)?;
-                if self.as_bool(&cond_value)? {
+                if Self::as_bool(&cond_value)? {
                     return Ok(Value::list(self.eval_html_child_values(then_children)?));
                 }
                 for (branch_cond, branch_children) in else_if {
                     let branch_value = self.eval_expr(branch_cond)?;
-                    if self.as_bool(&branch_value)? {
+                    if Self::as_bool(&branch_value)? {
                         return Ok(Value::list(self.eval_html_child_values(branch_children)?));
                     }
                 }
@@ -1962,6 +1993,7 @@ impl Interpreter {
             "print" | "input" | "env" | "env_int" | "env_float" | "env_bool" | "serve" | "log"
             | "db" | "assert" | "asset" | "json" | "html" | "svg" | "request" | "response"
             | "http" | "time" | "crypto" => Ok(Value::Builtin(name.to_string())),
+            _ if runtime_tooling::is_namespace(name) => Ok(Value::Builtin(name.to_string())),
             _ if html_tags::is_html_tag(name) => Ok(Value::Builtin(name.to_string())),
             _ => Err(ExecError::Runtime(format!("unknown identifier {name}"))),
         }
@@ -2068,6 +2100,9 @@ impl Interpreter {
         let args: Vec<Value> = args.into_iter().map(|val| val.unboxed()).collect();
         if html_tags::is_html_tag(name) && name != "input" {
             return self.eval_html_tag_builtin(name, &args);
+        }
+        if runtime_tooling::BUILTINS.contains(&name) {
+            return runtime_tooling::call(name, &args).map_err(ExecError::Runtime);
         }
         match name {
             "print" => {
@@ -4342,6 +4377,14 @@ impl Interpreter {
                 }
                 _ => Err(ExecError::Runtime(format!("unknown crypto method {field}"))),
             },
+            Value::Builtin(name) if runtime_tooling::is_namespace(&name) => {
+                let builtin = format!("{name}.{field}");
+                if runtime_tooling::BUILTINS.contains(&builtin.as_str()) {
+                    Ok(Value::Builtin(builtin))
+                } else {
+                    Err(ExecError::Runtime(format!("unknown {name} method {field}")))
+                }
+            }
             Value::Config(name) => {
                 let map = self
                     .configs
@@ -4752,7 +4795,38 @@ impl Interpreter {
         }
     }
 
-    fn as_bool(&self, value: &Value) -> ExecResult<bool> {
+    fn eval_neg(value: Value) -> ExecResult<Value> {
+        match value {
+            Value::Int(v) => Ok(Value::Int(-v)),
+            Value::Float(v) => Ok(Value::Float(-v)),
+            _ => Err(ExecError::Runtime("unary '-' expects number".to_string())),
+        }
+    }
+
+    /// Operator semantics for native code whose operand types are only known at run time.
+    /// Unary operators ignore `rhs`.
+    pub(crate) fn eval_dynamic_op(op: DynamicOp, lhs: Value, rhs: Value) -> Result<Value, String> {
+        let lhs = lhs.unboxed();
+        let rhs = rhs.unboxed();
+        let result = match op {
+            DynamicOp::Binary(op) => match op {
+                BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => {
+                    Self::eval_arith(&op, lhs, rhs)
+                }
+                BinaryOp::And | BinaryOp::Or => Self::eval_bool(&op, lhs, rhs),
+                _ => Self::eval_compare(&op, lhs, rhs),
+            },
+            DynamicOp::Neg => Self::eval_neg(lhs),
+            DynamicOp::Not => Self::as_bool(&lhs).map(|value| Value::Bool(!value)),
+            DynamicOp::Condition => Self::as_bool(&lhs).map(Value::Bool),
+        };
+        result.map_err(|err| match err {
+            ExecError::Runtime(message) => message,
+            _ => "unsupported operands".to_string(),
+        })
+    }
+
+    fn as_bool(value: &Value) -> ExecResult<bool> {
         match value.unboxed() {
             Value::Bool(v) => Ok(v),
             _ => Err(ExecError::Runtime("condition must be a Bool".to_string())),
@@ -4778,7 +4852,7 @@ impl Interpreter {
         }
     }
 
-    fn eval_arith(&self, op: &BinaryOp, left: Value, right: Value) -> ExecResult<Value> {
+    fn eval_arith(op: &BinaryOp, left: Value, right: Value) -> ExecResult<Value> {
         let left = left.unboxed();
         let right = right.unboxed();
         match (left, right) {
@@ -4822,7 +4896,7 @@ impl Interpreter {
         }
     }
 
-    fn eval_range(&self, left: Value, right: Value) -> ExecResult<Value> {
+    fn eval_range(left: Value, right: Value) -> ExecResult<Value> {
         match (left.unboxed(), right.unboxed()) {
             (Value::Int(start), Value::Int(end)) => {
                 if start > end {
@@ -4831,16 +4905,16 @@ impl Interpreter {
                 let items = (start..=end).map(Value::Int).collect::<Vec<_>>().into();
                 Ok(Value::List(items))
             }
-            (Value::Float(start), Value::Float(end)) => self.eval_float_range(start, end),
-            (Value::Int(start), Value::Float(end)) => self.eval_float_range(start as f64, end),
-            (Value::Float(start), Value::Int(end)) => self.eval_float_range(start, end as f64),
+            (Value::Float(start), Value::Float(end)) => Self::eval_float_range(start, end),
+            (Value::Int(start), Value::Float(end)) => Self::eval_float_range(start as f64, end),
+            (Value::Float(start), Value::Int(end)) => Self::eval_float_range(start, end as f64),
             _ => Err(ExecError::Runtime(
                 "range expects numeric bounds".to_string(),
             )),
         }
     }
 
-    fn eval_float_range(&self, start: f64, end: f64) -> ExecResult<Value> {
+    fn eval_float_range(start: f64, end: f64) -> ExecResult<Value> {
         if !start.is_finite() || !end.is_finite() {
             return Err(ExecError::Runtime("invalid range bounds".to_string()));
         }
@@ -4857,7 +4931,7 @@ impl Interpreter {
         Ok(Value::list(items))
     }
 
-    fn eval_compare(&self, op: &BinaryOp, left: Value, right: Value) -> ExecResult<Value> {
+    fn eval_compare(op: &BinaryOp, left: Value, right: Value) -> ExecResult<Value> {
         let left = left.unboxed();
         let right = right.unboxed();
         let result = match (left, right) {
@@ -4915,9 +4989,9 @@ impl Interpreter {
         Ok(Value::Bool(result))
     }
 
-    fn eval_bool(&self, op: &BinaryOp, left: Value, right: Value) -> ExecResult<Value> {
-        let left = self.as_bool(&left)?;
-        let right = self.as_bool(&right)?;
+    fn eval_bool(op: &BinaryOp, left: Value, right: Value) -> ExecResult<Value> {
+        let left = Self::as_bool(&left)?;
+        let right = Self::as_bool(&right)?;
         let result = match op {
             BinaryOp::And => left && right,
             BinaryOp::Or => left || right,

@@ -623,6 +623,35 @@ See also: [Builtins and runtime subsystems](#builtins-and-runtime-subsystems), [
 - `crypto.hmac(algo: String, key: Bytes, data: Bytes) -> Bytes` supports `sha256` / `sha512`
 - `crypto.random_bytes(n: Int) -> Bytes` returns cryptographically secure random bytes
 - `crypto.constant_time_eq(a: Bytes, b: Bytes) -> Bool` compares bytes in constant-time form
+- `text.len(s: String) -> Int` returns the number of Unicode scalar values
+- `text.byte_len(s: String) -> Int` returns the length in UTF-8 bytes
+- `text.chars(s: String) -> List<String>` returns one string per scalar value
+- `text.slice(s: String, start: Int, count: Int) -> String` returns `count` scalar values from `start`
+- `list.len(xs: List<T>) -> Int` returns the element count in O(1)
+- `fs.read(path: String) -> String!fs.error` reads a whole file as UTF-8
+- `fs.write(path: String, contents: String) -> Unit!fs.error` creates or truncates a file
+- `process.exit(code: Int)` ends the process with `code`
+
+Text notes:
+
+- positions and counts are Unicode scalar values, not bytes or grapheme clusters
+- `text.slice` requires `start >= 0`, `count >= 0`, and `start + count <= text.len(s)`; otherwise it
+  raises a runtime error (`runtime_range_error`)
+
+File system notes:
+
+- paths go to the operating system unchanged and resolve against the process working directory,
+  not the package root; there is no sandbox
+- `fs.write` requires the parent directory to exist and is not atomic
+- `fs.error` fields: `code: String`, `message: String`, `path: String`
+- codes: `not_found`, `permission_denied`, `is_directory`, `invalid_utf8`, `invalid_path`,
+  `io_error`
+
+Process exit notes:
+
+- stdout and stderr are flushed, then the process terminates; no further code runs
+- `code` must be in `0..255`; otherwise a runtime error (`runtime_range_error`) is raised instead
+- the CLI and AOT binaries pass `code` through as the process exit status
 
 `input` behavior notes:
 
@@ -714,6 +743,7 @@ fallback behavior.
 - `http.request/get/post` calls require `requires network`
 - `time.*` calls require `requires time`
 - `crypto.*` calls require `requires crypto`
+- `fs.*` calls require `requires fs`
 - `std:htmx` helpers require `requires network`
 - calls to imported module functions require the caller to declare the callee module's capabilities
 - calls to imported components require the caller to declare the callee component module's capabilities
@@ -968,6 +998,8 @@ use boxed state.
 - `list[idx]` reads list element; `idx` must be in-bounds `Int`
 - out-of-bounds list access raises runtime error
 - `map[key]` reads map element; missing key yields `null`
+- `list?[idx]` yields `null` when `idx` is out of range (negative included), and `x?[idx]` yields
+  `null` when `x` is `null`
 
 Assignment targets allow:
 

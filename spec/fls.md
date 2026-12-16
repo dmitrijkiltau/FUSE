@@ -88,7 +88,7 @@ Top level:
 ```ebnf
 Program        := { RequiresDecl } { TopDecl }
 RequiresDecl   := "requires" Capability { "," Capability } NEWLINE
-Capability     := "db" | "crypto" | "network" | "time"
+Capability     := "db" | "crypto" | "network" | "time" | "fs"
 
 TopDecl        := ImportDecl
                 | AppDecl
@@ -451,13 +451,15 @@ Reserved namespace:
 - `null` is the optional empty value.
 - `x ?? y` is null-coalescing.
 - `x?.field` and `x?[idx]` are optional access forms.
+- `x?[idx]` accepts a `List` or `Map`, optional or not, and has the optional element type. It is
+  `null` when `x` is `null`, when `idx` is out of range for a list, or when a map has no such key.
 - `Some` / `None` are valid match patterns.
 
 ### Results (`T!` / `T!E`)
 
 - `T!E` desugars to `Result<T, E>`.
 - `T!` is invalid; result types must declare an explicit error domain.
-- for function/service return boundaries, each `E` must be a declared nominal `type` or `enum` (including chained forms like `T!AuthError!DbError`)
+- for function/service return boundaries, each `E` must be a declared nominal `type` or `enum`, or the builtin `fs.error` (including chained forms like `T!AuthError!DbError`)
 - `expr ?! err` applies bang-chain error conversion.
 - `expr ?!` is propagation-only for `Result<T,E>`; `Option<T> ?!` requires an explicit `err`.
 
@@ -522,7 +524,8 @@ Loader diagnostics for derived-type failures use stable codes `FUSE_TYPE_DERIVE_
 Inside a `spawn` block, semantic analysis rejects:
 
 - `box` capture/use (including captured outer boxed bindings)
-- runtime side-effect builtins (`db.*`, `serve`, `print`, `input`, `log`, `env`, `env_int`, `env_float`, `env_bool`, `asset`, `svg.inline`)
+- runtime side-effect builtins (`db.*`, `serve`, `print`, `input`, `log`, `env`, `env_int`, `env_float`, `env_bool`, `asset`, `svg.inline`, `fs.*`)
+- `process.exit`
 - mutation of captured outer bindings
 
 Structured task lifetime checks are also enforced at compile time:
@@ -535,6 +538,15 @@ These restrictions are part of the language contract for deterministic cross-bac
 
 See also: [Imports and modules (current)](#imports-and-modules-current), [Runtime semantics](runtime.md), [Scope + constraints](../governance/scope.md).
 
+### Builtin namespaces `text`, `list`, `fs`, `process`
+
+A user declaration, local binding, or import with one of these names takes precedence over the
+builtin namespace.
+
+`process.exit` is rejected (`FUSE_EXIT_CONTEXT`) inside `service` route bodies, `spawn` blocks,
+`transaction` blocks, and `test` blocks. The restriction is lexical: it does not follow calls into
+functions.
+
 ### Transaction static restrictions
 
 `transaction:` defines a compiler-constrained block for deterministic DB transaction scope.
@@ -546,6 +558,7 @@ Inside a `transaction` block, semantic analysis rejects:
 - early `return`
 - loop control flow (`break` / `continue`)
 - capability use outside `db`
+- `process.exit`
 
 Module-level guardrails for `transaction` blocks:
 
@@ -656,7 +669,7 @@ Package dependency resolution (`dep:` imports):
 Module capabilities:
 
 - modules may declare capability requirements with top-level `requires` declarations
-- allowed capabilities are `db`, `crypto`, `network`, and `time`
+- allowed capabilities are `db`, `crypto`, `network`, `time`, and `fs`
 - duplicate capability declarations in one module are semantic errors
 - capability checks are compile-time only (no runtime capability guard)
 - calls requiring capabilities are rejected when the current module does not declare them
@@ -668,6 +681,7 @@ Module capabilities:
   (`http.request`, `http.get`, `http.post`)
 - `requires time` gates access to runtime `time.*` builtins (`now`, `format`, `parse`, `sleep`)
 - `requires crypto` gates access to runtime `crypto.*` builtins (`hash`, `hmac`, `random_bytes`, `constant_time_eq`)
+- `requires fs` gates access to runtime `fs.*` builtins (`read`, `write`)
 - call sites to imported module functions must declare every capability required by the callee module
   (capability leakage across module boundaries is rejected)
 - `transaction` blocks are valid only in modules with `requires db` and no additional capabilities

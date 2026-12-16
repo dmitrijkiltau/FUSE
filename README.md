@@ -145,6 +145,7 @@ Current capability checks:
 - `http.request/get/post` require `requires network`
 - `time(...)` / `time.*` require `requires time`
 - `crypto.*` requires `requires crypto`
+- `fs.*` requires `requires fs`
 - calling imported module functions requires declaring the callee module's capabilities
 - `transaction:` blocks require `requires db` and reject non-`db` capability usage inside the block
 
@@ -545,6 +546,7 @@ If two documents disagree, defer to the owning document listed for that tier.
 | `guides/htmx.md` | HTMX patterns and `std:htmx` usage |
 | `guides/migrations/0.8-to-0.9.md` | Migration guide for `0.8.x -> 0.9.0` |
 | `guides/migrations/0.9-to-1.0.md` | Migration guide for `0.9.x -> 1.0.0` |
+| `guides/migrations/1.3-to-1.4.md` | Migration guide for `1.3.x -> 1.4.0` |
 
 ### Operations contracts
 

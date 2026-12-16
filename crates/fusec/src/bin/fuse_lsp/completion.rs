@@ -554,6 +554,46 @@ fn builtin_member_signature_info(base: &str, member: &str) -> Option<SignatureIn
             params: vec!["a: Bytes".to_string(), "b: Bytes".to_string()],
             documentation: Some("Compares two byte sequences in constant time.".to_string()),
         }),
+        ("text", "len") => Some(SignatureInfo {
+            label: "fn text.len(s: String) -> Int".to_string(),
+            params: vec!["s: String".to_string()],
+            documentation: Some("Returns the number of Unicode scalar values.".to_string()),
+        }),
+        ("text", "byte_len") => Some(SignatureInfo {
+            label: "fn text.byte_len(s: String) -> Int".to_string(),
+            params: vec!["s: String".to_string()],
+            documentation: Some("Returns the length in UTF-8 bytes.".to_string()),
+        }),
+        ("text", "chars") => Some(SignatureInfo {
+            label: "fn text.chars(s: String) -> List<String>".to_string(),
+            params: vec!["s: String".to_string()],
+            documentation: Some("Returns one string per Unicode scalar value.".to_string()),
+        }),
+        ("text", "slice") => Some(SignatureInfo {
+            label: "fn text.slice(s: String, start: Int, count: Int) -> String".to_string(),
+            params: vec!["s: String".to_string(), "start: Int".to_string(), "count: Int".to_string()],
+            documentation: Some("Returns `count` scalar values from `start`; a runtime error if out of range.".to_string()),
+        }),
+        ("list", "len") => Some(SignatureInfo {
+            label: "fn list.len(xs: List<T>) -> Int".to_string(),
+            params: vec!["xs: List<T>".to_string()],
+            documentation: Some("Returns the element count.".to_string()),
+        }),
+        ("fs", "read") => Some(SignatureInfo {
+            label: "fn fs.read(path: String) -> String!fs.error".to_string(),
+            params: vec!["path: String".to_string()],
+            documentation: Some("Reads a whole file as UTF-8. Requires `requires fs`.".to_string()),
+        }),
+        ("fs", "write") => Some(SignatureInfo {
+            label: "fn fs.write(path: String, contents: String) -> Unit!fs.error".to_string(),
+            params: vec!["path: String".to_string(), "contents: String".to_string()],
+            documentation: Some("Creates or truncates a file. Requires `requires fs`.".to_string()),
+        }),
+        ("process", "exit") => Some(SignatureInfo {
+            label: "fn process.exit(code: Int)".to_string(),
+            params: vec!["code: Int".to_string()],
+            documentation: Some("Flushes output and ends the process with `code` (0..255).".to_string()),
+        }),
         ("json", "encode") => Some(SignatureInfo {
             label: "fn json.encode(value) -> String".to_string(),
             params: vec!["value".to_string()],
@@ -2353,6 +2393,10 @@ fn builtin_receiver_methods(receiver: &str) -> &'static [&'static str] {
         "http" => &["request", "get", "post"],
         "time" => &["now", "sleep", "format", "parse"],
         "crypto" => &["hash", "hmac", "random_bytes", "constant_time_eq"],
+        "text" => &["len", "byte_len", "chars", "slice"],
+        "list" => &["len"],
+        "fs" => &["read", "write"],
+        "process" => &["exit"],
         "Htmx" => &[
             "is_request",
             "is_boosted",

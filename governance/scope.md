@@ -136,6 +136,8 @@ Next priorities (post-`1.3.0`):
 3. Refine LSP relevance and indexing UX beyond current latency/scalability gates.
 4. Expand DB/runtime ergonomics without crossing into full ORM territory.
 5. Strengthen release artifact integrity/provenance automation in CI.
+6. Tooling surface for `1.4.0` (RFC 0015): `text`, `list`, `fs`, and `process` builtins and the
+   `fs` capability.
 
 Likely future candidates (not committed MVP scope):
 

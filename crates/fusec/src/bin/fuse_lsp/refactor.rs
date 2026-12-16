@@ -1599,6 +1599,7 @@ fn capability_sort_rank(capability: Capability) -> u8 {
         Capability::Network => 1,
         Capability::Time => 2,
         Capability::Crypto => 3,
+        Capability::Fs => 4,
     }
 }
 

@@ -39,6 +39,8 @@ Status: `NOT ALLOWED`
 - No custom file-type resolution pipeline beyond the built-in language set.
 - Built-in `.md` / `.json` asset imports are fixed language features owned by
   `../spec/fls.md` and `../spec/runtime.md`, not extensibility points.
+- `fs.read` is runtime I/O behind `requires fs`; it is not an import loader and does not touch
+  import resolution.
 
 Reason: import resolution must remain deterministic, repository-local, and parity-tested across
 AST/native/CLI/LSP flows.

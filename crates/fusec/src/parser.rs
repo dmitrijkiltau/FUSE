@@ -78,7 +78,7 @@ impl<'a> Parser<'a> {
                 None => self.diags.error(
                     capability_ident.span,
                     format!(
-                        "unknown capability {}; expected one of: db, crypto, network, time",
+                        "unknown capability {}; expected one of: db, crypto, network, time, fs",
                         capability_ident.name
                     ),
                 ),

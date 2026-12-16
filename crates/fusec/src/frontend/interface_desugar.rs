@@ -787,6 +787,7 @@ impl<'a> InterfaceRewriter<'a> {
             "db" | "json" | "html" | "svg" | "request" | "response" | "http" | "time" | "crypto" => {
                 Ty::External(name.to_string())
             }
+            _ if crate::runtime_tooling::is_namespace(name) => Ty::External(name.to_string()),
             _ => Ty::Unknown,
         }
     }
