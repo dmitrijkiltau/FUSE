@@ -8679,6 +8679,14 @@ fn return_kind(ty: &TypeRef, program: &IrProgram) -> Option<ReturnKind> {
         TypeRefKind::Simple(name) if program.enums.contains_key(&name.name) => {
             Some(ReturnKind::Heap)
         }
+        TypeRefKind::Simple(name)
+            if matches!(
+                name.name.as_str(),
+                "http.response" | "http.error" | "fs.error"
+            ) =>
+        {
+            Some(ReturnKind::Value)
+        }
         TypeRefKind::Optional(_) => Some(ReturnKind::Value),
         TypeRefKind::Result { ok, .. } => return_kind(ok, program),
         TypeRefKind::Refined { base, .. } if base.name == "Int" => Some(ReturnKind::Int),

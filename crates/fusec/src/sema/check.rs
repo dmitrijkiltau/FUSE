@@ -52,6 +52,7 @@ const FUSE_EXIT_CONTEXT: &str = "FUSE_EXIT_CONTEXT";
 /// Builtin error domain of `fs.read` and `fs.write`.
 const FS_ERROR: &str = "fs.error";
 const HTTP_ERROR: &str = "http.error";
+const HTTP_RESPONSE: &str = "http.response";
 const FUSE_ANNOTATION_WRONG_CONTEXT: &str = "FUSE_ANNOTATION_WRONG_CONTEXT";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -156,7 +157,6 @@ impl<'a> Checker<'a> {
     ) -> Self {
         let mut env = TypeEnv::new();
         env.insert_builtin("log");
-        env.insert_builtin_with_ty("db", Ty::External("db".to_string()));
         env.insert_builtin_with_ty(
             "env",
             Ty::Fn(FnSig {
@@ -205,7 +205,6 @@ impl<'a> Checker<'a> {
                 ret: Box::new(Ty::Option(Box::new(Ty::Bool))),
             }),
         );
-        env.insert_builtin("json");
         env.insert_builtin("print");
         env.insert_builtin_with_ty(
             "input",
@@ -233,13 +232,6 @@ impl<'a> Checker<'a> {
             }),
         );
         env.insert_builtin("serve");
-        env.insert_builtin_with_ty("crypto", Ty::External("crypto".to_string()));
-        env.insert_builtin_with_ty("task", Ty::External("task".to_string()));
-        env.insert_builtin_with_ty("html", Ty::External("html".to_string()));
-        env.insert_builtin_with_ty("svg", Ty::External("svg".to_string()));
-        env.insert_builtin_with_ty("request", Ty::External("request".to_string()));
-        env.insert_builtin_with_ty("response", Ty::External("response".to_string()));
-        env.insert_builtin_with_ty("http", Ty::External("http".to_string()));
         env.insert_builtin("errors");
         let declared_capabilities = module_capabilities
             .get(&module_id)
@@ -1225,7 +1217,12 @@ impl<'a> Checker<'a> {
                 let ExprKind::Ident(base_ident) = &base.kind else {
                     return;
                 };
-                match base_ident.name.as_str() {
+                let builtin = if self.user_declares(&base_ident.name) {
+                    ""
+                } else {
+                    base_ident.name.as_str()
+                };
+                match builtin {
                     "db" if matches!(name.name.as_str(), "exec" | "query" | "one" | "from") => {
                         self.require_capability(span, Capability::Db, "db call")
                     }
@@ -1234,9 +1231,7 @@ impl<'a> Checker<'a> {
                         Capability::Network,
                         &format!("call http.{}", name.name),
                     ),
-                    "time" if !self.user_declares("time") => {
-                        self.require_capability(span, Capability::Time, "time call")
-                    }
+                    "time" => self.require_capability(span, Capability::Time, "time call"),
                     "crypto" => self.require_capability(span, Capability::Crypto, "crypto call"),
                     _ => {}
                 }
@@ -1620,9 +1615,14 @@ impl<'a> Checker<'a> {
                     }
                 }
                 if self.in_spawn_scope() {
-                    let forbidden = spawn_forbidden_builtin(callee)
-                        .filter(|name| *name != "time.sleep" || !self.user_declares("time"));
-                    if let Some(forbidden) = forbidden {
+                    let user_member = matches!(
+                        &callee.kind,
+                        ExprKind::Member { base, .. }
+                            if matches!(&base.kind, ExprKind::Ident(i) if self.user_declares(&i.name))
+                    );
+                    if let Some(forbidden) =
+                        spawn_forbidden_builtin(callee).filter(|_| !user_member)
+                    {
                         self.diags.error(
                             expr.span,
                             format!("spawn blocks cannot call side-effect builtin {forbidden}"),
@@ -1643,6 +1643,7 @@ impl<'a> Checker<'a> {
                     if let ExprKind::Ident(ident) = &base.kind {
                         if ident.name == "db"
                             && matches!(name.name.as_str(), "exec" | "query" | "one")
+                            && !self.user_declares("db")
                         {
                             if uses_html_block {
                                 self.diags.error(
@@ -2770,7 +2771,7 @@ impl<'a> Checker<'a> {
     /// Emit FUSE_RAW_QUERY_UNANNOTATED if the expression is a db.exec or db.query call
     /// without a @raw_query annotation on the enclosing statement.
     fn check_unannotated_raw_query(&mut self, expr: &Expr) {
-        if self.in_migration_block {
+        if self.in_migration_block || self.user_declares("db") {
             return;
         }
         if is_raw_db_call(expr) {
@@ -3649,7 +3650,7 @@ impl<'a> Checker<'a> {
         }
         // Only proceed if the chain is syntactically rooted at db.from(...).
         // This avoids evaluating unrelated member calls (e.g. Module.method).
-        if Self::extract_from_table_name(base).is_none() {
+        if self.user_declares("db") || Self::extract_from_table_name(base).is_none() {
             return None;
         }
         // Evaluate the inner chain to trigger capability and type checks.
@@ -4628,7 +4629,10 @@ impl<'a> Checker<'a> {
             );
             return Ty::Unknown;
         }
-        if crate::runtime_tooling::is_namespace(&ident.name) || ident.name == "time" {
+        if ident.name == "json" {
+            return Ty::Unknown;
+        }
+        if crate::runtime_tooling::is_builtin_namespace(&ident.name) || ident.name == "task" {
             return Ty::External(ident.name.clone());
         }
         self.diags
@@ -4877,8 +4881,12 @@ impl<'a> Checker<'a> {
                 return Ty::TypeParam(name.to_string());
             }
         }
-        // A module imported as `fs` or `http` wins over the builtin error type.
-        for (builtin, namespace) in [(FS_ERROR, "fs"), (HTTP_ERROR, "http")] {
+        // A module imported as `fs` or `http` wins over the builtin types.
+        for (builtin, namespace) in [
+            (FS_ERROR, "fs"),
+            (HTTP_ERROR, "http"),
+            (HTTP_RESPONSE, "http"),
+        ] {
             let module_map = self.module_maps.get(&module_id).unwrap_or(self.modules);
             if name == builtin && module_map.get(namespace).is_none() {
                 return Ty::External(builtin.to_string());
@@ -5537,7 +5545,7 @@ impl<'a> Checker<'a> {
     fn should_use_html_tag_builtin(&mut self, name: &str) -> bool {
         should_use_html_tag_builtin(
             name,
-            name != "html" && self.env.lookup(name).is_some(),
+            self.env.lookup(name).is_some(),
             self.fn_sig_in(self.module_id, name).is_some(),
             self.config_info(name).is_some(),
             self.import_items.contains_key(name) || self.import_assets.contains_key(name),

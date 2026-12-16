@@ -538,7 +538,10 @@ These restrictions are part of the language contract for deterministic cross-bac
 
 See also: [Imports and modules (current)](#imports-and-modules-current), [Runtime semantics](runtime.md), [Scope + constraints](../governance/scope.md).
 
-### Builtin namespaces `text`, `list`, `fs`, `process`, `time`
+### Builtin namespaces
+
+`db`, `json`, `html`, `svg`, `request`, `response`, `http`, `time`, `crypto`, `text`, `list`,
+`fs`, `process`
 
 A user declaration, local binding, or import with one of these names takes precedence over the
 builtin namespace.

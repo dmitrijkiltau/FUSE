@@ -1681,28 +1681,7 @@ impl FuncBuilder {
                 }
                 ExprKind::Member { base, name } => {
                     if let ExprKind::Ident(ident) = &base.kind {
-                        if ident.name == "db"
-                            || ident.name == "json"
-                            || ident.name == "html"
-                            || ident.name == "svg"
-                            || ident.name == "request"
-                            || ident.name == "response"
-                            || ident.name == "http"
-                            || ident.name == "crypto"
-                        {
-                            for arg in args {
-                                self.lower_expr(&arg.value);
-                            }
-                            self.emit(Instr::Call {
-                                name: format!("{}.{}", ident.name, name.name),
-                                argc: args.len(),
-                                kind: CallKind::Builtin,
-                            });
-                            return;
-                        }
-                    }
-                    if let ExprKind::Ident(ident) = &base.kind {
-                        if (runtime_tooling::is_namespace(&ident.name) || ident.name == "time")
+                        if runtime_tooling::is_builtin_namespace(&ident.name)
                             && !self.declares_name(&ident.name)
                         {
                             for arg in args {

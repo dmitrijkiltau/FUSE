@@ -514,3 +514,134 @@ app "t":
         "unsupported_scheme\n",
     );
 }
+
+#[test]
+fn user_declarations_take_precedence_over_builtin_namespaces() {
+    let dir = temp_dir("namespaces");
+    fs::write(dir.join("mod.fuse"), "fn now() -> Int:\n  return 11\n").expect("write module");
+    for name in [
+        "db", "json", "html", "svg", "request", "response", "http", "time", "crypto",
+    ] {
+        fs::write(
+            dir.join(format!("item_{name}.fuse")),
+            format!("fn {name}() -> Int:\n  return 12\n"),
+        )
+        .expect("write module");
+        let cases = [
+            (
+                "alias",
+                format!("import {name} from \"./mod\"\n\napp \"t\":\n  print({name}.now())\n"),
+                "11\n".to_string(),
+            ),
+            (
+                "import",
+                format!(
+                    "import {{ {name} }} from \"./item_{name}\"\n\napp \"t\":\n  print({name}())\n"
+                ),
+                "12\n".to_string(),
+            ),
+            (
+                "fn",
+                format!("fn {name}() -> Int:\n  return 4\n\napp \"t\":\n  print({name}())\n"),
+                "4\n".to_string(),
+            ),
+            (
+                "enum",
+                format!("enum {name}:\n  At(Int)\n\napp \"t\":\n  print({name}.At(3))\n"),
+                format!("{name}.At(3)\n"),
+            ),
+            (
+                "config",
+                format!(
+                    "config {name}:\n  zone: String = \"utc\"\n\napp \"t\":\n  print({name}.zone)\n"
+                ),
+                "utc\n".to_string(),
+            ),
+        ];
+        for (kind, source, expected) in cases {
+            let entry = dir.join(format!("{kind}_{name}.fuse"));
+            fs::write(&entry, source).expect("write program");
+            let check = fusec(&["--check"], &entry);
+            assert!(
+                check.status.success(),
+                "{kind} {name}: {}",
+                String::from_utf8_lossy(&check.stderr)
+            );
+            for backend in BACKENDS {
+                let output = fusec(&["--run", "--backend", backend], &entry);
+                assert_eq!(
+                    String::from_utf8_lossy(&output.stdout),
+                    expected,
+                    "{kind} {name} {backend}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn builtin_namespaces_still_need_their_capabilities() {
+    for (tag, call, capability) in [
+        ("cap_db", "db.exec(\"select 1\")", "db"),
+        ("cap_http", "http.get(\"http://x\")", "network"),
+        ("cap_crypto", "crypto.random_bytes(1)", "crypto"),
+    ] {
+        let other = if capability == "network" {
+            "time"
+        } else {
+            "network"
+        };
+        assert_check_error(
+            tag,
+            &format!("requires {other}\n\napp \"t\":\n  print({call})\n"),
+            &format!("requires capability {capability}"),
+        );
+    }
+}
+
+#[test]
+fn svg_is_usable_as_an_html_tag() {
+    assert_runs(
+        "svg_tag",
+        "app \"t\":\n  print(html.render(svg()))\n",
+        0,
+        "<svg></svg>\n",
+    );
+}
+
+#[test]
+fn http_response_is_a_type_name() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}/", listener.local_addr().expect("address"));
+    // One request per backend.
+    let server = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for stream in listener.incoming().take(BACKENDS.len()) {
+            let mut stream = stream.expect("accept");
+            let _ = stream.read(&mut [0; 1024]).expect("read request");
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi")
+                .expect("write response");
+        }
+    });
+    let source = r#"
+requires network
+
+fn fetch(url: String) -> http.response!http.error:
+  return http.get(url)
+
+fn status(response: http.response) -> Int:
+  return response.status
+
+app "t":
+  match fetch("URL"):
+    Ok(response):
+      print(status(response))
+      print(response.body)
+    Err(e):
+      print(e.code)
+"#
+    .replace("URL", &url);
+    assert_runs("http_response_type", &source, 0, "200\nhi\n");
+    server.join().expect("server");
+}

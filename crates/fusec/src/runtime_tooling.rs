@@ -27,6 +27,16 @@ pub fn is_namespace(name: &str) -> bool {
     NAMESPACES.contains(&name)
 }
 
+/// Any builtin namespace, including those implemented outside this module. A user
+/// declaration, local binding or import with the same name takes precedence.
+pub fn is_builtin_namespace(name: &str) -> bool {
+    is_namespace(name)
+        || matches!(
+            name,
+            "db" | "json" | "html" | "svg" | "request" | "response" | "http" | "time" | "crypto"
+        )
+}
+
 /// Runs a builtin. `Err` is a runtime error; `fs` failures are `Result` values instead.
 pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
     let args: Vec<Value> = args.iter().map(Value::unboxed).collect();
