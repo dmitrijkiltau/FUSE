@@ -71,7 +71,7 @@ Users can:
 Users cannot:
 
 - register custom type constructors in the compiler
-- add user-defined generic systems/traits/polymorphism frameworks
+- add generic type constructors or runtime polymorphism frameworks
 - add runtime reflection hooks that alter type behavior
 
 Core type changes are language changes and require spec + tests, not per-project plugins.

@@ -3,7 +3,7 @@
 - Status: Proposed
 - Authors: FUSE maintainers (draft)
 - Created: 2026-12-15
-- Updated: 2026-12-15
+- Updated: 2026-12-16
 - Related PRs: N/A
 - Related issues: N/A (groundwork for a bootstrap strategy RFC; not yet written, to be numbered 0016 or later)
 
@@ -33,7 +33,8 @@ character of a string, and cannot choose its exit code. This blocks tooling writ
 in particular, the long-term self-hosting goal (a lexer is the smallest meaningful first step).
 
 Probes on branch `1.4.0` at `1b94ed5`, with `fuse run --backend ast` and `--backend native`
-(same outcome on both):
+(same outcome on both).
+The divergences F1–F3 found by the same probes were fixed afterwards (section 7).
 
 | Probe | Result |
 |---|---|
@@ -161,16 +162,17 @@ blocks and `test` blocks with `FUSE_EXIT_CONTEXT`. No capability is required (se
 questions). The call is a statement of type `Unit`; unreachable-code diagnostics are out of
 scope.
 
-### 7. Conformance fixes shipped in `1.4.0`
+### 7. Conformance fixes (fixed for `1.4.0`)
 
-These restore documented or AST behavior and need no RFC (`CONTRIBUTING.md`: "bug fixes that
-restore already documented behavior"). All reproducers are in Appendix A.
+Fixed in `9290c16`; see the regression tests. These restore documented or AST behavior and need no
+RFC (`CONTRIBUTING.md`: "bug fixes that restore already documented behavior"). The original
+reproducers are in Appendix A.
 
-| # | Defect | Expected | Gate |
+| # | Defect (before the fix) | Behavior now | Regression test |
 |---|---|---|---|
-| F1 | `break`/`continue` inside a `match` block arm inside a loop fails native compile | same as AST | `parity_ast_native` |
-| F2 | `opt ?! Err(...)` propagation: native ends the program with `run error: ...`, AST returns an `Err` to the caller's `match` | AST behavior | `parity_ast_native` |
-| F3 | user `fn print` shadows the builtin in AST, but the builtin wins in native | user declaration wins on both | `ast_authority_parity` |
+| F1 | `break`/`continue` inside a `match` block arm inside a loop fails native compile | same as AST | `parity_loop_control_inside_match_and_if` |
+| F2 | `opt ?! Err(...)` propagation: native ends the program with `run error: ...`, AST returns an `Err` to the caller's `match` | AST behavior | `parity_bang_propagates_err_to_caller`, `parity_bang_inside_transaction_rolls_back_before_caller_resumes` |
+| F3 | user `fn print` shadows the builtin in AST, but the builtin wins in native | user declaration wins on both | `user_function_shadows_bare_builtin_across_backends` |
 
 ### 8. Charter compliance
 
@@ -180,7 +182,7 @@ restore already documented behavior"). All reproducers are in Appendix A.
 | Preserves deterministic cross-backend semantics? | Yes, by design; every surface gets AST/native/AOT parity tests. File results depend only on the OS. |
 | Specifiable without hidden behavior? | Yes: no implicit conversions, no syntax beyond one capability name. |
 | Keeps the language equally small? | Eight functions, four namespaces, one capability value. |
-| Compatible with the "Will Not Do" list? | Yes: checked against the full list; no conflict. |
+| Compatible with the "Will Not Do" list? | Yes: checked against the full list (as amended by RFC 0016); no conflict. |
 
 ### 9. CI gate duration
 
@@ -288,8 +290,8 @@ list), `governance/scope.md` (add this work to the post-`1.3.0` priorities),
 
 All in `1.4.0`, in this order:
 
-0. CI gate changes (section 9), as a separate PR.
-1. F1–F3 with regression tests. F1 affects `break` in a `match` arm, a natural pattern in a scanning loop.
+0. CI gate changes (section 9). Committed on `1.4.0`; savings not yet measured.
+1. Done (`9290c16`): F1–F3 with regression tests.
 2. List performance gate (section 3).
 3. Sections 2 and 4–6, `?[` decision, docs, migration note, acceptance example.
 
@@ -304,8 +306,10 @@ AST/native/AOT.
 1. Should `process.exit` require a capability (for example `requires process`)?
 2. Should `fs.exists` and `fs.read_bytes` join this RFC?
 3. `return Err(...)` / `Ok(...)` as constructor expressions: shown in `guides/reference.md`,
-   rejected by both backends (R5). Implement (additive, patterns already exist) or correct the
-   guide? Recommendation: implement, as a separate decision.
+   rejected by `check` and both backends (R5). Implement (additive, patterns already exist) or
+   correct the guide? Recommendation: implement, as a separate decision. Not a blocker: since the
+   F2 fix, `return null ?! LexError(...)` returns an `Err` on both backends, and a plain
+   `return x` returns `Ok`.
 4. Map and Bytes length (`map.len`, `bytes.len`) are left out because the lexer does not need them.
 
 ## Decision log
@@ -314,10 +318,14 @@ AST/native/AOT.
 - 2026-12-15: Revised: added `text.byte_len` and the list performance gate; retargeted to `1.4.0`;
   corrected the bootstrap RFC number; limited evidence to probes run on `1.4.0`
 - 2026-12-15: Added section 9 (CI gate duration)
+- 2026-12-16: F1–F3 marked fixed; noted the `null ?!` form (open question 3); charter aligned by RFC 0016
 
 ## Appendix A: Reproducers (`1.4.0` at `1b94ed5`; both backends unless noted)
 
-R1 / F1: `break` inside a `match` block arm. AST prints `3`; native fails to compile.
+R1–R3 are fixed (`9290c16`; regression tests in section 7). R4 and R5 still reproduce.
+
+R1 / F1 (fixed): `break` inside a `match` block arm. AST printed `3`; native failed to compile.
+Both now print `3`.
 
 ```fuse
 fn main():
@@ -333,7 +341,8 @@ app "p":
   main()
 ```
 
-R2 / F2: `?!` propagation. AST prints `err big @5`; native prints `run error: LexError(big)`.
+R2 / F2 (fixed): `?!` propagation. AST printed `err big @5`; native printed
+`run error: LexError(big)`. Both now print `err big @5`.
 
 ```fuse
 type LexError:
@@ -354,7 +363,8 @@ app "p":
   main()
 ```
 
-R3 / F3: shadowing. AST prints nothing (user function wins); native prints `1` (builtin wins).
+R3 / F3 (fixed): shadowing. AST printed nothing (user function wins); native printed `1` (builtin
+wins). Both now print nothing.
 
 ```fuse
 fn print(x: Int) -> Int:
@@ -399,8 +409,10 @@ app "p":
 ## Appendix B: Notes for a FUSE lexer
 
 - `at` is a keyword (`service X at "/path"`), so it cannot name a helper function.
-- Until Open question 3 is resolved, a lexer cannot construct `Err(...)` with `return`; it has to
-  report errors another way, for example as an error token.
+- `Err(...)` is not a constructor (open question 3). A lexer returns an error with
+  `return null ?! LexError(...)`.
+- An inline match arm `pattern -> expr` returns from the function (`spec/fls.md`); use the block
+  form `pattern:` to continue after the `match`.
 - A port of `crates/fusec/src/lexer.rs` also needs doc comments, string interpolation, multi-line
   strings, delimiter nesting and postfix continuation lines.
 

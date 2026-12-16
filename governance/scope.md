@@ -149,7 +149,7 @@ See also: [Backends](../spec/runtime.md#backends), [Builtins and runtime subsyst
 
 ## Non-goals (explicit)
 
-Identity-level non-goals (no generics, no macros, no reflection, no operator overloading,
+Identity-level non-goals (no generic types, no macros, no reflection, no operator overloading,
 no inheritance model, no backend dialects) are defined authoritatively in
 [IDENTITY_CHARTER.md](IDENTITY_CHARTER.md#explicit-will-not-do-list).
 

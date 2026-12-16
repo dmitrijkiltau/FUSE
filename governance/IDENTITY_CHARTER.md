@@ -49,8 +49,8 @@ FUSE is not:
 
 FUSE will not add the following language classes in the current product identity:
 
-- user-defined generics / parametric polymorphism
-- ad-hoc polymorphism (trait-style overload systems)
+- generic type declarations (`type`, `enum`, `interface` headers, `impl` blocks)
+- runtime polymorphism (dynamic dispatch, trait objects) or overload resolution
 - runtime reflection/introspection APIs that alter semantic behavior
 - macro systems (compile-time code generation / syntax rewriting by users)
 - user-defined import loaders / compile-time file-type plugin APIs
@@ -59,7 +59,10 @@ FUSE will not add the following language classes in the current product identity
 - backend-specific language dialects
 
 Existing built-in generic containers (`Option<T>`, `Result<T,E>`, `List<T>`, `Map<K,V>`) are part
-of the fixed core type system and do not imply user-defined generic abstractions.
+of the fixed core type system and do not imply user-defined generic types.
+
+Interfaces and generic callables are permitted only as compile-time, statically dispatched,
+monomorphized contracts.
 
 ## Change Filter (Required for New Features)
 

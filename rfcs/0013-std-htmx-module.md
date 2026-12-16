@@ -1,9 +1,9 @@
 # RFC 0013: `std.Htmx` Stdlib Module
 
-- Status: Proposed
+- Status: Implemented
 - Authors: FUSE maintainers
 - Created: 2026-03-30
-- Updated: 2026-03-30
+- Updated: 2026-12-16
 - Related PRs: N/A
 - Related issues: ops/v1.3.0.md
 
@@ -176,3 +176,4 @@ the stdlib module. Existing programs that do not import `std:htmx` are entirely 
 ## Decision log
 
 - 2026-03-30: Proposed
+- 2026-12-15: Implemented (released in `1.3.0`)
