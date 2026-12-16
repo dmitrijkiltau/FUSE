@@ -459,7 +459,7 @@ Reserved namespace:
 
 - `T!E` desugars to `Result<T, E>`.
 - `T!` is invalid; result types must declare an explicit error domain.
-- for function/service return boundaries, each `E` must be a declared nominal `type` or `enum`, or the builtin `fs.error` (including chained forms like `T!AuthError!DbError`)
+- for function/service return boundaries, each `E` must be a declared nominal `type` or `enum`, or a builtin `fs.error` / `http.error` (including chained forms like `T!AuthError!DbError`)
 - `expr ?! err` applies bang-chain error conversion.
 - `expr ?!` is propagation-only for `Result<T,E>`; `Option<T> ?!` requires an explicit `err`.
 
@@ -538,7 +538,7 @@ These restrictions are part of the language contract for deterministic cross-bac
 
 See also: [Imports and modules (current)](#imports-and-modules-current), [Runtime semantics](runtime.md), [Scope + constraints](../governance/scope.md).
 
-### Builtin namespaces `text`, `list`, `fs`, `process`
+### Builtin namespaces `text`, `list`, `fs`, `process`, `time`
 
 A user declaration, local binding, or import with one of these names takes precedence over the
 builtin namespace.

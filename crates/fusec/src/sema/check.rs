@@ -51,6 +51,7 @@ const FUSE_HTMX_WRONG_CONTEXT: &str = "FUSE_HTMX_WRONG_CONTEXT";
 const FUSE_EXIT_CONTEXT: &str = "FUSE_EXIT_CONTEXT";
 /// Builtin error domain of `fs.read` and `fs.write`.
 const FS_ERROR: &str = "fs.error";
+const HTTP_ERROR: &str = "http.error";
 const FUSE_ANNOTATION_WRONG_CONTEXT: &str = "FUSE_ANNOTATION_WRONG_CONTEXT";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -205,7 +206,6 @@ impl<'a> Checker<'a> {
             }),
         );
         env.insert_builtin("json");
-        env.insert_builtin_with_ty("time", Ty::External("time".to_string()));
         env.insert_builtin("print");
         env.insert_builtin_with_ty(
             "input",
@@ -1234,7 +1234,9 @@ impl<'a> Checker<'a> {
                         Capability::Network,
                         &format!("call http.{}", name.name),
                     ),
-                    "time" => self.require_capability(span, Capability::Time, "time call"),
+                    "time" if !self.user_declares("time") => {
+                        self.require_capability(span, Capability::Time, "time call")
+                    }
                     "crypto" => self.require_capability(span, Capability::Crypto, "crypto call"),
                     _ => {}
                 }
@@ -1618,7 +1620,9 @@ impl<'a> Checker<'a> {
                     }
                 }
                 if self.in_spawn_scope() {
-                    if let Some(forbidden) = spawn_forbidden_builtin(callee) {
+                    let forbidden = spawn_forbidden_builtin(callee)
+                        .filter(|name| *name != "time.sleep" || !self.user_declares("time"));
+                    if let Some(forbidden) = forbidden {
                         self.diags.error(
                             expr.span,
                             format!("spawn blocks cannot call side-effect builtin {forbidden}"),
@@ -4570,6 +4574,18 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether a local binding, declaration or import takes this name from a builtin namespace.
+    fn user_declares(&self, name: &str) -> bool {
+        self.env.lookup(name).is_some()
+            || self.import_assets.contains_key(name)
+            || self.import_items.contains_key(name)
+            || self.symbols.functions.contains_key(name)
+            || self.symbols.configs.contains_key(name)
+            || self.symbols.types.contains_key(name)
+            || self.symbols.enums.contains_key(name)
+            || self.modules.contains(name)
+    }
+
     fn resolve_ident_expr(&mut self, ident: &crate::ast::Ident) -> Ty {
         if let Some(var) = self.env.lookup(&ident.name) {
             if self.in_spawn_scope() && matches!(var.ty, Ty::Boxed(_)) {
@@ -4612,7 +4628,7 @@ impl<'a> Checker<'a> {
             );
             return Ty::Unknown;
         }
-        if crate::runtime_tooling::is_namespace(&ident.name) {
+        if crate::runtime_tooling::is_namespace(&ident.name) || ident.name == "time" {
             return Ty::External(ident.name.clone());
         }
         self.diags
@@ -4861,16 +4877,12 @@ impl<'a> Checker<'a> {
                 return Ty::TypeParam(name.to_string());
             }
         }
-        // A module imported as `fs` wins over the builtin error type.
-        if name == FS_ERROR
-            && self
-                .module_maps
-                .get(&module_id)
-                .unwrap_or(self.modules)
-                .get("fs")
-                .is_none()
-        {
-            return Ty::External(FS_ERROR.to_string());
+        // A module imported as `fs` or `http` wins over the builtin error type.
+        for (builtin, namespace) in [(FS_ERROR, "fs"), (HTTP_ERROR, "http")] {
+            let module_map = self.module_maps.get(&module_id).unwrap_or(self.modules);
+            if name == builtin && module_map.get(namespace).is_none() {
+                return Ty::External(builtin.to_string());
+            }
         }
         if !name.starts_with("std.") {
             if let Some((module_name, item_name)) = split_qualified_type_name(name) {
@@ -5296,7 +5308,7 @@ impl<'a> Checker<'a> {
     fn validate_error_domain_type(&mut self, span: Span, domain_ty: &Ty, context: &str) {
         match domain_ty {
             Ty::Struct(_) | Ty::Enum(_) | Ty::Unknown => {}
-            Ty::External(name) if name == FS_ERROR => {}
+            Ty::External(name) if name == FS_ERROR || name == HTTP_ERROR => {}
             Ty::Error => self.diags.error(
                 span,
                 format!(
@@ -5777,7 +5789,6 @@ fn mentions_type_param(ty: &Ty) -> bool {
 fn capability_for_ident_call(name: &str) -> Option<Capability> {
     match name {
         "serve" => Some(Capability::Network),
-        "time" => Some(Capability::Time),
         _ => None,
     }
 }

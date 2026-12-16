@@ -1688,7 +1688,6 @@ impl FuncBuilder {
                             || ident.name == "request"
                             || ident.name == "response"
                             || ident.name == "http"
-                            || ident.name == "time"
                             || ident.name == "crypto"
                         {
                             for arg in args {
@@ -1703,7 +1702,7 @@ impl FuncBuilder {
                         }
                     }
                     if let ExprKind::Ident(ident) = &base.kind {
-                        if runtime_tooling::is_namespace(&ident.name)
+                        if (runtime_tooling::is_namespace(&ident.name) || ident.name == "time")
                             && !self.declares_name(&ident.name)
                         {
                             for arg in args {

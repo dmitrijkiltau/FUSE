@@ -401,3 +401,116 @@ fn lexer_sketch_backends_agree() {
         assert_eq!(outputs[0].stdout, outputs[1].stdout, "{name}");
     }
 }
+
+#[test]
+fn user_time_declarations_take_precedence() {
+    assert_runs(
+        "time_local",
+        r#"
+type Clock:
+  now: Int
+
+fn read(time: Clock) -> Int:
+  return time.now
+
+app "t":
+  print(read(Clock(now=9)))
+"#,
+        0,
+        "9\n",
+    );
+    assert_runs(
+        "time_fn",
+        r#"
+requires network
+
+fn time() -> Int:
+  return 4
+
+app "t":
+  print(time())
+"#,
+        0,
+        "4\n",
+    );
+    assert_runs(
+        "time_enum",
+        r#"
+enum time:
+  At(Int)
+
+app "t":
+  print(time.At(3))
+"#,
+        0,
+        "time.At(3)\n",
+    );
+
+    let dir = temp_dir("time_import");
+    fs::write(
+        dir.join("clock.fuse"),
+        "fn now() -> Int:\n  return 11\n\nfn time() -> Int:\n  return 12\n",
+    )
+    .expect("write module");
+    for (file, source, expected) in [
+        (
+            "alias.fuse",
+            "requires network\n\nimport time from \"./clock\"\n\napp \"t\":\n  print(time.now())\n",
+            "11\n",
+        ),
+        (
+            "item.fuse",
+            "import { time } from \"./clock\"\n\napp \"t\":\n  print(time())\n",
+            "12\n",
+        ),
+    ] {
+        let entry = dir.join(file);
+        fs::write(&entry, source).expect("write program");
+        let check = fusec(&["--check"], &entry);
+        assert!(
+            check.status.success(),
+            "{file}: {}",
+            String::from_utf8_lossy(&check.stderr)
+        );
+        for backend in BACKENDS {
+            let output = fusec(&["--run", "--backend", backend], &entry);
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                expected,
+                "{file} {backend}"
+            );
+        }
+    }
+}
+
+#[test]
+fn builtin_time_still_needs_its_capability() {
+    assert_check_error(
+        "time_capability",
+        "requires network\n\napp \"t\":\n  print(time.now())\n",
+        "requires capability time",
+    );
+}
+
+#[test]
+fn http_error_is_a_result_error_domain() {
+    assert_runs(
+        "http_error_domain",
+        r#"
+requires network
+
+fn fetch(url: String) -> String!http.error:
+  let response = http.get(url) ?!
+  return response.body
+
+app "t":
+  match fetch("ftp://x"):
+    Ok(text):
+      print(text)
+    Err(e):
+      print(e.code)
+"#,
+        0,
+        "unsupported_scheme\n",
+    );
+}
