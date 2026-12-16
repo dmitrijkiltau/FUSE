@@ -1407,3 +1407,67 @@ app "p":
         "err boom\nerr outer\n2\n",
     );
 }
+
+/// Lists share storage between versions; no version may observe another's changes.
+#[test]
+fn parity_list_value_semantics() {
+    let program = r#"
+fn grow(xs: List<Int>) -> List<Int>:
+  var ys = xs
+  ys = ys + [0]
+  return ys
+
+app "p":
+  var a = [1]
+  a = a + [2]
+  let b = a
+  a = a + [3]
+  var c = b
+  c = c + [4]
+  print(json.encode(a))
+  print(json.encode(b))
+  print(json.encode(c))
+  print(json.encode(grow(a)))
+  print(json.encode(grow(a)))
+  print(json.encode(a))
+  a = a + a
+  print(json.encode(a))
+  var d = [[1], [2]]
+  let e = d
+  d[0] = [9]
+  d[1] = d[1] + [3]
+  print(json.encode(d))
+  print(json.encode(e))
+  var f = [1, 2]
+  for x in f:
+    f = f + [x]
+  print(json.encode(f))
+"#;
+    assert_parity_stdout(
+        "list_value_semantics",
+        program,
+        &[],
+        "[1,2,3]\n[1,2]\n[1,2,4]\n[1,2,3,0]\n[1,2,3,0]\n[1,2,3]\n[1,2,3,1,2,3]\n\
+         [[9],[2,3]]\n[[1],[2]]\n[1,2,1,2]\n",
+    );
+}
+
+#[test]
+fn parity_list_index_past_older_version_is_out_of_bounds() {
+    let program = r#"
+app "p":
+  var a = [1]
+  let b = a
+  a = a + [2]
+  print(b[1])
+"#;
+    for backend in ["ast", "native"] {
+        let output = run_temp_program(backend, program, &[]);
+        assert!(!output.status.success(), "{backend} unexpectedly succeeded");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("index out of bounds"),
+            "{backend}: {stderr}"
+        );
+    }
+}

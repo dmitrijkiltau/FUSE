@@ -33,7 +33,7 @@ fn native_value_roundtrip_string() {
 #[test]
 fn native_value_roundtrip_list() {
     let mut heap = NativeHeap::new();
-    let value = Value::List(vec![
+    let value = Value::list(vec![
         Value::Int(1),
         Value::Bool(false),
         Value::Float(2.5),

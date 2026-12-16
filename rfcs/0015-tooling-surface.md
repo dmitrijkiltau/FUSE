@@ -214,7 +214,8 @@ Changes, in both `pre-release-gate.yml` and `reliability-repeat.yml`:
 2. Set `cache-on-failure: true` on the `Swatinem/rust-cache` step.
 3. Add a `schedule` trigger (twice a week) so `main` keeps a cache that pull requests can restore.
 
-The savings are not yet measured. Accept the change after one cold and one warm run of each
+Cold runs after the change (2026-12-15, `ubuntu-24.04`, no cache): Pre-release Gate 4m19s,
+Reliability Repeat 3m26s. Warm runs are not yet measured. Accept the change after one cold and one warm run of each
 workflow are compared with the table above. No gate is removed or weakened. If warm runs are still
 too slow, look at `aot_parity_lock` next.
 

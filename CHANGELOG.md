@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## [1.4.0] - Unreleased
 
+### Changed
+
+- Lists no longer copy on every read, call or index access, and `xs = xs + [e]` is amortized O(1)
+  on the AST and native backends. Native memory use for list building is now linear. List semantics
+  are unchanged. `scripts/list_scaling_gate.sh` enforces the budget in the release smoke suite.
+
 ### Fixed
 
 - Native backend: `break` and `continue` inside a `match` arm or `if` branch in a loop no longer

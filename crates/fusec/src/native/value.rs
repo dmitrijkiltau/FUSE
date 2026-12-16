@@ -1,4 +1,6 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use crate::db::Db;
@@ -21,7 +23,7 @@ pub enum HeapValue {
     String(String),
     Bytes(Vec<u8>),
     Html(HtmlNode),
-    List(Vec<NativeValue>),
+    List(NativeList),
     Map(std::collections::HashMap<String, NativeValue>),
     Iterator(NativeIterator),
     Struct {
@@ -38,6 +40,54 @@ pub enum HeapValue {
     ResultErr(NativeValue),
     Boxed(NativeValue),
     Task(TaskValue),
+}
+
+/// An immutable list: a view of the first `len` items of a shared buffer. Appending to
+/// the longest view extends the buffer in place, so `xs = xs + [e]` is amortized O(1);
+/// shorter views keep their own length and never observe the new items.
+#[derive(Clone, Debug)]
+pub struct NativeList {
+    items: Rc<RefCell<Vec<NativeValue>>>,
+    len: usize,
+}
+
+impl NativeList {
+    pub fn new(items: Vec<NativeValue>) -> Self {
+        let len = items.len();
+        Self {
+            items: Rc::new(RefCell::new(items)),
+            len,
+        }
+    }
+
+    pub fn get(&self, index: usize) -> Option<NativeValue> {
+        if index >= self.len {
+            return None;
+        }
+        self.items.borrow().get(index).copied()
+    }
+
+    pub fn to_vec(&self) -> Vec<NativeValue> {
+        self.items.borrow()[..self.len].to_vec()
+    }
+
+    pub fn appended(&self, tail: &[NativeValue]) -> Self {
+        let len = self.len + tail.len();
+        {
+            let mut items = self.items.borrow_mut();
+            if items.len() == self.len {
+                items.extend_from_slice(tail);
+                return Self {
+                    items: Rc::clone(&self.items),
+                    len,
+                };
+            }
+        }
+        let mut items = Vec::with_capacity(len);
+        items.extend_from_slice(&self.items.borrow()[..self.len]);
+        items.extend_from_slice(tail);
+        Self::new(items)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -251,8 +301,8 @@ impl NativeHeap {
     fn mark_children(&self, value: &HeapValue, marks: &mut [bool], stack: &mut Vec<u64>) {
         match value {
             HeapValue::String(_) | HeapValue::Bytes(_) | HeapValue::Html(_) => {}
-            HeapValue::List(items) => {
-                for item in items {
+            HeapValue::List(list) => {
+                for item in list.items.borrow()[..list.len].iter() {
                     self.mark_native_value(item, marks, stack);
                 }
             }
@@ -371,7 +421,7 @@ impl NativeValue {
     }
 
     pub fn list(values: Vec<NativeValue>, heap: &mut NativeHeap) -> Self {
-        let handle = heap.insert(HeapValue::List(values));
+        let handle = heap.insert(HeapValue::List(NativeList::new(values)));
         Self {
             tag: NativeTag::Heap,
             payload: handle,
@@ -468,7 +518,7 @@ impl NativeValue {
             }
             Value::List(values) => {
                 let mut out = Vec::with_capacity(values.len());
-                for value in values {
+                for value in values.iter() {
                     out.push(Self::from_value(value, heap)?);
                 }
                 Some(Self::list(out, heap))
@@ -564,12 +614,12 @@ impl NativeValue {
                 HeapValue::String(value) => Some(Value::String(value.clone())),
                 HeapValue::Bytes(value) => Some(Value::Bytes(value.clone())),
                 HeapValue::Html(node) => Some(Value::Html(node.clone())),
-                HeapValue::List(values) => {
-                    let mut out = Vec::with_capacity(values.len());
-                    for value in values {
+                HeapValue::List(list) => {
+                    let mut out = Vec::with_capacity(list.len);
+                    for value in list.items.borrow()[..list.len].iter() {
                         out.push(value.to_value(heap)?);
                     }
-                    Some(Value::List(out))
+                    Some(Value::list(out))
                 }
                 HeapValue::Map(values) => {
                     let mut out = std::collections::HashMap::new();

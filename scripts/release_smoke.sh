@@ -7,7 +7,7 @@ USE_CASE_BENCH_MAX_ATTEMPTS="${FUSE_USE_CASE_BENCH_MAX_ATTEMPTS:-3}"
 CLEAR_FUSE_CACHE=0
 SKIP_BENCH=0
 
-TOTAL_STEPS=23
+TOTAL_STEPS=24
 STEP_INDEX=0
 CURRENT_STEP="initialization"
 
@@ -64,7 +64,7 @@ if ! [[ "$USE_CASE_BENCH_MAX_ATTEMPTS" =~ ^[1-9][0-9]*$ ]]; then
 fi
 
 if [[ "$SKIP_BENCH" -eq 1 ]]; then
-  TOTAL_STEPS=19
+  TOTAL_STEPS=20
 fi
 
 if [[ "$CLEAR_FUSE_CACHE" -eq 1 ]]; then
@@ -94,6 +94,9 @@ run_step "Release-mode compile check (fuse CLI)"
 
 run_step "Release-mode compile check (fusec binaries)"
 "$ROOT/scripts/cargo_env.sh" cargo build -p fusec --release --bins
+
+run_step "List performance gate (AST and native release builds)"
+"$ROOT/scripts/list_scaling_gate.sh"
 
 run_step "Build package from clean state"
 "$ROOT/scripts/fuse" build --clean

@@ -52,7 +52,8 @@ pub enum Value {
     Bytes(Vec<u8>),
     Html(HtmlNode),
     Null,
-    List(Vec<Value>),
+    /// Shared and copy-on-write: reading a variable or passing it to a function is O(1).
+    List(Arc<Vec<Value>>),
     Map(HashMap<String, Value>),
     Boxed(Arc<Mutex<Value>>),
     Query(Query),
@@ -305,6 +306,10 @@ impl Task {
 }
 
 impl Value {
+    pub fn list(items: Vec<Value>) -> Self {
+        Value::List(Arc::new(items))
+    }
+
     pub fn to_string_value(&self) -> String {
         match self.unboxed() {
             Value::Unit => "()".to_string(),
@@ -556,7 +561,7 @@ fn extract_validation_fields(value: Option<&Value>) -> Vec<rt_error::ValidationF
     let Value::List(items) = value else {
         return out;
     };
-    for item in items {
+    for item in Arc::unwrap_or_clone(items) {
         let item = item.unboxed();
         let Value::Struct { fields, .. } = item else {
             continue;
@@ -589,6 +594,25 @@ pub(crate) enum ExecError {
 }
 
 type ExecResult<T> = Result<T, ExecError>;
+
+/// Matches `name = name + tail`.
+fn self_add_assignment<'a>(target: &'a Expr, expr: &'a Expr) -> Option<(&'a str, &'a Expr)> {
+    let ExprKind::Ident(name) = &target.kind else {
+        return None;
+    };
+    let ExprKind::Binary {
+        op: BinaryOp::Add,
+        left,
+        right,
+    } = &expr.kind
+    else {
+        return None;
+    };
+    match &left.kind {
+        ExprKind::Ident(ident) if ident.name == name.name => Some((&name.name, right)),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Default)]
 struct Env {
@@ -1461,13 +1485,17 @@ impl Interpreter {
                 self.env.insert(&name.name, value);
                 Ok(Value::Unit)
             }
-            StmtKind::Assign { target, expr } => match &target.kind {
-                _ => {
-                    let value = self.eval_expr(expr)?;
-                    self.assign_target(target, value)?;
-                    Ok(Value::Unit)
+            StmtKind::Assign { target, expr } => {
+                if let Some((name, tail)) = self_add_assignment(target, expr) {
+                    if matches!(self.env.get_mut(name), Some(Value::List(_))) {
+                        self.append_assign(target, name, tail)?;
+                        return Ok(Value::Unit);
+                    }
                 }
-            },
+                let value = self.eval_expr(expr)?;
+                self.assign_target(target, value)?;
+                Ok(Value::Unit)
+            }
             StmtKind::Return { expr } => {
                 let value = match expr {
                     Some(expr) => self.eval_expr(expr)?,
@@ -1523,7 +1551,7 @@ impl Interpreter {
                 let iter_value = iter_value.unboxed();
                 let items = match iter_value {
                     Value::List(items) => items,
-                    Value::Map(items) => items.into_values().collect(),
+                    Value::Map(items) => items.into_values().collect::<Vec<_>>().into(),
                     other => {
                         return Err(ExecError::Runtime(format!(
                             "cannot iterate over {}",
@@ -1531,7 +1559,7 @@ impl Interpreter {
                         )));
                     }
                 };
-                for item in items {
+                for item in Arc::unwrap_or_clone(items) {
                     let mut bindings = HashMap::new();
                     if !self.match_pattern(&item, pat, &mut bindings)? {
                         return Err(ExecError::Runtime(
@@ -1741,7 +1769,7 @@ impl Interpreter {
                 for item in items {
                     values.push(self.eval_expr(item)?);
                 }
-                Ok(Value::List(values))
+                Ok(Value::list(values))
             }
             ExprKind::MapLit(pairs) => {
                 let mut values = HashMap::new();
@@ -1803,15 +1831,15 @@ impl Interpreter {
             } => {
                 let cond_value = self.eval_expr(cond)?;
                 if self.as_bool(&cond_value)? {
-                    return Ok(Value::List(self.eval_html_child_values(then_children)?));
+                    return Ok(Value::list(self.eval_html_child_values(then_children)?));
                 }
                 for (branch_cond, branch_children) in else_if {
                     let branch_value = self.eval_expr(branch_cond)?;
                     if self.as_bool(&branch_value)? {
-                        return Ok(Value::List(self.eval_html_child_values(branch_children)?));
+                        return Ok(Value::list(self.eval_html_child_values(branch_children)?));
                     }
                 }
-                Ok(Value::List(self.eval_html_child_values(else_children)?))
+                Ok(Value::list(self.eval_html_child_values(else_children)?))
             }
             ExprKind::HtmlFor {
                 pat,
@@ -1821,7 +1849,7 @@ impl Interpreter {
                 let iter_value = self.eval_expr(iter)?.unboxed();
                 let items = match iter_value {
                     Value::List(items) => items,
-                    Value::Map(items) => items.into_values().collect(),
+                    Value::Map(items) => items.into_values().collect::<Vec<_>>().into(),
                     other => {
                         return Err(ExecError::Runtime(format!(
                             "cannot iterate over {}",
@@ -1830,7 +1858,7 @@ impl Interpreter {
                     }
                 };
                 let mut out = Vec::new();
-                for item in items {
+                for item in Arc::unwrap_or_clone(items) {
                     let mut bindings = HashMap::new();
                     if !self.match_pattern(&item, pat, &mut bindings)? {
                         return Err(ExecError::Runtime(
@@ -1846,7 +1874,7 @@ impl Interpreter {
                     let mut chunk = chunk?;
                     out.append(&mut chunk);
                 }
-                Ok(Value::List(out))
+                Ok(Value::list(out))
             }
             ExprKind::Await { expr } => {
                 let value = self.eval_expr(expr)?;
@@ -2505,7 +2533,7 @@ impl Interpreter {
                         }
                     }
                 } else {
-                    Vec::new()
+                    Arc::default()
                 };
                 let db = self.db_mut()?;
                 db.exec_params(&sql, &params).map_err(ExecError::Runtime)?;
@@ -2568,11 +2596,11 @@ impl Interpreter {
                         }
                     }
                 } else {
-                    Vec::new()
+                    Arc::default()
                 };
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
-                let list = rows.into_iter().map(Value::Map).collect();
+                let list = rows.into_iter().map(Value::Map).collect::<Vec<_>>().into();
                 Ok(Value::List(list))
             }
             "db.one" => {
@@ -2599,7 +2627,7 @@ impl Interpreter {
                         }
                     }
                 } else {
-                    Vec::new()
+                    Arc::default()
                 };
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
@@ -2638,7 +2666,7 @@ impl Interpreter {
                 let columns = match args.get(1) {
                     Some(Value::List(items)) => {
                         let mut out = Vec::with_capacity(items.len());
-                        for item in items {
+                        for item in items.iter() {
                             match item {
                                 Value::String(text) => out.push(text.clone()),
                                 _ => {
@@ -2860,7 +2888,7 @@ impl Interpreter {
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
                 if has_group_by {
-                    let list = rows.into_iter().map(Value::Map).collect();
+                    let list = rows.into_iter().map(Value::Map).collect::<Vec<_>>().into();
                     Ok(Value::List(list))
                 } else {
                     let count = rows
@@ -2937,7 +2965,7 @@ impl Interpreter {
                 let (sql, params) = query.build_sql(None).map_err(ExecError::Runtime)?;
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
-                let list = rows.into_iter().map(Value::Map).collect();
+                let list = rows.into_iter().map(Value::Map).collect::<Vec<_>>().into();
                 Ok(Value::List(list))
             }
             "query.all_typed" => {
@@ -2969,7 +2997,7 @@ impl Interpreter {
                 for row in rows {
                     list.push(self.decode_query_row_typed(row, &type_name)?);
                 }
-                Ok(Value::List(list))
+                Ok(Value::list(list))
             }
             "query.count_into_typed" => {
                 if args.len() != 2 {
@@ -3006,7 +3034,7 @@ impl Interpreter {
                 for row in rows {
                     list.push(self.decode_query_row_typed(row, &type_name)?);
                 }
-                Ok(Value::List(list))
+                Ok(Value::list(list))
             }
             "query.join" => {
                 if args.len() != 4 {
@@ -3105,7 +3133,7 @@ impl Interpreter {
                 let fields = match args.get(1) {
                     Some(Value::List(items)) => {
                         let mut out = Vec::with_capacity(items.len());
-                        for item in items {
+                        for item in items.iter() {
                             match item {
                                 Value::String(s) => out.push(s.clone()),
                                 _ => {
@@ -3150,9 +3178,7 @@ impl Interpreter {
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
                 if has_group_by {
-                    Ok(Value::List(
-                        rows.into_iter().map(|row| Value::Map(row)).collect(),
-                    ))
+                    Ok(Value::list(rows.into_iter().map(Value::Map).collect()))
                 } else {
                     let value = rows
                         .first()
@@ -3186,9 +3212,7 @@ impl Interpreter {
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
                 if has_group_by {
-                    Ok(Value::List(
-                        rows.into_iter().map(|row| Value::Map(row)).collect(),
-                    ))
+                    Ok(Value::list(rows.into_iter().map(Value::Map).collect()))
                 } else {
                     let value = rows
                         .first()
@@ -3241,7 +3265,7 @@ impl Interpreter {
                     }
                 };
                 let params = query.params().map_err(ExecError::Runtime)?;
-                Ok(Value::List(params))
+                Ok(Value::list(params))
             }
             "assert" => {
                 let cond = match args.get(0) {
@@ -4537,6 +4561,19 @@ impl Interpreter {
         }
     }
 
+    /// `xs = xs + tail` on a list variable: extends the list in place when no one else
+    /// shares it, so building a list is amortized O(1) per element.
+    fn append_assign(&mut self, target: &Expr, name: &str, tail: &Expr) -> ExecResult<()> {
+        let tail = self.eval_expr(tail)?.unboxed();
+        if let (Some(Value::List(items)), Value::List(tail)) = (self.env.get_mut(name), &tail) {
+            Arc::make_mut(items).extend_from_slice(tail);
+            return Ok(());
+        }
+        let current = self.resolve_ident(name)?.unboxed();
+        let value = self.eval_add(current, tail)?;
+        self.assign_target(target, value)
+    }
+
     fn assign_target(&mut self, target: &Expr, value: Value) -> ExecResult<()> {
         match &target.kind {
             ExprKind::Ident(ident) => {
@@ -4660,6 +4697,7 @@ impl Interpreter {
                     if idx >= items.len() {
                         return Err(ExecError::Runtime("index out of bounds".to_string()));
                     }
+                    let items = Arc::make_mut(items);
                     if path.len() == 1 {
                         items[idx] = value;
                         Ok(())
@@ -4725,8 +4763,8 @@ impl Interpreter {
         let left = left.unboxed();
         let right = right.unboxed();
         match (left, right) {
-            (Value::List(mut a), Value::List(mut b)) => {
-                a.append(&mut b);
+            (Value::List(mut a), Value::List(b)) => {
+                Arc::make_mut(&mut a).extend_from_slice(&b);
                 Ok(Value::List(a))
             }
             (Value::String(a), Value::String(b)) => Ok(Value::String(format!("{a}{b}"))),
@@ -4790,7 +4828,7 @@ impl Interpreter {
                 if start > end {
                     return Err(ExecError::Runtime("range start must be <= end".to_string()));
                 }
-                let items = (start..=end).map(Value::Int).collect();
+                let items = (start..=end).map(Value::Int).collect::<Vec<_>>().into();
                 Ok(Value::List(items))
             }
             (Value::Float(start), Value::Float(end)) => self.eval_float_range(start, end),
@@ -4816,7 +4854,7 @@ impl Interpreter {
             items.push(Value::Float(current));
             current += 1.0;
         }
-        Ok(Value::List(items))
+        Ok(Value::list(items))
     }
 
     fn eval_compare(&self, op: &BinaryOp, left: Value, right: Value) -> ExecResult<Value> {
@@ -5686,7 +5724,7 @@ fn collect_html_children(items: &[Value], out: &mut Vec<HtmlNode>, ctx: &str) ->
             Value::Html(node) => out.push(node.clone()),
             Value::String(text) => out.push(HtmlNode::Text(text.clone())),
             Value::List(subitems) => {
-                for subitem in subitems {
+                for subitem in subitems.iter() {
                     match subitem {
                         Value::Html(node) => out.push(node.clone()),
                         Value::String(text) => out.push(HtmlNode::Text(text.clone())),

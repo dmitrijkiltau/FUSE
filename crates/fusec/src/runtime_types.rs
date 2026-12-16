@@ -419,7 +419,7 @@ pub(crate) fn decode_json_value<H: RuntimeTypeHost>(
                     let item_path = format!("{path}[{idx}]");
                     values.push(decode_json_value(host, item, &args[0], &item_path)?);
                 }
-                Value::List(values)
+                Value::list(values)
             }
             "Map" => {
                 if args.len() != 2 {
@@ -774,7 +774,9 @@ pub fn json_to_value(json: &rt_json::JsonValue) -> Value {
             }
         }
         rt_json::JsonValue::String(v) => Value::String(v.clone()),
-        rt_json::JsonValue::Array(items) => Value::List(items.iter().map(json_to_value).collect()),
+        rt_json::JsonValue::Array(items) => {
+            Value::List(items.iter().map(json_to_value).collect::<Vec<_>>().into())
+        }
         rt_json::JsonValue::Object(items) => {
             let mut out = HashMap::new();
             for (key, value) in items {
@@ -803,7 +805,7 @@ pub fn validation_error_value(path: &str, code: &str, message: impl Into<String>
         "message".to_string(),
         Value::String("validation failed".to_string()),
     );
-    fields.insert("fields".to_string(), Value::List(vec![field]));
+    fields.insert("fields".to_string(), Value::list(vec![field]));
     Value::Struct {
         name: "std.Error.Validation".to_string(),
         fields,

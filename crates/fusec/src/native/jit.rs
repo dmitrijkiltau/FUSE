@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use cranelift_codegen::ir::{
     AbiParam, BlockArg, InstBuilder, MemFlags, StackSlotData, StackSlotKind, TrapCode,
@@ -19,7 +20,8 @@ use crate::db::{DEFAULT_DB_POOL_SIZE, parse_db_pool_size, parse_db_pool_size_val
 use crate::interp::{HtmlNode, Value};
 use crate::ir::{CallKind, Const, Function, Instr, Program as IrProgram};
 use crate::native::value::{
-    HeapValue, NativeHeap, NativeIterator, NativeTag, NativeValue, TaskResultValue, TaskValue,
+    HeapValue, NativeHeap, NativeIterator, NativeList, NativeTag, NativeValue, TaskResultValue,
+    TaskValue,
 };
 use crate::refinement::{
     NumberLiteral, RefinementConstraint, base_is_string_like, parse_constraints,
@@ -1702,11 +1704,11 @@ extern "C" fn fuse_native_make_list(
     };
     let count = len as usize;
     if count == 0 {
-        return heap.insert(HeapValue::List(Vec::new()));
+        return heap.insert(HeapValue::List(NativeList::new(Vec::new())));
     }
     let slice = unsafe { std::slice::from_raw_parts(values, count) };
     let items = slice.to_vec();
-    heap.insert(HeapValue::List(items))
+    heap.insert(HeapValue::List(NativeList::new(items)))
 }
 
 #[unsafe(no_mangle)]
@@ -1834,6 +1836,21 @@ extern "C" fn fuse_native_get_struct_field(
     0
 }
 
+/// The list behind a value, looking through `box` cells. Cloning it is O(1).
+fn native_list(heap: &NativeHeap, value: NativeValue) -> Option<NativeList> {
+    let mut value = value;
+    loop {
+        if value.tag != NativeTag::Heap {
+            return None;
+        }
+        match heap.get(value.payload)? {
+            HeapValue::Boxed(inner) => value = *inner,
+            HeapValue::List(list) => return Some(list.clone()),
+            _ => return None,
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn fuse_native_get_index(
     heap: *mut NativeHeap,
@@ -1859,6 +1876,21 @@ extern "C" fn fuse_native_get_index(
     let Some(index) = args.get(1) else {
         return builtin_runtime_error(out, heap, "index access expects 2 values");
     };
+    // List reads must not convert (and so copy) the whole list.
+    if let Some(list) = native_list(heap_ref, *base) {
+        if index.tag == NativeTag::Int {
+            let item = usize::try_from(index.payload as i64)
+                .ok()
+                .and_then(|idx| list.get(idx));
+            return match item {
+                Some(item) => {
+                    *out = item;
+                    0
+                }
+                None => builtin_runtime_error(out, heap, "index out of bounds"),
+            };
+        }
+    }
     let Some(base) = base.to_value(heap_ref) else {
         return builtin_runtime_error(out, heap, "index access not supported on this value");
     };
@@ -1983,7 +2015,7 @@ extern "C" fn fuse_native_set_index(
                 if idx >= items.len() {
                     return builtin_runtime_error(out, heap, "index out of bounds");
                 }
-                items[idx] = value_value;
+                Arc::make_mut(&mut items)[idx] = value_value;
                 Value::List(items)
             }
             Value::Map(mut items) => {
@@ -2042,7 +2074,7 @@ extern "C" fn fuse_native_set_index(
             if idx >= items.len() {
                 return builtin_runtime_error(out, heap, "index out of bounds");
             }
-            items[idx] = value_value;
+            Arc::make_mut(&mut items)[idx] = value_value;
             Value::List(items)
         }
         Value::Map(mut items) => {
@@ -2447,7 +2479,7 @@ extern "C" fn fuse_native_iter_init(
     let value = value.unboxed();
     let iter_values = match value {
         Value::List(items) => items,
-        Value::Map(items) => items.into_values().collect(),
+        Value::Map(items) => items.into_values().collect::<Vec<_>>().into(),
         other => {
             return builtin_runtime_error(
                 out,
@@ -2457,7 +2489,7 @@ extern "C" fn fuse_native_iter_init(
         }
     };
     let mut native_values = Vec::with_capacity(iter_values.len());
-    for item in iter_values {
+    for item in Arc::unwrap_or_clone(iter_values) {
         let Some(native) = NativeValue::from_value(&item, heap) else {
             return builtin_runtime_error(out, heap, "iterator value unsupported");
         };
@@ -2499,25 +2531,20 @@ extern "C" fn fuse_native_iter_next(
             );
         }
     };
+    if let Some(HeapValue::Iterator(iter)) = heap.get_mut(handle) {
+        if iter.index >= iter.values.len() {
+            return 1;
+        }
+        let item = iter.values[iter.index];
+        iter.index += 1;
+        *out = item;
+        return 0;
+    }
     let type_name = iter
-        .to_value(heap_ref)
+        .to_value(heap)
         .map(|value| value_type_name(&value))
         .unwrap_or_else(|| "Unknown".to_string());
-    let Some(slot) = heap.get_mut(handle) else {
-        return builtin_runtime_error(out, heap, format!("expected iterator, got {type_name}"));
-    };
-    match slot {
-        HeapValue::Iterator(iter) => {
-            if iter.index >= iter.values.len() {
-                return 1;
-            }
-            let item = iter.values[iter.index];
-            iter.index += 1;
-            *out = item;
-            0
-        }
-        _ => builtin_runtime_error(out, heap, format!("expected iterator, got {type_name}")),
-    }
+    builtin_runtime_error(out, heap, format!("expected iterator, got {type_name}"))
 }
 
 /// Dispatch a Fuse function to the thread pool and return a pending-task heap
@@ -2678,6 +2705,15 @@ extern "C" fn fuse_native_add(
     let Some(right) = args.get(1) else {
         return builtin_runtime_error(out, heap, "add expects 2 values");
     };
+    if let (Some(left), Some(right)) = (native_list(heap_ref, *left), native_list(heap_ref, *right))
+    {
+        let joined = left.appended(&right.to_vec());
+        *out = NativeValue {
+            tag: NativeTag::Heap,
+            payload: heap.insert(HeapValue::List(joined)),
+        };
+        return 0;
+    }
     let Some(left) = left.to_value(heap_ref) else {
         return builtin_runtime_error(out, heap, "add expects 2 values");
     };
@@ -2687,8 +2723,8 @@ extern "C" fn fuse_native_add(
     let left = left.unboxed();
     let right = right.unboxed();
     let value = match (left, right) {
-        (Value::List(mut a), Value::List(mut b)) => {
-            a.append(&mut b);
+        (Value::List(mut a), Value::List(b)) => {
+            Arc::make_mut(&mut a).extend_from_slice(&b);
             Value::List(a)
         }
         (Value::String(a), Value::String(b)) => Value::String(format!("{a}{b}")),
@@ -2745,7 +2781,7 @@ extern "C" fn fuse_native_range(
             if start > end {
                 return builtin_runtime_error(out, heap, "range start must be <= end");
             }
-            let items = (start..=end).map(Value::Int).collect();
+            let items = (start..=end).map(Value::Int).collect::<Vec<_>>().into();
             Value::List(items)
         }
         (Value::Float(start), Value::Float(end)) => {
@@ -2762,7 +2798,7 @@ extern "C" fn fuse_native_range(
                 items.push(Value::Float(current));
                 current += 1.0;
             }
-            Value::List(items)
+            Value::list(items)
         }
         (Value::Int(start), Value::Float(end)) => {
             if !end.is_finite() {
@@ -2779,7 +2815,7 @@ extern "C" fn fuse_native_range(
                 items.push(Value::Float(current));
                 current += 1.0;
             }
-            Value::List(items)
+            Value::list(items)
         }
         (Value::Float(start), Value::Int(end)) => {
             if !start.is_finite() {
@@ -2796,7 +2832,7 @@ extern "C" fn fuse_native_range(
                 items.push(Value::Float(current));
                 current += 1.0;
             }
-            Value::List(items)
+            Value::list(items)
         }
         _ => return builtin_runtime_error(out, heap, "range expects numeric bounds"),
     };
@@ -4408,12 +4444,12 @@ extern "C" fn fuse_native_html_node(
     let children = match children_value {
         Value::List(items) => {
             let mut children = Vec::with_capacity(items.len());
-            for item in items {
+            for item in Arc::unwrap_or_clone(items) {
                 match item {
                     Value::Html(node) => children.push(node),
                     Value::String(text) => children.push(HtmlNode::Text(text)),
                     Value::List(subitems) => {
-                        for subitem in subitems {
+                        for subitem in Arc::unwrap_or_clone(subitems) {
                             match subitem {
                                 Value::Html(node) => children.push(node),
                                 Value::String(text) => children.push(HtmlNode::Text(text)),
@@ -4634,7 +4670,7 @@ extern "C" fn fuse_native_db_exec(
             _ => return builtin_runtime_error(out, heap, "db.exec params must be a list"),
         }
     } else {
-        Vec::new()
+        Arc::default()
     };
     let pool_size = match db_pool_size(heap) {
         Ok(size) => size,
@@ -4694,7 +4730,7 @@ extern "C" fn fuse_native_db_query(
             _ => return builtin_runtime_error(out, heap, "db.query params must be a list"),
         }
     } else {
-        Vec::new()
+        Arc::default()
     };
     let pool_size = match db_pool_size(heap) {
         Ok(size) => size,
@@ -4713,7 +4749,7 @@ extern "C" fn fuse_native_db_query(
         Err(err) => return builtin_runtime_error(out, heap, err),
     };
     let list: Vec<Value> = rows.into_iter().map(Value::Map).collect();
-    let value = Value::List(list);
+    let value = Value::list(list);
     let Some(native) = NativeValue::from_value(&value, heap) else {
         return builtin_runtime_error(out, heap, "db.query result unsupported");
     };
@@ -4760,7 +4796,7 @@ extern "C" fn fuse_native_db_one(
             _ => return builtin_runtime_error(out, heap, "db.one params must be a list"),
         }
     } else {
-        Vec::new()
+        Arc::default()
     };
     let pool_size = match db_pool_size(heap) {
         Ok(size) => size,
@@ -4945,7 +4981,7 @@ extern "C" fn fuse_native_query_select(
         return builtin_runtime_error(out, heap, "query.select expects a list of strings");
     };
     let mut columns = Vec::with_capacity(items.len());
-    for item in items {
+    for item in Arc::unwrap_or_clone(items) {
         match item {
             Value::String(text) => columns.push(text),
             _ => {
@@ -5568,7 +5604,7 @@ extern "C" fn fuse_native_query_all(
         Err(err) => return builtin_runtime_error(out, heap, err),
     };
     let list: Vec<Value> = rows.into_iter().map(Value::Map).collect();
-    let value = Value::List(list);
+    let value = Value::list(list);
     let Some(native) = NativeValue::from_value(&value, heap) else {
         return builtin_runtime_error(out, heap, "query.all result unsupported");
     };
@@ -5635,7 +5671,7 @@ extern "C" fn fuse_native_query_all_typed(
         };
         list.push(value);
     }
-    let value = Value::List(list);
+    let value = Value::list(list);
     let Some(native) = NativeValue::from_value(&value, heap) else {
         return builtin_runtime_error(out, heap, "query.all_typed result unsupported");
     };
@@ -5753,7 +5789,7 @@ extern "C" fn fuse_native_query_params(
         Ok(params) => params,
         Err(err) => return builtin_runtime_error(out, heap, err),
     };
-    let value = Value::List(params);
+    let value = Value::list(params);
     let Some(native) = NativeValue::from_value(&value, heap) else {
         return builtin_runtime_error(out, heap, "query.params result unsupported");
     };
