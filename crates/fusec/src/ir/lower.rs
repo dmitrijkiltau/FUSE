@@ -1065,6 +1065,8 @@ impl FuncBuilder {
                 ExprKind::Ident(ident) => match self.resolve(&ident.name) {
                     Some(slot) => {
                         self.lower_expr(expr);
+                        self.emit(Instr::LoadLocal(slot));
+                        self.emit(Instr::WriteThrough);
                         self.emit(Instr::StoreLocal(slot));
                         self.emit(Instr::Push(Const::Unit));
                     }

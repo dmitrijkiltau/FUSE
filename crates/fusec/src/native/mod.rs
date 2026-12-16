@@ -589,6 +589,17 @@ impl<'a> NativeVm<'a> {
                     }
                     locals[*slot] = value;
                 }
+                crate::ir::Instr::WriteThrough => {
+                    let current = stack.pop().ok_or_else(|| "stack underflow".to_string())?;
+                    let value = stack.pop().ok_or_else(|| "stack underflow".to_string())?;
+                    stack.push(match current {
+                        Value::Boxed(cell) => {
+                            *cell.lock().expect("box lock") = value.unboxed();
+                            Value::Boxed(cell)
+                        }
+                        _ => value,
+                    });
+                }
                 crate::ir::Instr::Pop => {
                     stack.pop().ok_or_else(|| "stack underflow".to_string())?;
                 }

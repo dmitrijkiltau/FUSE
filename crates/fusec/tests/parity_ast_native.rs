@@ -1471,3 +1471,72 @@ app "p":
         );
     }
 }
+
+#[test]
+fn parity_boxed_local_reassignment_writes_through() {
+    let program = r#"
+fn reassign_typed(s: String, items: List<Int>):
+  var t = s
+  t = t + "!"
+  var xs = items
+  xs = xs + [9]
+  print(t)
+  print(json.encode(xs))
+
+app "p":
+  var g = box [1]
+  let h = g
+  g = g + [2]
+  print(json.encode(g))
+  print(json.encode(h))
+
+  var n = box 1
+  let m = n
+  n = n + 1
+  print(m)
+  n = 5
+  print(m)
+  n = box 7
+  print(m)
+
+  var x = 1
+  x = box 2
+  let y = x
+  x = 3
+  print(y)
+
+  var last = box 0
+  for i in [1, 2]:
+    var fresh = box i
+    if i == 1:
+      last = fresh
+    fresh = fresh + 10
+  print(last)
+
+  let s = box "a"
+  let items = box [1]
+  reassign_typed(s, items)
+  print(s)
+  print(json.encode(items))
+"#;
+    let ast = run_temp_program("ast", program, &[]);
+    let native = run_temp_program("native", program, &[]);
+    assert!(
+        ast.status.success(),
+        "ast: {}",
+        String::from_utf8_lossy(&ast.stderr)
+    );
+    assert!(
+        native.status.success(),
+        "native: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        String::from_utf8_lossy(&ast.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&ast.stdout),
+        "[1,2]\n[1,2]\n2\n5\n7\n3\n1\na!\n[1,9]\na!\n[1,9]\n"
+    );
+}

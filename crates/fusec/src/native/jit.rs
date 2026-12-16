@@ -218,6 +218,7 @@ pub(crate) struct HostCalls {
     make_enum: FuncId,
     match_enum: FuncId,
     make_box: FuncId,
+    write_through: FuncId,
     interp_string: FuncId,
     bang: FuncId,
     tx_active: FuncId,
@@ -341,6 +342,10 @@ impl JitRuntime {
             fuse_native_match_enum as *const u8,
         );
         builder.symbol("fuse_native_make_box", fuse_native_make_box as *const u8);
+        builder.symbol(
+            "fuse_native_write_through",
+            fuse_native_write_through as *const u8,
+        );
         builder.symbol(
             "fuse_native_interp_string",
             fuse_native_interp_string as *const u8,
@@ -871,6 +876,18 @@ impl HostCalls {
             .declare_function("fuse_native_make_box", Linkage::Import, &box_sig)
             .expect("declare make_box hostcall");
 
+        let mut write_through_sig = module.make_signature();
+        for _ in 0..4 {
+            write_through_sig.params.push(AbiParam::new(pointer_ty));
+        }
+        let write_through = module
+            .declare_function(
+                "fuse_native_write_through",
+                Linkage::Import,
+                &write_through_sig,
+            )
+            .expect("declare write_through hostcall");
+
         let mut interp_sig = module.make_signature();
         interp_sig.params.push(AbiParam::new(pointer_ty));
         interp_sig.params.push(AbiParam::new(pointer_ty));
@@ -1232,6 +1249,7 @@ impl HostCalls {
             make_enum,
             match_enum,
             make_box,
+            write_through,
             interp_string,
             bang,
             tx_active,
@@ -2307,6 +2325,43 @@ extern "C" fn fuse_native_make_box(heap: *mut NativeHeap, value: *const NativeVa
         return u64::MAX;
     };
     heap.insert(HeapValue::Boxed(*value))
+}
+
+/// Reassignment of a local: if `current` is a box, stores `value` in its cell and
+/// yields the box; otherwise yields `value`, which the local is rebound to.
+#[unsafe(no_mangle)]
+extern "C" fn fuse_native_write_through(
+    heap: *mut NativeHeap,
+    current: *const NativeValue,
+    value: *const NativeValue,
+    out: *mut NativeValue,
+) {
+    let (Some(heap), Some(current), Some(value), Some(out)) = (unsafe {
+        (
+            heap.as_mut(),
+            current.as_ref(),
+            value.as_ref(),
+            out.as_mut(),
+        )
+    }) else {
+        return;
+    };
+    let is_box = |heap: &NativeHeap, value: &NativeValue| match heap.get(value.payload) {
+        Some(HeapValue::Boxed(inner)) if value.tag == NativeTag::Heap => Some(*inner),
+        _ => None,
+    };
+    if is_box(heap, current).is_none() {
+        *out = *value;
+        return;
+    }
+    let mut value = *value;
+    while let Some(inner) = is_box(heap, &value) {
+        value = inner;
+    }
+    if let Some(HeapValue::Boxed(inner)) = heap.get_mut(current.payload) {
+        *inner = value;
+    }
+    *out = *current;
 }
 
 #[unsafe(no_mangle)]
@@ -6257,6 +6312,34 @@ fn compile_function<M: Module>(
                         });
                     }
                 }
+                Instr::WriteThrough => {
+                    let current = stack.pop()?;
+                    let value = stack.pop()?;
+                    match write_through_kind(current.kind, value.kind) {
+                        None => stack.push(value),
+                        Some(kind) => {
+                            let slot_data = StackSlotData::new(
+                                StackSlotKind::ExplicitSlot,
+                                NATIVE_VALUE_SIZE as u32,
+                                NATIVE_VALUE_ALIGN_SHIFT,
+                            );
+                            let current_slot = builder.create_sized_stack_slot(slot_data.clone());
+                            let current_ptr = builder.ins().stack_addr(pointer_ty, current_slot, 0);
+                            store_native_value(&mut builder, current_ptr, 0, current)?;
+                            let value_slot = builder.create_sized_stack_slot(slot_data.clone());
+                            let value_ptr = builder.ins().stack_addr(pointer_ty, value_slot, 0);
+                            store_native_value(&mut builder, value_ptr, 0, value)?;
+                            let out_slot = builder.create_sized_stack_slot(slot_data);
+                            let out_ptr = builder.ins().stack_addr(pointer_ty, out_slot, 0);
+                            let func_ref =
+                                module.declare_func_in_func(hostcalls.write_through, builder.func);
+                            builder
+                                .ins()
+                                .call(func_ref, &[heap_ptr, current_ptr, value_ptr, out_ptr]);
+                            stack.push(load_call_result(&mut builder, out_ptr, kind)?);
+                        }
+                    }
+                }
                 Instr::InterpString { parts } => {
                     let mut items = Vec::with_capacity(*parts);
                     for _ in 0..*parts {
@@ -8491,6 +8574,11 @@ fn analyze_types(
                     let _value = stack.pop()?;
                     stack.push(JitType::Boxed);
                 }
+                Instr::WriteThrough => {
+                    let current = stack.pop()?;
+                    let value = stack.pop()?;
+                    stack.push(write_through_kind(current, value).unwrap_or(value));
+                }
                 Instr::InterpString { parts } => {
                     for _ in 0..*parts {
                         stack.pop()?;
@@ -8946,6 +9034,19 @@ fn merge_block_stack(
     Some(())
 }
 
+/// Result kind of `Instr::WriteThrough`, or `None` when `current` cannot be a box
+/// and the assigned value passes through unchanged.
+fn write_through_kind(current: JitType, value: JitType) -> Option<JitType> {
+    match current {
+        JitType::Boxed => Some(JitType::Boxed),
+        JitType::Value => Some(JitType::Value),
+        // A `String`, list or struct typed local may hold a box at runtime.
+        JitType::Heap | JitType::Struct | JitType::Enum if current == value => Some(current),
+        JitType::Heap | JitType::Struct | JitType::Enum => Some(JitType::Value),
+        _ => None,
+    }
+}
+
 fn merge_kind(lhs: JitType, rhs: JitType) -> Option<JitType> {
     if lhs == rhs {
         return Some(lhs);
@@ -8957,6 +9058,9 @@ fn merge_kind(lhs: JitType, rhs: JitType) -> Option<JitType> {
         return Some(JitType::Value);
     }
     if lhs == JitType::Null || rhs == JitType::Null {
+        return Some(JitType::Value);
+    }
+    if lhs == JitType::Boxed || rhs == JitType::Boxed {
         return Some(JitType::Value);
     }
     None
