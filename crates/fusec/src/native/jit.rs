@@ -152,7 +152,6 @@ type FuncKey = (String, Vec<JitType>);
 
 struct CompileState {
     func_ids: HashMap<FuncKey, FuncId>,
-    name_param_types: HashMap<String, Vec<JitType>>,
     in_progress: HashSet<FuncKey>,
     compiled: HashSet<FuncKey>,
 }
@@ -161,7 +160,6 @@ impl CompileState {
     fn new() -> Self {
         Self {
             func_ids: HashMap::new(),
-            name_param_types: HashMap::new(),
             in_progress: HashSet::new(),
             compiled: HashSet::new(),
         }
@@ -171,7 +169,6 @@ impl CompileState {
         let mut state = Self::new();
         for (key, entry) in functions {
             state.func_ids.insert(key.clone(), entry.id);
-            state.name_param_types.insert(key.0.clone(), key.1.clone());
             state.compiled.insert(key.clone());
         }
         state
@@ -184,26 +181,22 @@ impl CompileState {
         param_types: &[JitType],
         linkage: Linkage,
     ) -> Result<(FuncKey, FuncId), String> {
-        if let Some(existing) = self.name_param_types.get(name) {
-            if existing.as_slice() != param_types {
-                return Err(format!(
-                    "signature mismatch: existing {:?}, incoming {:?}",
-                    existing, param_types
-                ));
-            }
-        }
         let key = (name.to_string(), param_types.to_vec());
         if let Some(id) = self.func_ids.get(&key) {
             return Ok((key, *id));
         }
         let signature = entry_signature(module);
-        let symbol = jit_symbol(name);
+        // One function is compiled once per combination of argument kinds, so
+        // each specialization needs its own symbol. `jit_symbol` never emits `$`,
+        // so a suffix cannot collide with another function's name.
+        let mut symbol = jit_symbol(name);
+        for kind in param_types {
+            symbol.push_str(&format!("${kind:?}"));
+        }
         let id = module
             .declare_function(&symbol, linkage, &signature)
             .map_err(|err| format!("signature declaration failed: {err}"))?;
         self.func_ids.insert(key.clone(), id);
-        self.name_param_types
-            .insert(name.to_string(), param_types.to_vec());
         Ok((key, id))
     }
 }
@@ -6517,7 +6510,96 @@ fn compile_function<M: Module>(
                         .iter()
                         .map(|(name, slot)| (name.as_str(), *slot))
                         .collect();
+                    // `T?` holds `null` or a bare `T`, so `None` / `Some` test for null
+                    // rather than for an enum variant, unless a user enum declares the name.
+                    let optional = match &pat.kind {
+                        PatternKind::Ident(ident) => Some((ident.name.as_str(), &[][..])),
+                        PatternKind::EnumVariant { name, args } => {
+                            Some((name.name.as_str(), args.as_slice()))
+                        }
+                        _ => None,
+                    }
+                    .filter(|(name, args)| {
+                        matches!((*name, args.len()), ("None", 0) | ("Some", 0 | 1))
+                            && !program
+                                .enums
+                                .values()
+                                .any(|decl| decl.variants.iter().any(|v| v.name == *name))
+                    });
                     match &pat.kind {
+                        _ if optional.is_some() => {
+                            let (name, args) = optional?;
+                            let ok_idx = *block_for_start.get(&(ip + 1))?;
+                            let fail_idx = *block_for_start.get(jump)?;
+                            let fail_args = coerce_stack_args(
+                                &mut builder,
+                                pointer_ty,
+                                &stack,
+                                entry_stacks.get(fail_idx)?,
+                            )?;
+                            let ok_args = coerce_stack_args(
+                                &mut builder,
+                                pointer_ty,
+                                &stack,
+                                entry_stacks.get(ok_idx)?,
+                            )?;
+                            let value = StackValue {
+                                value: builder.use_var(local_var),
+                                kind: local_kind,
+                            };
+                            let is_null = native_is_null(&mut builder, value);
+                            if name == "None" {
+                                builder.ins().brif(
+                                    is_null,
+                                    blocks[ok_idx],
+                                    &ok_args,
+                                    blocks[fail_idx],
+                                    &fail_args,
+                                );
+                            } else if let [inner] = args {
+                                let bind_block = builder.create_block();
+                                builder.ins().brif(
+                                    is_null,
+                                    blocks[fail_idx],
+                                    &fail_args,
+                                    bind_block,
+                                    &[],
+                                );
+                                builder.switch_to_block(bind_block);
+                                match &inner.kind {
+                                    PatternKind::Wildcard => {}
+                                    PatternKind::Ident(ident)
+                                        if binding_map.contains_key(ident.name.as_str()) =>
+                                    {
+                                        let bind_slot = *binding_map.get(ident.name.as_str())?;
+                                        if *local_types.get(bind_slot)? != JitType::Value {
+                                            jit_fail!(
+                                                func,
+                                                Some(ip),
+                                                Some(&func.code[ip]),
+                                                "match binding type mismatch"
+                                            );
+                                        }
+                                        let src_ptr =
+                                            ensure_value_ptr(&mut builder, pointer_ty, value)?;
+                                        let dst_ptr = builder.use_var(*locals.get(bind_slot)?);
+                                        copy_native_value(&mut builder, src_ptr, dst_ptr);
+                                    }
+                                    _ => jit_fail!(
+                                        func,
+                                        Some(ip),
+                                        Some(&func.code[ip]),
+                                        "unsupported match arg"
+                                    ),
+                                }
+                                builder.ins().jump(blocks[ok_idx], &ok_args);
+                            } else {
+                                // A bare `Some` matches nothing, as in the interpreter.
+                                builder.ins().jump(blocks[fail_idx], &fail_args);
+                            }
+                            terminated = true;
+                            break;
+                        }
                         PatternKind::Wildcard => {
                             // Always matches, no bindings to apply.
                         }
@@ -8054,25 +8136,7 @@ fn compile_function<M: Module>(
                 }
                 Instr::JumpIfNull(target) => {
                     let value = stack.pop()?;
-                    let is_null = match value.kind {
-                        JitType::Null => {
-                            let one = builder.ins().iconst(types::I64, 1);
-                            builder.ins().icmp_imm(IntCC::Equal, one, 1)
-                        }
-                        JitType::Value => {
-                            let tag =
-                                builder
-                                    .ins()
-                                    .load(types::I64, MemFlags::new(), value.value, 0);
-                            builder
-                                .ins()
-                                .icmp_imm(IntCC::Equal, tag, NativeTag::Null as i64)
-                        }
-                        _ => {
-                            let zero = builder.ins().iconst(types::I64, 0);
-                            builder.ins().icmp_imm(IntCC::Equal, zero, 1)
-                        }
-                    };
+                    let is_null = native_is_null(&mut builder, value);
                     let then_idx = *block_for_start.get(target)?;
                     let else_ip = ip + 1;
                     let else_idx = *block_for_start.get(&else_ip)?;
@@ -8510,6 +8574,27 @@ fn load_call_result(
                 value: payload,
                 kind,
             })
+        }
+    }
+}
+
+fn native_is_null(builder: &mut FunctionBuilder<'_>, value: StackValue) -> ClifValue {
+    match value.kind {
+        JitType::Null => {
+            let one = builder.ins().iconst(types::I64, 1);
+            builder.ins().icmp_imm(IntCC::Equal, one, 1)
+        }
+        JitType::Value => {
+            let tag = builder
+                .ins()
+                .load(types::I64, MemFlags::new(), value.value, 0);
+            builder
+                .ins()
+                .icmp_imm(IntCC::Equal, tag, NativeTag::Null as i64)
+        }
+        _ => {
+            let zero = builder.ins().iconst(types::I64, 0);
+            builder.ins().icmp_imm(IntCC::Equal, zero, 1)
         }
     }
 }
