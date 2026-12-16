@@ -1941,8 +1941,18 @@ impl<'a> Checker<'a> {
         fields: &[crate::ast::StructField],
         span: Span,
     ) -> Ty {
-        if let Some(info) = self.type_info(&name.name) {
-            let field_defs = info.fields.clone();
+        // `alias.Type(...)` names a type of the aliased module; its field types
+        // resolve there.
+        let aliased = split_qualified_type_name(&name.name).and_then(|(alias, item)| {
+            let link = self.modules.get(alias)?;
+            let info = self.module_symbols.get(&link.id)?.types.get(item)?;
+            Some((link.id, item.to_string(), info.fields.clone()))
+        });
+        let found = aliased.or_else(|| {
+            let info = self.type_info(&name.name)?;
+            Some((self.module_id, name.name.clone(), info.fields.clone()))
+        });
+        if let Some((owner_id, type_name, field_defs)) = found {
             let mut seen = HashSet::new();
             for field in fields {
                 if !seen.insert(field.name.name.clone()) {
@@ -1953,7 +1963,7 @@ impl<'a> Checker<'a> {
                 let field_info = field_defs.iter().find(|f| f.name == field.name.name);
                 if let Some(field_info) = field_info {
                     let value_ty = self.check_expr(&field.value);
-                    let field_ty = self.resolve_type_ref(&field_info.ty);
+                    let field_ty = self.resolve_type_ref_in(owner_id, &field_info.ty);
                     if !self.is_assignable_with_refined(&value_ty, &field_ty) {
                         self.type_mismatch(field.span, &field_ty, &value_ty);
                     }
@@ -1966,7 +1976,7 @@ impl<'a> Checker<'a> {
             }
             for field_info in &field_defs {
                 if !seen.contains(&field_info.name) {
-                    let field_ty = self.resolve_type_ref(&field_info.ty);
+                    let field_ty = self.resolve_type_ref_in(owner_id, &field_info.ty);
                     if !field_info.has_default && !field_ty.is_optional() {
                         self.diags.error(
                             span,
@@ -1975,7 +1985,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            Ty::Struct(name.name.clone())
+            Ty::Struct(type_name)
         } else if let Some(info) = self.config_info(&name.name) {
             let field_defs = info.fields.clone();
             let mut seen = HashSet::new();
@@ -2073,8 +2083,10 @@ impl<'a> Checker<'a> {
                         );
                         Ty::Unknown
                     }
-                } else if let Some(field_ty) = self.lookup_field_opt(name_ty, &name.name) {
-                    self.resolve_type_ref(&field_ty)
+                } else if let Some((owner_id, field_ty)) =
+                    self.lookup_field_opt(name_ty, &name.name)
+                {
+                    self.resolve_type_ref_in(owner_id, &field_ty)
                 } else if let Some(resolved) =
                     self.resolve_impl_method(name_ty, name, InterfaceMethodKind::Instance)
                 {
@@ -2850,14 +2862,8 @@ impl<'a> Checker<'a> {
     }
 
     fn lookup_field(&mut self, type_name: &str, field: &str, span: Span) -> Ty {
-        let field_ty = self.type_info(type_name).and_then(|info| {
-            info.fields
-                .iter()
-                .find(|f| f.name == field)
-                .map(|field_info| field_info.ty.clone())
-        });
-        if let Some(field_ty) = field_ty {
-            return self.resolve_type_ref(&field_ty);
+        if let Some((owner_id, field_ty)) = self.lookup_field_opt(type_name, field) {
+            return self.resolve_type_ref_in(owner_id, &field_ty);
         }
         self.diags
             .error(span, format!("unknown field {} on {}", field, type_name));
@@ -3878,13 +3884,28 @@ impl<'a> Checker<'a> {
         })
     }
 
-    fn lookup_field_opt(&self, type_name: &str, field: &str) -> Option<crate::ast::TypeRef> {
-        self.type_info(type_name).and_then(|info| {
-            info.fields
-                .iter()
-                .find(|f| f.name == field)
-                .map(|field_info| field_info.ty.clone())
-        })
+    /// The field's declared type and the module it resolves in.
+    fn lookup_field_opt(
+        &self,
+        type_name: &str,
+        field: &str,
+    ) -> Option<(ModuleId, crate::ast::TypeRef)> {
+        // A value can have a type that this module only reaches through an alias.
+        let (owner_id, info) = self
+            .type_info(type_name)
+            .map(|info| (self.module_id, info))
+            .or_else(|| {
+                self.modules
+                    .modules
+                    .values()
+                    .filter_map(|link| {
+                        let symbols = self.module_symbols.get(&link.id)?;
+                        Some((link.id, symbols.types.get(type_name)?))
+                    })
+                    .min_by_key(|(id, _)| *id)
+            })?;
+        let field_info = info.fields.iter().find(|f| f.name == field)?;
+        Some((owner_id, field_info.ty.clone()))
     }
 
     fn lookup_enum_variant_opt(

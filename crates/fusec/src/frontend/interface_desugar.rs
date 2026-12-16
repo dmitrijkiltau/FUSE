@@ -1215,8 +1215,10 @@ impl<'a> InterfaceRewriter<'a> {
         if name == "Self" {
             return self.current_self_type.clone().unwrap_or(Ty::Unknown);
         }
-        if self.global.types.contains_key(name) {
-            Ty::Struct(name.to_string())
+        // `alias.Type` is known here by its bare name.
+        let type_name = name.split_once('.').map_or(name, |(_, item)| item);
+        if self.global.types.contains_key(type_name) {
+            Ty::Struct(type_name.to_string())
         } else if self.global.configs.contains_key(name) {
             Ty::Config(name.to_string())
         } else {

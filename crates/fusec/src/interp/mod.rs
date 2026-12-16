@@ -4512,7 +4512,21 @@ impl Interpreter {
         self.enum_variant_arity(enum_name, variant).is_some()
     }
 
+    /// Splits `alias.Type` into the aliased module and the type name.
+    fn aliased_type<'n>(&self, name: &'n str) -> Option<(ModuleId, &'n str)> {
+        let (alias, item) = name.split_once('.')?;
+        let link = self.module_maps.get(&self.current_module)?.get(alias)?;
+        link.exports.types.contains(item).then_some((link.id, item))
+    }
+
     fn qualify_struct_name(&self, name: &str) -> String {
+        if let Some((module_id, item)) = self.aliased_type(name) {
+            return match self.std_error_module_id {
+                Some(id) if id == module_id && item == "Error" => "std.Error".to_string(),
+                Some(id) if id == module_id => format!("std.Error.{item}"),
+                _ => item.to_string(),
+            };
+        }
         if let Some(std_error_id) = self.std_error_module_id {
             // Check if explicitly imported from std.Error in the current module
             if let Some(import_items) = self.module_import_items.get(&self.current_module) {
@@ -4534,7 +4548,10 @@ impl Interpreter {
     }
 
     fn eval_struct_lit(&mut self, name: &Ident, fields: &[StructField]) -> ExecResult<Value> {
-        let decl = match self.types.get(&name.name) {
+        let type_name = self
+            .aliased_type(&name.name)
+            .map_or(name.name.as_str(), |(_, item)| item);
+        let decl = match self.types.get(type_name) {
             Some(decl) => decl.clone(),
             None => return Err(ExecError::Runtime(format!("unknown type {}", name.name))),
         };

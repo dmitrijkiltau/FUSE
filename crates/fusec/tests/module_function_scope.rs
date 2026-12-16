@@ -601,3 +601,113 @@ fn main() -> Int!AuthError!DbError:
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn types_construct_through_module_alias_across_backends() {
+    let dir = temp_project_dir("alias_struct");
+    fs::create_dir_all(&dir).expect("create temp dir");
+    let main_path = dir.join("main.fuse");
+    write_file(
+        &dir.join("time.fuse"),
+        r#"
+type Stamp:
+  n: Int
+  label: String
+"#,
+    );
+    write_file(
+        &main_path,
+        r#"
+import clock from "./time"
+
+fn main() -> String:
+  let s = clock.Stamp(n=3, label="x")
+  return "${s.n} ${s.label}"
+"#,
+    );
+
+    let src = fs::read_to_string(&main_path).expect("read root source");
+    let (registry, diags) = fusec::load_program_with_modules(&main_path, &src);
+    assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
+    let (_analysis, sema_diags) = fusec::sema::analyze_registry(&registry);
+    assert!(
+        sema_diags.is_empty(),
+        "unexpected sema diagnostics: {sema_diags:?}"
+    );
+
+    let mut interp = Interpreter::with_registry(&registry);
+    let ast = interp
+        .call_function_with_named_args("main", &HashMap::new())
+        .expect("ast call failed");
+
+    let native = compile_registry(&registry).expect("native lowering failed");
+    let mut native_vm = NativeVm::new(&native);
+    let native_value = native_vm
+        .call_function("main", vec![])
+        .expect("native call failed");
+
+    assert_eq!(as_string(ast), "3 x");
+    assert_eq!(as_string(native_value), "3 x");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn omitted_struct_fields_are_filled_across_backends() {
+    let dir = temp_project_dir("field_defaults");
+    fs::create_dir_all(&dir).expect("create temp dir");
+    let main_path = dir.join("main.fuse");
+    write_file(
+        &dir.join("time.fuse"),
+        r#"
+type Stamp:
+  n: Int
+  label: String = "x"
+  note: String?
+"#,
+    );
+    write_file(
+        &main_path,
+        r#"
+import clock from "./time"
+import { Stamp } from "./time"
+import { Error } from "std.Error"
+
+type Mark:
+  n: Int
+  label: String = "m"
+
+fn main() -> String:
+  let a = clock.Stamp(n=1)
+  let b = Stamp(n=2, label="y")
+  let c = Mark(n=3)
+  let e = Error(code="c", message="d")
+  return "${a.n}${a.label}${a.note ?? "-"} ${b.n}${b.label} ${c.n}${c.label} ${e.status}"
+"#,
+    );
+
+    let src = fs::read_to_string(&main_path).expect("read root source");
+    let (registry, diags) = fusec::load_program_with_modules(&main_path, &src);
+    assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
+    let (_analysis, sema_diags) = fusec::sema::analyze_registry(&registry);
+    assert!(
+        sema_diags.is_empty(),
+        "unexpected sema diagnostics: {sema_diags:?}"
+    );
+
+    let mut interp = Interpreter::with_registry(&registry);
+    let ast = interp
+        .call_function_with_named_args("main", &HashMap::new())
+        .expect("ast call failed");
+
+    let native = compile_registry(&registry).expect("native lowering failed");
+    let mut native_vm = NativeVm::new(&native);
+    let native_value = native_vm
+        .call_function("main", vec![])
+        .expect("native call failed");
+
+    assert_eq!(as_string(ast), "1x- 2y 3m 500");
+    assert_eq!(as_string(native_value), "1x- 2y 3m 500");
+
+    let _ = fs::remove_dir_all(&dir);
+}

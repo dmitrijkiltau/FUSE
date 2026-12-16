@@ -18,6 +18,7 @@ use crate::loader::{
     ImportedAsset, ImportedAssetValue, ModuleExports, ModuleId, ModuleLink, ModuleMap, ModuleRegistry,
 };
 use crate::runtime_tooling;
+use crate::runtime_types::is_optional_type;
 use crate::span::Span;
 
 use super::{
@@ -139,6 +140,7 @@ pub fn lower_program(program: &Program, modules: &ModuleMap) -> Result<IrProgram
     let import_assets = HashMap::new();
     let mut module_fn_decls = HashMap::new();
     module_fn_decls.insert(0, collect_function_decls(program));
+    let module_type_decls = HashMap::from([(0, collect_type_decls(program))]);
     let mut lowerer = Lowerer::new(
         program,
         0,
@@ -146,6 +148,7 @@ pub fn lower_program(program: &Program, modules: &ModuleMap) -> Result<IrProgram
         &import_items,
         &import_assets,
         Rc::new(module_fn_decls),
+        Rc::new(module_type_decls),
         None,
     );
     lowerer.lower();
@@ -170,6 +173,7 @@ fn lower_program_in_module(
     import_items: &HashMap<String, ModuleLink>,
     import_assets: &HashMap<String, ImportedAsset>,
     module_fn_decls: Rc<HashMap<ModuleId, HashMap<String, FnDecl>>>,
+    module_type_decls: Rc<HashMap<ModuleId, HashMap<String, TypeDecl>>>,
     std_error_module_id: Option<ModuleId>,
 ) -> Result<IrProgram, Vec<String>> {
     let mut lowerer = Lowerer::new(
@@ -179,6 +183,7 @@ fn lower_program_in_module(
         import_items,
         import_assets,
         module_fn_decls,
+        module_type_decls,
         std_error_module_id,
     );
     lowerer.lower();
@@ -205,6 +210,13 @@ pub fn lower_registry(registry: &ModuleRegistry) -> Result<IrProgram, Vec<String
         module_fn_decls.insert(*id, collect_function_decls(&unit.program));
     }
     let module_fn_decls = Rc::new(module_fn_decls);
+    let module_type_decls: Rc<HashMap<_, _>> = Rc::new(
+        registry
+            .modules
+            .iter()
+            .map(|(id, unit)| (*id, collect_type_decls(&unit.program)))
+            .collect(),
+    );
     let std_error_module_id = registry
         .modules
         .iter()
@@ -228,6 +240,7 @@ pub fn lower_registry(registry: &ModuleRegistry) -> Result<IrProgram, Vec<String
             &unit.import_items,
             &unit.import_assets,
             module_fn_decls.clone(),
+            module_type_decls.clone(),
             std_error_module_id,
         ) {
             Ok(ir) => {
@@ -256,6 +269,7 @@ struct Lowerer<'a> {
     import_assets: &'a HashMap<String, ImportedAsset>,
     fn_decls: Rc<HashMap<String, FnDecl>>,
     module_fn_decls: Rc<HashMap<ModuleId, HashMap<String, FnDecl>>>,
+    module_type_decls: Rc<HashMap<ModuleId, HashMap<String, TypeDecl>>>,
     functions: HashMap<String, Function>,
     apps: HashMap<String, Function>,
     configs: HashMap<String, Config>,
@@ -298,6 +312,7 @@ impl<'a> Lowerer<'a> {
         import_items: &'a HashMap<String, ModuleLink>,
         import_assets: &'a HashMap<String, ImportedAsset>,
         module_fn_decls: Rc<HashMap<ModuleId, HashMap<String, FnDecl>>>,
+        module_type_decls: Rc<HashMap<ModuleId, HashMap<String, TypeDecl>>>,
         std_error_module_id: Option<ModuleId>,
     ) -> Self {
         let mut config_names = HashSet::new();
@@ -363,6 +378,7 @@ impl<'a> Lowerer<'a> {
             import_assets,
             fn_decls: Rc::new(fn_decls),
             module_fn_decls,
+            module_type_decls,
             functions: HashMap::new(),
             apps: HashMap::new(),
             configs: HashMap::new(),
@@ -435,6 +451,7 @@ impl<'a> Lowerer<'a> {
             self.import_assets,
             self.fn_decls.clone(),
             self.module_fn_decls.clone(),
+            self.module_type_decls.clone(),
             self.default_helpers.clone(),
             self.std_error_module_id,
         );
@@ -470,6 +487,7 @@ impl<'a> Lowerer<'a> {
             self.import_assets,
             self.fn_decls.clone(),
             self.module_fn_decls.clone(),
+            self.module_type_decls.clone(),
             self.default_helpers.clone(),
             self.std_error_module_id,
         );
@@ -501,6 +519,7 @@ impl<'a> Lowerer<'a> {
                 self.import_assets,
                 self.fn_decls.clone(),
                 self.module_fn_decls.clone(),
+                self.module_type_decls.clone(),
                 self.default_helpers.clone(),
                 self.std_error_module_id,
             );
@@ -536,7 +555,7 @@ impl<'a> Lowerer<'a> {
         let mut fields = Vec::new();
         for field in &decl.fields {
             let default_fn = if let Some(expr) = &field.default {
-                let fn_name = format!("__type::{}::{}", decl.name.name, field.name.name);
+                let fn_name = type_default_fn_name(&decl.name.name, &field.name.name);
                 let mut builder = FuncBuilder::new(
                     self.module_id,
                     fn_name.clone(),
@@ -551,6 +570,7 @@ impl<'a> Lowerer<'a> {
                     self.import_assets,
                     self.fn_decls.clone(),
                     self.module_fn_decls.clone(),
+                    self.module_type_decls.clone(),
                     self.default_helpers.clone(),
                     self.std_error_module_id,
                 );
@@ -654,6 +674,7 @@ impl<'a> Lowerer<'a> {
                 self.import_assets,
                 self.fn_decls.clone(),
                 self.module_fn_decls.clone(),
+                self.module_type_decls.clone(),
                 self.default_helpers.clone(),
                 self.std_error_module_id,
             );
@@ -790,6 +811,20 @@ fn collect_function_decls(program: &Program) -> HashMap<String, FnDecl> {
     out
 }
 
+fn type_default_fn_name(type_name: &str, field_name: &str) -> String {
+    format!("__type::{type_name}::{field_name}")
+}
+
+fn collect_type_decls(program: &Program) -> HashMap<String, TypeDecl> {
+    let mut out = HashMap::new();
+    for item in &program.items {
+        if let Item::Type(decl) = item {
+            out.insert(decl.name.name.clone(), decl.clone());
+        }
+    }
+    out
+}
+
 fn is_callable_export(exports: &ModuleExports, name: &str) -> bool {
     exports.functions.contains(name) || exports.components.contains(name)
 }
@@ -816,6 +851,7 @@ struct FuncBuilder {
     loop_stack: Vec<LoopContext>,
     fn_decls: Rc<HashMap<String, FnDecl>>,
     module_fn_decls: Rc<HashMap<ModuleId, HashMap<String, FnDecl>>>,
+    module_type_decls: Rc<HashMap<ModuleId, HashMap<String, TypeDecl>>>,
     default_helpers: Rc<RefCell<HashMap<(String, String), String>>>,
     std_error_module_id: Option<ModuleId>,
 }
@@ -835,6 +871,7 @@ impl FuncBuilder {
         import_assets: &HashMap<String, ImportedAsset>,
         fn_decls: Rc<HashMap<String, FnDecl>>,
         module_fn_decls: Rc<HashMap<ModuleId, HashMap<String, FnDecl>>>,
+        module_type_decls: Rc<HashMap<ModuleId, HashMap<String, TypeDecl>>>,
         default_helpers: Rc<RefCell<HashMap<(String, String), String>>>,
         std_error_module_id: Option<ModuleId>,
     ) -> Self {
@@ -860,6 +897,7 @@ impl FuncBuilder {
             loop_stack: Vec::new(),
             fn_decls,
             module_fn_decls,
+            module_type_decls,
             default_helpers,
             std_error_module_id,
         }
@@ -895,7 +933,59 @@ impl FuncBuilder {
         }
     }
 
+    /// The declaration behind the type name of a struct literal.
+    fn struct_decl(&self, name: &str) -> Option<&TypeDecl> {
+        if let Some((alias, item)) = name.split_once('.') {
+            let link = self.modules.get(alias)?;
+            return self.module_type_decls.get(&link.id)?.get(item);
+        }
+        let local = self.module_type_decls.get(&self.module_id)?.get(name);
+        local.or_else(|| {
+            let owner_id = match self.import_items.get(name) {
+                Some(link) => link.id,
+                None => self.std_error_module_id.filter(|_| name == "Error")?,
+            };
+            self.module_type_decls.get(&owner_id)?.get(name)
+        })
+    }
+
+    /// Pushes the fields a struct literal leaves out: the declared default, or
+    /// null for an optional field.
+    fn lower_omitted_fields(&mut self, type_name: &str, field_names: &mut Vec<String>) {
+        let Some(decl) = self.struct_decl(type_name).cloned() else {
+            return;
+        };
+        for field in &decl.fields {
+            if field_names.contains(&field.name.name) {
+                continue;
+            }
+            if field.default.is_some() {
+                self.emit(Instr::Call {
+                    name: type_default_fn_name(&decl.name.name, &field.name.name),
+                    argc: 0,
+                    kind: CallKind::Function,
+                });
+            } else if is_optional_type(&field.ty) {
+                self.emit(Instr::Push(Const::Null));
+            } else {
+                continue;
+            }
+            field_names.push(field.name.name.clone());
+        }
+    }
+
     fn qualify_struct_name(&self, name: &str) -> String {
+        // `alias.Type` names a type of the aliased module.
+        if let Some((alias, item)) = name.split_once('.') {
+            let link = self.modules.get(alias);
+            if let Some(link) = link.filter(|link| link.exports.types.contains(item)) {
+                return match self.std_error_module_id {
+                    Some(id) if id == link.id && item == "Error" => "std.Error".to_string(),
+                    Some(id) if id == link.id => format!("std.Error.{item}"),
+                    _ => item.to_string(),
+                };
+            }
+        }
         if let Some(std_error_id) = self.std_error_module_id {
             // Check if explicitly imported from std.Error in this module
             if let Some(link) = self.import_items.get(name) {
@@ -1902,6 +1992,7 @@ impl FuncBuilder {
                     self.lower_expr(&field.value);
                     field_names.push(field.name.name.clone());
                 }
+                self.lower_omitted_fields(&name.name, &mut field_names);
                 self.emit(Instr::MakeStruct {
                     name: self.qualify_struct_name(&name.name),
                     fields: field_names,
@@ -1975,6 +2066,7 @@ impl FuncBuilder {
                     &self.import_assets,
                     self.fn_decls.clone(),
                     self.module_fn_decls.clone(),
+                    self.module_type_decls.clone(),
                     self.default_helpers.clone(),
                     self.std_error_module_id,
                 );
@@ -2298,6 +2390,7 @@ impl FuncBuilder {
             &self.import_assets,
             self.fn_decls.clone(),
             self.module_fn_decls.clone(),
+            self.module_type_decls.clone(),
             self.default_helpers.clone(),
             self.std_error_module_id,
         );
