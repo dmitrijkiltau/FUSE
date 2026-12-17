@@ -1,0 +1,164 @@
+# RFC 0018: Replace `lexer.rs` with the FUSE Lexer
+
+- Status: Proposed
+- Authors: FUSE maintainers (draft)
+- Created: 2026-12-17
+- Updated: 2026-12-17
+- Related PRs: N/A
+- Related issues: N/A (follow-up named in RFC 0017, section 9)
+
+## Summary
+
+Make `bootstrap/lexer/lexer.fuse` the lexer that `fusec` and the LSP use, by embedding it in
+`fusec` and running it on the native backend in-process. `lexer.rs` stays as the stage-0 seed and
+test oracle.
+
+**This RFC is not ready to accept.** RFC 0017 proved that the two lexers are equal, but the FUSE
+lexer is about 2,000 times slower. It stays within every LSP budget, yet each edit in a 36 KB file
+would go from under 5 ms to 0.6–0.8 s. The largest cause is a fixable runtime defect (section 2).
+The proposal is to fix that first, measure again, and decide then.
+
+## Motivation
+
+- One definition of the language's surface syntax, written in FUSE, instead of a Rust one and a
+  FUSE one that must be kept equal.
+- A real, performance-sensitive FUSE program inside the toolchain. Porting the lexer already found
+  several language bugs; running it on every compile keeps finding them.
+
+There is no user-visible benefit: tokens and diagnostics are identical by construction. That is why
+the speed gate below is strict.
+
+## Non-goals
+
+- Porting the parser. It needs finding F10 (RFC 0017, section 8) resolved; the lexer does not.
+- Any change to tokens, diagnostics or syntax.
+- Removing `lexer.rs`.
+
+## Detailed design
+
+### 1. Where things stand
+
+Gates from RFC 0017, section 9:
+
+| Gate | State |
+|---|---|
+| G1: levels 1–3 and N green on AST, native, AOT | Met |
+| G2: budget green, LSP latency measured | Met; numbers in RFC 0017, section 9.1 |
+| G3: callable from Rust | API exists (section 3); integration not built |
+| G4: comparison gate in `release_smoke.sh` | Met; must stay after the switch |
+| G5: F10 fixed or scoped out | Scoped out here (see Non-goals) |
+
+### 2. Prerequisite: speed
+
+**Finding F13: reading one map entry copies the whole map.** `fuse_native_get_index`
+(`native/jit.rs`) has a no-copy path for lists but converts a map with `to_value` first; the AST
+backend shows the same cost. For 35,740 lookups:
+
+| Map size | AST | Native | Native with a no-copy path (prototype) |
+|---|---|---|---|
+| 1 entry | 35–40 ms | 12–13 ms | 3 ms |
+| 63 entries | 331–407 ms | 355–362 ms | 4 ms |
+
+The lexer does one to three such lookups per character. With the prototype, a lex of the 35.7 KB
+file drops from 575–623 ms to 182–194 ms on native. The prototype is about ten lines and is not in
+the tree. F13 affects every FUSE program that uses maps, so it is worth fixing whatever is decided
+here.
+
+**Fixed cost per call.** Lexing one character takes about 1.5 ms, and the F13 prototype does not
+change that. `lex` rebuilds its lookup tables on every call, and the parser calls the lexer once
+per `${...}`. The tables need to be built once, for example by a second entry point that takes a
+prebuilt `Tables` value.
+
+**Speed gate.** On native, in-process, measured by `bootstrap_lexer_latency`:
+
+| Input | Now | Required |
+|---|---|---|
+| 35.7 KB file | 630–831 ms | ≤ 50 ms |
+| One `${x}` fragment | 1.4–1.9 ms | ≤ 0.1 ms |
+
+50 ms is a quarter of the tightest LSP budget (200 ms, warm completion). With F13 fixed the large
+file still needs to get about 4 times faster; where that time goes has not been profiled. If the
+gate cannot be met, this RFC should be rejected and the FUSE lexer kept as a conformance test.
+
+### 3. Integration: embed the source, run it natively
+
+- `fusec` embeds `lexer.fuse` with `include_str!`. On first use, `lexer.rs` lexes it, the normal
+  pipeline compiles it, and a `NativeVm` is kept for later calls.
+- `lexer::lex` keeps its signature. It calls `NativeVm::call_function("lex", …)`, a public API
+  today, and converts the result to `Vec<Token>` and `Diagnostics`. Callers do not change.
+- `lexer.fuse` itself is always lexed by `lexer.rs`. This ends the recursion and means a broken FUSE
+  lexer can never prevent building a fixed one.
+- A compile or runtime failure in the embedded lexer is an internal compiler error. It does not
+  fall back to `lexer.rs` silently, because that would hide a divergence.
+- A Cargo feature, `seed-lexer`, builds a `fusec` that uses only `lexer.rs`, for recovery and for
+  comparison.
+
+Measured on the current code: load, compile and first call take 28–46 ms, and memory stays at
+140 MB over 31 calls on the 35.7 KB file, because the native heap is collected between calls from
+Rust. The 28–46 ms is paid once per process, so it matters for short commands such as `fuse check`
+and not for the LSP.
+
+### 4. The switch
+
+`scripts/bootstrap_lexer_check.sh` stays in `release_smoke.sh` permanently. A change to either
+lexer that makes them disagree fails the release.
+
+## Alternatives considered
+
+- **AOT library with a C ABI.** No startup compile, but it needs a new output kind and a stable ABI
+  for FUSE values, both contract-facing. AOT lexes at about the same speed as native (735–757 ms
+  against 818–831 ms in the same runs), so it would only save the 28–46 ms. Reconsider it if that
+  startup cost turns out to matter.
+- **A subprocess per call.** Rejected in RFC 0017: the parser and the LSP call the lexer too often.
+- **Caching tokens per unchanged line.** Helps edits but not the first lex or the command line, and
+  multiline strings make it error-prone. Not needed if the speed gate is met.
+- **Keep `lexer.rs` and never switch.** Costs nothing more: the FUSE lexer remains a conformance and
+  performance test. This is the outcome if the speed gate fails.
+
+## Compatibility and migration
+
+Compatible. No language, CLI or diagnostic change, and no migration. `fusec` would use more memory
+and start 28–46 ms slower.
+
+## Test plan
+
+- F13: an AST/native parity test for map reads (missing key, non-string key, boxed map) and a
+  time budget for large-map reads, next to `scripts/list_scaling_gate.sh`.
+- `bootstrap_lexer_latency` becomes a check against the speed gate.
+- The full `fusec`, `fuse` and LSP suites run with the FUSE lexer active and with `seed-lexer`.
+- `scripts/check_lsp_latency_slo.sh` passes with the FUSE lexer active.
+- A test that a runtime error in the embedded lexer is reported as an internal error.
+
+## Documentation updates
+
+- `CHANGELOG.md`; `README.md` (build features).
+- `spec/` is unchanged, since behavior is unchanged.
+
+## Risks
+
+| Risk | Likelihood | Mitigation |
+|---|---|---|
+| The speed gate is not reachable | Medium | Phase 1 stands on its own; reject this RFC if phase 2 misses the gate |
+| A miscompile in the native backend breaks every compile | Low | levels 1–3 run on native in the release gate; `seed-lexer` build for recovery |
+| `NativeVm` state interferes with a running user program or with LSP threads | Unknown, not tested | settle in phase 3 before any switch; one VM per thread if needed |
+| Slower startup for short commands | Certain (28–46 ms) | accept, or use the AOT library alternative |
+
+## Rollout plan
+
+1. Fix F13 on both backends. Independent of this RFC's outcome.
+2. Build the tables once, profile, and measure against the speed gate. **Decision point: accept or
+   reject this RFC.**
+3. Integrate behind a non-default Cargo feature and run all suites with it on.
+4. Make it the default and add `seed-lexer`.
+
+Completion: the FUSE lexer is the default, the speed gate and LSP budgets hold, and all suites pass
+in both configurations.
+
+## Open questions
+
+1. Is 50 ms the right gate for the 35.7 KB file?
+2. Is 28–46 ms of extra startup acceptable for `fuse check`?
+
+## Decision log
+
+- 2026-12-17: Proposed

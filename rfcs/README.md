@@ -43,4 +43,5 @@ See `CONTRIBUTING.md` for criteria on when RFCs are required.
 - `0014-no-openapi-annotation.md` (`Implemented`)
 - `0015-tooling-surface.md` (`Implemented`)
 - `0016-generic-callables-charter.md` (`Accepted`)
-- `0017-bootstrap-lexer.md` (`Accepted`)
+- `0017-bootstrap-lexer.md` (`Implemented`)
+- `0018-replace-lexer-rs.md` (`Proposed`)

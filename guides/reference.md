@@ -1250,6 +1250,13 @@ supported for asset files (no named or aliased asset imports).
 | `text.to_float` | `(s: String) -> Float?` | Decimal float (no `inf`/`nan`), else `null` |
 | `list.len` | `(xs: List<T>) -> Int` | Element count |
 
+`text.to_int` and `text.to_float` turn input into numbers; they do not trim, so `" 1"` is `null`.
+Use `??` for a default, or compare with `null` to report bad input:
+
+```fuse
+let port = text.to_int(input("port: ")) ?? 3000
+```
+
 Strings cannot be indexed; use `text.chars`. A declaration of your own named `text`, `list`, `fs`,
 or `process` takes precedence over the builtin namespace.
 

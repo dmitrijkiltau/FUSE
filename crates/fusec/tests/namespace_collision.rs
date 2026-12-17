@@ -152,3 +152,63 @@ fn callee_reads_namespace_while_caller_shadows_it() {
     let main = "fn count() -> Int:\n  return list.len([1, 2])\n\nfn viaparam(list: String = \"\"):\n  print(count())\n\nfn vialocal():\n  let list = \"x\"\n  print(count())\n  print(list)\n\napp \"p\":\n  viaparam()\n  vialocal()\n";
     assert_user_declaration_wins("callee_ns", main, &[], "2\n2\nx\n");
 }
+
+/// RFC 0017: the same rule for the members `to_int` and `to_float`.
+#[test]
+fn number_parsing_members_do_not_capture_user_declarations() {
+    assert_user_declaration_wins(
+        "to_int",
+        r#"
+interface Numeric:
+  fn to_int() -> String
+  fn to_float() -> String
+
+type Own:
+  v: Int
+
+impl Numeric for Own:
+  fn to_int() -> String:
+    return "int ${self.v}"
+  fn to_float() -> String:
+    return "float ${self.v}"
+
+fn to_int(s: String) -> String:
+  return "fn ${s}"
+
+fn param(text: Own) -> String:
+  return text.to_float()
+
+fn builtin() -> Int:
+  return text.to_int("7") ?? 0
+
+app "p":
+  print(to_int("x"))
+  print(param(Own(v=1)))
+  print(builtin())
+  let text = Own(v=2)
+  print(text.to_int())
+"#,
+        &[],
+        "fn x\nfloat 1\n7\nint 2\n",
+    );
+    assert_user_declaration_wins(
+        "to_int_type",
+        r#"
+interface Make:
+  fn to_int(s: String) -> Self
+
+type text:
+  v: String
+
+impl Make for text:
+  fn to_int(s: String) -> Self:
+    return text(v=s)
+
+app "p":
+  let made = text.to_int("9")
+  print(made.v)
+"#,
+        &[],
+        "9\n",
+    );
+}

@@ -354,6 +354,8 @@ fn lsp_signature_help_tooling_builtin_member_call() {
 
     let main_src = r#"fn main():
   let _ = text.slice("lexer", 1, 2)
+  let _ = text.to_int("12")
+  let _ = text.to_float("1.5")
 "#;
     let main_path = dir.join("main.fuse");
     write_project_file(&main_path, main_src);
@@ -377,6 +379,21 @@ fn lsp_signature_help_tooling_builtin_member_call() {
     );
     assert_eq!(active, 1, "text.slice active parameter should be start");
     assert_eq!(params, vec!["s: String", "start: Int", "count: Int"]);
+
+    for (call, signature) in [
+        ("text.to_int(", "fn text.to_int(s: String) -> Int?"),
+        ("text.to_float(", "fn text.to_float(s: String) -> Float?"),
+    ] {
+        let (line, col) = line_col_of(main_src, call);
+        let help = lsp.request(
+            "textDocument/signatureHelp",
+            signature_help_params(&main_uri, line, col + call.len()),
+        );
+        let (label, params, active) = signature_summary(&help);
+        assert_eq!(label, signature);
+        assert_eq!(active, 0, "{call}");
+        assert_eq!(params, vec!["s: String"], "{call}");
+    }
 
     lsp.shutdown();
     let _ = fs::remove_dir_all(dir);

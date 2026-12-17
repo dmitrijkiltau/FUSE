@@ -1,6 +1,6 @@
 # RFC 0017: Bootstrap Lexer, Compared Token by Token with `lexer.rs`
 
-- Status: Accepted
+- Status: Implemented
 - Authors: FUSE maintainers (draft)
 - Created: 2026-12-17
 - Updated: 2026-12-17
@@ -60,6 +60,7 @@ pins it, so a later fix to the Rust lexer breaks a named test instead of silentl
 ```
 bootstrap/lexer/lexer.fuse      # module: lex(src: String) -> LexResult
 bootstrap/lexer/dump.fuse       # driver: reads --path, prints the canonical dump
+bootstrap/lexer/bench.fuse      # times `lex` alone, for the G2 report (section 9.1)
 bootstrap/lexer/corpus/*.fuse   # one input per section 5 row
 scripts/bootstrap_lexer_check.sh
 crates/fusec/tests/bootstrap_lexer_parity.rs
@@ -328,7 +329,46 @@ Gates before a replacement RFC may be accepted:
 | G4 | The comparison gate runs in `release_smoke.sh` and stays after the switch |
 | G5 | F10 fixed or explicitly scoped out (only needed for the parser step, not the lexer switch) |
 
-This RFC delivers G1 and G2's measurement. G3–G5 are follow-up work.
+This RFC delivers G1 and G2's measurement. G3–G5 are follow-up work, proposed in RFC 0018.
+
+#### 9.1 G2 latency report
+
+Release build, AMD Ryzen 5 5600X, WSL2, median per `lex` call. The inputs are the sources the LSP
+lexes inside the budgets of `lsp_perf_reliability.rs`, plus the lexer's own source. AST and native
+run in-process through the API a compiler would use, so they include converting the tokens back to
+Rust. Ranges cover three runs (AOT: the last two).
+
+| Input | Bytes | Rust | AST | Native | AOT |
+|---|---|---|---|---|---|
+| One `${x}` fragment | 1 | 0.0001 ms | 0.7–1.1 ms | 1.4–1.9 ms | 2.0–2.1 ms |
+| Edit in the 50-file workspace | 161 | 0.001–0.002 ms | 7.5–9.7 ms | 3.8–5.1 ms | 5.1–5.2 ms |
+| `lexer.fuse` | 13,363 | 0.11–0.15 ms | 431–579 ms | 178–246 ms | 222–227 ms |
+| Edit in the 700-function file | 35,740 | 0.27–0.35 ms | 1,452–2,012 ms | 630–831 ms | 735–757 ms |
+
+A trace of the LSP tests shows one lexer call per edit. Adding the native time to the intervals
+measured today gives this **projection** (the FUSE lexer was not run inside the LSP):
+
+| Budgeted interval | Budget | Today | Bytes lexed | Projected |
+|---|---|---|---|---|
+| Diagnostics after an edit, 50 files | 500 ms | 0.3 ms | 161 | about 5 ms |
+| First diagnostics, standalone file | 500 ms | 0.4 ms | 125 | about 50 ms, with the one-time compile |
+| Burst of 20 edits | 5,000 ms | 3.4 ms | 2,730 | about 0.1 s |
+| Diagnostics after an edit, 700 functions | 3,000 ms | 4.7 ms | 35,800 | 0.6–0.8 s |
+
+Conclusions:
+
+- Every budget would still hold, so G2 is met as written. The budgets are loose, though: an edit in
+  a 36 KB file would become more than 100 times slower, which a user would notice.
+- **F13 (finding, not fixed here).** Reading one map entry copies the whole map on both backends. It
+  accounts for about two thirds of the native time on the large file; RFC 0018 has the measurement.
+- Point 1 above is too pessimistic: `NativeVm::call_function` already lets Rust call a FUSE function
+  in-process. Load, compile and first call take 28–46 ms.
+- The native heap is collected only when control returns to Rust. Memory is flat (140 MB) when Rust
+  calls `lex` repeatedly, but a loop inside FUSE grows without limit (830 MB after 10 lexes of the
+  large file).
+
+Reproduce with `scripts/cargo_env.sh cargo test --release -p fuse --test bootstrap_lexer_aot --
+--ignored --nocapture`.
 
 ## Alternatives considered
 
@@ -417,8 +457,7 @@ FUSE lexer lexes its own source identically; the section 8 budget holds.
    The port reproduces it regardless; maintainers may restrict it later in both lexers at once.
 2. F10: fix in the runtime (unique-ownership append through records) or give FUSE an explicit
    builder type? Needed before a parser port; deliberately not decided here.
-3. After G1–G2, which integration path for section 9 point 1: AOT library output with a C ABI, or
-   running the lexer inside `fusec`'s runtime?
+3. Which integration path for section 9 point 1? Moved to RFC 0018.
 
 ## Decision log
 
@@ -437,3 +476,7 @@ FUSE lexer lexes its own source identically; the section 8 budget holds.
   `scripts/bootstrap_lexer_check.sh` (wired into `release_smoke.sh`). Budget measured on the 88
   `.fuse` files incl. corpus (93,913 chars): AST 2.9 s / 40 MB, native 1.4 s / 272 MB; 20,000-char
   string: AST 17 MB, native 239 MB
+- 2026-12-17: Rollout step 5 done: G2 latency report (section 9.1), F13 recorded, RFC 0018 opened.
+  Remaining planned tests added (namespace collisions, LSP completion and signature help for
+  `text.to_int`/`text.to_float`). Full gate green on AST, native and AOT
+- 2026-12-17: Implemented
