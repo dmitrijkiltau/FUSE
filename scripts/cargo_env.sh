@@ -69,6 +69,15 @@ if [[ $# -eq 0 ]]; then
   exit 1
 fi
 
+# Quiet mode (FUSE_QUIET=1): capture cargo test/build/check/clippy output; on
+# success print only warnings plus a one-line summary, on failure dump the log.
+quiet=0
+if [[ "${FUSE_QUIET:-0}" == "1" && "${1:-}" == "cargo" ]]; then
+  case "${2:-}" in
+    test|build|check|clippy) quiet=1 ;;
+  esac
+fi
+
 if [[ "${1:-}" == "cargo" ]]; then
   log_file="$(mktemp "$RUSTC_TMPDIR/cargo-env.XXXXXX.log")"
   max_attempts="${CARGO_ENV_EXDEV_RETRIES:-6}"
@@ -77,7 +86,11 @@ if [[ "${1:-}" == "cargo" ]]; then
   while :; do
     : >"$log_file"
     set +e
-    "$@" 2> >(tee "$log_file" >&2)
+    if [[ $quiet -eq 1 ]]; then
+      "$@" >"$log_file" 2>&1
+    else
+      "$@" 2> >(tee "$log_file" >&2)
+    fi
     status=$?
     set -e
     if [[ $status -eq 0 ]]; then
@@ -93,6 +106,16 @@ if [[ "${1:-}" == "cargo" ]]; then
     find "$CARGO_TARGET_DIR" -type f \( -name '*.rmeta' -o -name '*.rmeta.*' \) -delete 2>/dev/null || true
     attempt=$((attempt + 1))
   done
+
+  if [[ $quiet -eq 1 ]]; then
+    if [[ $status -ne 0 ]]; then
+      cat "$log_file" >&2
+    else
+      awk '/^warning:/{p=1} p{print} /^$/{p=0}' "$log_file" >&2
+      awk '/^test result:/{for(i=2;i<=NF;i++){if($i=="passed;")p+=$(i-1); if($i=="ignored;")g+=$(i-1)}; n++}
+           END{if(n) printf "  ok: %d passed, %d ignored\n", p, g; else print "  ok"}' "$log_file"
+    fi
+  fi
 
   rm -f "$log_file"
   exit $status

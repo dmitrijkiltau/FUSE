@@ -32,6 +32,7 @@ Runs the full release smoke suite.
 Options:
   --clear-fuse-cache  Remove all .fuse-cache directories under the repo before running
   --skip-bench        Skip benchmark collection and perf/SLO enforcement steps
+  -q, --quiet         Print only step headers, warnings, and failures (same as FUSE_QUIET=1)
   -h, --help          Show this help
 USAGE
 }
@@ -44,6 +45,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --skip-bench)
       SKIP_BENCH=1
+      shift
+      ;;
+    -q|--quiet)
+      export FUSE_QUIET=1
       shift
       ;;
     -h|--help)
