@@ -1949,6 +1949,19 @@ fn call_function_native_only_with(
     name: &str,
     args: Vec<Value>,
 ) -> Result<Value, String> {
+    heap.enter_call();
+    let result = call_function_native_only_body(program, jit, heap, name, args);
+    heap.leave_call();
+    result
+}
+
+fn call_function_native_only_body(
+    program: &NativeProgram,
+    jit: &mut JitRuntime,
+    heap: &mut NativeHeap,
+    name: &str,
+    args: Vec<Value>,
+) -> Result<Value, String> {
     if !heap.has_types() {
         heap.set_types(program.ir.types.clone());
     }

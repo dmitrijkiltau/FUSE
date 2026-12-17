@@ -139,6 +139,10 @@ pub struct NativeHeap {
     /// When this is zero, `collect_garbage` skips the mark-and-sweep entirely
     /// because nothing new has been allocated that could become garbage.
     alloc_count: u32,
+    /// Nesting depth of native function calls. Collection only runs at the
+    /// outermost call: nested calls (e.g. refinement predicates invoked from
+    /// JIT code) run while the caller's locals are unrooted.
+    call_depth: u32,
 }
 
 impl NativeHeap {
@@ -268,7 +272,18 @@ impl NativeHeap {
         self.configs.clone()
     }
 
+    pub fn enter_call(&mut self) {
+        self.call_depth += 1;
+    }
+
+    pub fn leave_call(&mut self) {
+        self.call_depth = self.call_depth.saturating_sub(1);
+    }
+
     pub fn collect_garbage(&mut self) {
+        if self.call_depth > 1 {
+            return;
+        }
         // Skip the mark-and-sweep entirely when nothing has been allocated
         // since the last collection.  Pure functions (integer arithmetic,
         // boolean logic) and many builtin calls produce no heap values, so
