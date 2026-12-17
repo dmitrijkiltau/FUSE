@@ -285,9 +285,13 @@ at most 5 s and 512 MB peak, and a 20,000-char string literal in at most 512 MB.
 it, the port is restructured, not the budget raised. This is a gate for the equivalence work only;
 the stricter bar for replacing the Rust lexer is in section 9.
 
-One more divergence found while probing, unrelated to the lexer: `max + 1` for `i64::MAX` panics
-on AST (`attempt to add with overflow`, `interp/mod.rs:4900`) and wraps to `i64::MIN` on native.
-The lexer does no arithmetic that can overflow. It is tracked as a separate conformance item.
+Two integer-arithmetic bugs were found while probing and fixed before this work continues (F11,
+`CHANGELOG.md` 1.4.0 "Fixed", `spec/runtime.md` "Integer arithmetic",
+`parity_int_arithmetic_wraps_and_division_edges`,
+`parity_int_division_by_zero_is_a_runtime_error`): `max + 1` panicked on the AST backend in debug
+builds only (release builds of both backends already wrapped), and `x / 0`, `x % 0` and
+`i64::MIN / -1` crashed the process (AST panic, native CPU trap). Arithmetic now wraps, and a zero
+divisor is the runtime error `integer division by zero`. The lexer does not depend on either.
 
 ### 9. Path to replacing `lexer.rs`
 

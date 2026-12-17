@@ -177,6 +177,16 @@ Boolean operators short-circuit on both backends:
   evaluated.
 - side effects and runtime errors in a skipped operand do not occur.
 
+Integer arithmetic (`Int` is a signed 64-bit integer) is identical on AST and native backends, in
+debug and release builds:
+
+- `+`, `-`, `*` and unary `-` wrap on overflow (two's complement): `9223372036854775807 + 1` is
+  `-9223372036854775808`.
+- `/` truncates toward zero and `%` takes the sign of the left operand.
+- `i64::MIN / -1` wraps to `i64::MIN`; `i64::MIN % -1` is `0`.
+- `/` or `%` with a zero divisor raises the runtime error `integer division by zero`; it is not a
+  crash. `Float` division by zero follows IEEE 754 (`inf`/`nan`) and is unchanged.
+
 ## String runtime behavior
 
 - both `"..."` and `"""..."""` literals evaluate to `String` values.

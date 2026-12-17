@@ -2917,7 +2917,7 @@ extern "C" fn fuse_native_add(
         (Value::String(a), Value::String(b)) => Value::String(format!("{a}{b}")),
         (Value::String(a), b) => Value::String(format!("{a}{}", b.to_string_value())),
         (a, Value::String(b)) => Value::String(format!("{}{}", a.to_string_value(), b)),
-        (Value::Int(a), Value::Int(b)) => Value::Int(a + b),
+        (Value::Int(a), Value::Int(b)) => Value::Int(a.wrapping_add(b)),
         (Value::Float(a), Value::Float(b)) => Value::Float(a + b),
         (Value::Int(a), Value::Float(b)) => Value::Float(a as f64 + b),
         (Value::Float(a), Value::Int(b)) => Value::Float(a + b as f64),
@@ -7952,6 +7952,21 @@ fn compile_function<M: Module>(
                 Instr::Sub | Instr::Mul | Instr::Div | Instr::Mod => {
                     let rhs = stack.pop()?;
                     let lhs = stack.pop()?;
+                    if matches!(func.code[ip], Instr::Div | Instr::Mod)
+                        && lhs.kind == JitType::Int
+                        && rhs.kind == JitType::Int
+                    {
+                        let out = emit_int_div_mod(
+                            &mut builder,
+                            module,
+                            &ctx_dynamic,
+                            &func.code[ip],
+                            lhs,
+                            rhs,
+                        )?;
+                        stack.push(out);
+                        continue;
+                    }
                     let out = match numeric_binop(&mut builder, &lhs, &rhs, &func.code[ip]) {
                         Some(out) => out,
                         None if either_value(lhs.kind, rhs.kind) => emit_dynamic_op(
@@ -9479,6 +9494,48 @@ fn compare_kind(lhs: JitType, rhs: JitType, op: &Instr) -> Option<JitType> {
         },
         _ => None,
     }
+}
+
+/// Integer `/` and `%` with the language semantics (spec/runtime.md, "Integer arithmetic"):
+/// a zero divisor raises the runtime error `integer division by zero` (through the same
+/// host path as dynamic operands, so the message matches the AST backend), and
+/// `i64::MIN / -1` wraps to `i64::MIN` and `i64::MIN % -1` is `0`. Plain `sdiv`/`srem` trap
+/// the process in both cases.
+fn emit_int_div_mod<M: Module>(
+    builder: &mut FunctionBuilder<'_>,
+    module: &mut M,
+    ctx: &DynamicOpContext,
+    op: &Instr,
+    lhs: StackValue,
+    rhs: StackValue,
+) -> Option<StackValue> {
+    let zero_block = builder.create_block();
+    let ok_block = builder.create_block();
+    let is_zero = builder.ins().icmp_imm(IntCC::Equal, rhs.value, 0);
+    builder.ins().brif(is_zero, zero_block, &[], ok_block, &[]);
+
+    builder.switch_to_block(zero_block);
+    // The host operation fails for a zero divisor and returns from the function.
+    emit_dynamic_op(builder, module, ctx, dynamic_binary(op)?, lhs, Some(rhs))?;
+    builder.ins().trap(TrapCode::user(1)?);
+
+    builder.switch_to_block(ok_block);
+    let is_minus_one = builder.ins().icmp_imm(IntCC::Equal, rhs.value, -1);
+    let one = builder.ins().iconst(types::I64, 1);
+    let safe_rhs = builder.ins().select(is_minus_one, one, rhs.value);
+    let value = match op {
+        Instr::Div => {
+            let quotient = builder.ins().sdiv(lhs.value, safe_rhs);
+            let negated = builder.ins().ineg(lhs.value);
+            builder.ins().select(is_minus_one, negated, quotient)
+        }
+        Instr::Mod => builder.ins().srem(lhs.value, safe_rhs),
+        _ => return None,
+    };
+    Some(StackValue {
+        value,
+        kind: JitType::Int,
+    })
 }
 
 fn numeric_binop(

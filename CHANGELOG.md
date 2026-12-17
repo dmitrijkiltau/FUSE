@@ -42,6 +42,10 @@ All notable changes to this project are documented in this file.
   binding a new variable.
 - AST backend: type field defaults evaluate in the module that declares the type, so a default may
   call functions of that module.
+- `Int` arithmetic is defined and identical on both backends: `+`, `-`, `*` and unary `-` wrap on
+  overflow (the AST backend panicked in debug builds), `i64::MIN / -1` wraps, and `/` or `%` by
+  zero is the runtime error `integer division by zero` instead of a process crash (AST panic,
+  native CPU trap).
 
 ## [1.3.0] - 2026-12-15
 

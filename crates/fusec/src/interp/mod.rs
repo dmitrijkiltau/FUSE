@@ -4850,7 +4850,7 @@ impl Interpreter {
 
     fn eval_neg(value: Value) -> ExecResult<Value> {
         match value {
-            Value::Int(v) => Ok(Value::Int(-v)),
+            Value::Int(v) => Ok(Value::Int(v.wrapping_neg())),
             Value::Float(v) => Ok(Value::Float(-v)),
             _ => Err(ExecError::Runtime("unary '-' expects number".to_string())),
         }
@@ -4897,7 +4897,7 @@ impl Interpreter {
             (Value::String(a), Value::String(b)) => Ok(Value::String(format!("{a}{b}"))),
             (Value::String(a), b) => Ok(Value::String(format!("{a}{}", b.to_string_value()))),
             (a, Value::String(b)) => Ok(Value::String(format!("{}{}", a.to_string_value(), b))),
-            (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a + b)),
+            (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a.wrapping_add(b))),
             (Value::Float(a), Value::Float(b)) => Ok(Value::Float(a + b)),
             (Value::Int(a), Value::Float(b)) => Ok(Value::Float(a as f64 + b)),
             (Value::Float(a), Value::Int(b)) => Ok(Value::Float(a + b as f64)),
@@ -4910,10 +4910,13 @@ impl Interpreter {
         let right = right.unboxed();
         match (left, right) {
             (Value::Int(a), Value::Int(b)) => match op {
-                BinaryOp::Sub => Ok(Value::Int(a - b)),
-                BinaryOp::Mul => Ok(Value::Int(a * b)),
-                BinaryOp::Div => Ok(Value::Int(a / b)),
-                BinaryOp::Mod => Ok(Value::Int(a % b)),
+                BinaryOp::Sub => Ok(Value::Int(a.wrapping_sub(b))),
+                BinaryOp::Mul => Ok(Value::Int(a.wrapping_mul(b))),
+                BinaryOp::Div | BinaryOp::Mod if b == 0 => {
+                    Err(ExecError::Runtime("integer division by zero".to_string()))
+                }
+                BinaryOp::Div => Ok(Value::Int(a.wrapping_div(b))),
+                BinaryOp::Mod => Ok(Value::Int(a.wrapping_rem(b))),
                 _ => Err(ExecError::Runtime("unsupported arithmetic op".to_string())),
             },
             (Value::Float(a), Value::Float(b)) => match op {

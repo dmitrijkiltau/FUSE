@@ -1608,6 +1608,70 @@ app "p":
 }
 
 #[test]
+fn parity_int_arithmetic_wraps_and_division_edges() {
+    let program = r#"
+fn hi() -> Int:
+  return 9223372036854775807
+
+fn lo() -> Int:
+  return 0 - 9223372036854775807 - 1
+
+app "p":
+  let xs = [9223372036854775807, 0 - 1, 0 - 7, 2]
+  print(hi() + 1)
+  print(hi() * 2)
+  print(lo() - 1)
+  print(-lo())
+  print(lo() / (0 - 1))
+  print(lo() % (0 - 1))
+  print(xs[0] + 1)
+  print(lo() / xs[1])
+  print(lo() % xs[1])
+  print((0 - 7) / 2)
+  print((0 - 7) % 2)
+  print(xs[2] / xs[3])
+  print(xs[2] % xs[3])
+"#;
+    assert_parity_stdout(
+        "int_arithmetic_wraps_and_division_edges",
+        program,
+        &[],
+        "-9223372036854775808\n-2\n9223372036854775807\n-9223372036854775808\n\
+         -9223372036854775808\n0\n-9223372036854775808\n-9223372036854775808\n0\n\
+         -3\n-1\n-3\n-1\n",
+    );
+}
+
+#[test]
+fn parity_int_division_by_zero_is_a_runtime_error() {
+    let cases = [
+        ("static_div", "let z = 0\n  print(10 / z)"),
+        ("static_mod", "let z = 0\n  print(10 % z)"),
+        ("element_div", "let xs = [0]\n  print(10 / xs[0])"),
+        ("element_mod", "let xs = [0]\n  print(10 % xs[0])"),
+    ];
+    for (name, body) in cases {
+        let program = format!("app \"p\":\n  print(\"before\")\n  {body}\n  print(\"after\")\n");
+        for backend in ["ast", "native"] {
+            let output = run_temp_program(backend, &program, &[]);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                output.status.code(),
+                Some(1),
+                "{name} {backend}: expected a handled runtime error, got {:?}\n{stderr}",
+                output.status
+            );
+            assert_eq!(stdout, "before\n", "{name} {backend}");
+            assert!(
+                stderr.contains("integer division by zero"),
+                "{name} {backend}: {stderr}"
+            );
+        }
+    }
+}
+
+#[test]
 fn parity_user_enum_variants_named_none_and_some() {
     let program = r#"
 enum Tok:
