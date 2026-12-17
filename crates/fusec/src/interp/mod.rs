@@ -644,12 +644,16 @@ pub(crate) const DYNAMIC_OPS: [DynamicOp; 13] = [
 #[derive(Clone, Default)]
 struct Env {
     scopes: Vec<HashMap<String, Value>>,
+    /// Indices into `scopes` where a function frame starts; lookups never cross the
+    /// innermost one, so a callee cannot see its caller's locals.
+    frames: Vec<usize>,
 }
 
 impl Env {
     fn new() -> Self {
         Self {
             scopes: vec![HashMap::new()],
+            frames: Vec::new(),
         }
     }
 
@@ -657,10 +661,23 @@ impl Env {
         self.scopes.push(HashMap::new());
     }
 
+    /// Starts a function frame: scopes below it become invisible until `pop`.
+    fn push_frame(&mut self) {
+        self.frames.push(self.scopes.len());
+        self.scopes.push(HashMap::new());
+    }
+
     fn pop(&mut self) {
         if self.scopes.len() > 1 {
             self.scopes.pop();
+            if self.frames.last() == Some(&self.scopes.len()) {
+                self.frames.pop();
+            }
         }
+    }
+
+    fn floor(&self) -> usize {
+        self.frames.last().copied().unwrap_or(0)
     }
 
     fn insert(&mut self, name: &str, value: Value) {
@@ -670,7 +687,8 @@ impl Env {
     }
 
     fn assign(&mut self, name: &str, value: Value) -> bool {
-        for scope in self.scopes.iter_mut().rev() {
+        let floor = self.floor();
+        for scope in self.scopes[floor..].iter_mut().rev() {
             if scope.contains_key(name) {
                 scope.insert(name.to_string(), value);
                 return true;
@@ -680,7 +698,7 @@ impl Env {
     }
 
     fn get(&self, name: &str) -> Option<Value> {
-        for scope in self.scopes.iter().rev() {
+        for scope in self.scopes[self.floor()..].iter().rev() {
             if let Some(val) = scope.get(name) {
                 return Some(val.clone());
             }
@@ -689,7 +707,8 @@ impl Env {
     }
 
     fn get_mut(&mut self, name: &str) -> Option<&mut Value> {
-        for scope in self.scopes.iter_mut().rev() {
+        let floor = self.floor();
+        for scope in self.scopes[floor..].iter_mut().rev() {
             if scope.contains_key(name) {
                 return scope.get_mut(name);
             }
@@ -1339,7 +1358,7 @@ impl Interpreter {
         let prev_module = self.current_module;
         self.current_module = func_ref.module_id;
         let out = (|| -> Result<Value, String> {
-            self.env.push();
+            self.env.push_frame();
             let result = (|| -> Result<Value, String> {
                 let param_specs: Vec<ParamSpec<'_>> = decl
                     .params
@@ -3565,7 +3584,7 @@ impl Interpreter {
         let prev_module = self.current_module;
         self.current_module = func.module_id;
         let out = (|| -> ExecResult<Value> {
-            self.env.push();
+            self.env.push_frame();
             let result = (|| -> ExecResult<Value> {
                 for (idx, param) in decl.params.iter().enumerate() {
                     let value = match plan.param_bindings.get(idx) {
@@ -5593,7 +5612,7 @@ impl Interpreter {
         }
         let prev_module = self.current_module;
         self.current_module = func_ref.module_id;
-        self.env.push();
+        self.env.push_frame();
         let param = &decl.params[0];
         if let Err(err) = self.validate_value(value, &param.ty, &param.name.name) {
             self.env.pop();

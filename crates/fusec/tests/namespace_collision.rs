@@ -144,3 +144,11 @@ fn imported_module_named_like_a_namespace() {
         );
     }
 }
+
+/// A caller's parameter or local named like a namespace must not leak into a callee
+/// that reads the builtin namespace (F12).
+#[test]
+fn callee_reads_namespace_while_caller_shadows_it() {
+    let main = "fn count() -> Int:\n  return list.len([1, 2])\n\nfn viaparam(list: String = \"\"):\n  print(count())\n\nfn vialocal():\n  let list = \"x\"\n  print(count())\n  print(list)\n\napp \"p\":\n  viaparam()\n  vialocal()\n";
+    assert_user_declaration_wins("callee_ns", main, &[], "2\n2\nx\n");
+}
