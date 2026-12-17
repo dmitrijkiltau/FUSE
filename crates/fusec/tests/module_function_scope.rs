@@ -711,3 +711,56 @@ fn main() -> String:
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn field_defaults_evaluate_in_declaring_module_across_backends() {
+    let dir = temp_project_dir("field_default_scope");
+    fs::create_dir_all(&dir).expect("create temp dir");
+    let main_path = dir.join("main.fuse");
+    write_file(
+        &dir.join("time.fuse"),
+        r#"
+fn default_label() -> String:
+  return "dl"
+
+type Stamp:
+  n: Int
+  label: String = default_label()
+"#,
+    );
+    write_file(
+        &main_path,
+        r#"
+import clock from "./time"
+
+fn main() -> String:
+  let a = clock.Stamp(n=1)
+  return "${a.n}${a.label}"
+"#,
+    );
+
+    let src = fs::read_to_string(&main_path).expect("read root source");
+    let (registry, diags) = fusec::load_program_with_modules(&main_path, &src);
+    assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
+    let (_analysis, sema_diags) = fusec::sema::analyze_registry(&registry);
+    assert!(
+        sema_diags.is_empty(),
+        "unexpected sema diagnostics: {sema_diags:?}"
+    );
+
+    let mut interp = Interpreter::with_registry(&registry);
+    let ast = interp
+        .call_function_with_named_args("main", &HashMap::new())
+        .expect("ast call failed");
+
+    let native = compile_registry(&registry).expect("native lowering failed");
+    let mut native_vm = NativeVm::new(&native);
+    let native_value = native_vm
+        .call_function("main", vec![])
+        .expect("native call failed");
+
+    assert_eq!(as_string(ast), "1dl");
+    assert_eq!(as_string(native_value), "1dl");
+
+    let _ = fs::remove_dir_all(&dir);
+}

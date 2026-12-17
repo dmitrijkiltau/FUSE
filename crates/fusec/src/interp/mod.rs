@@ -709,6 +709,7 @@ pub struct Interpreter {
     services: HashMap<String, ServiceDecl>,
     service_owner: HashMap<String, ModuleId>,
     types: HashMap<String, TypeDecl>,
+    type_owner: HashMap<String, ModuleId>,
     config_decls: HashMap<String, ConfigDecl>,
     enums: HashMap<String, EnumDecl>,
     module_maps: HashMap<ModuleId, ModuleMap>,
@@ -802,6 +803,7 @@ impl Interpreter {
         let mut services = HashMap::new();
         let mut service_owner = HashMap::new();
         let mut types = HashMap::new();
+        let mut type_owner = HashMap::new();
         let mut config_decls = HashMap::new();
         let mut config_owner = HashMap::new();
         let mut enums = HashMap::new();
@@ -836,6 +838,7 @@ impl Interpreter {
                 }
                 Item::Type(decl) => {
                     types.insert(decl.name.name.clone(), decl.clone());
+                    type_owner.insert(decl.name.name.clone(), 0);
                 }
                 Item::Config(decl) => {
                     config_decls.insert(decl.name.name.clone(), decl.clone());
@@ -858,6 +861,7 @@ impl Interpreter {
             services,
             service_owner,
             types,
+            type_owner,
             config_decls,
             enums,
             module_maps: HashMap::from([(0, modules)]),
@@ -881,6 +885,7 @@ impl Interpreter {
         let mut services = HashMap::new();
         let mut service_owner = HashMap::new();
         let mut types = HashMap::new();
+        let mut type_owner = HashMap::new();
         let mut config_decls = HashMap::new();
         let mut config_owner = HashMap::new();
         let mut enums = HashMap::new();
@@ -917,6 +922,7 @@ impl Interpreter {
                     }
                     Item::Type(decl) => {
                         types.insert(decl.name.name.clone(), decl.clone());
+                        type_owner.insert(decl.name.name.clone(), *id);
                     }
                     Item::Config(decl) => {
                         config_decls.insert(decl.name.name.clone(), decl.clone());
@@ -940,6 +946,7 @@ impl Interpreter {
             services,
             service_owner,
             types,
+            type_owner,
             config_decls,
             enums,
             module_maps,
@@ -969,6 +976,7 @@ impl Interpreter {
             services: self.services.clone(),
             service_owner: self.service_owner.clone(),
             types: self.types.clone(),
+            type_owner: self.type_owner.clone(),
             config_decls: self.config_decls.clone(),
             enums: self.enums.clone(),
             module_maps: self.module_maps.clone(),
@@ -4547,6 +4555,17 @@ impl Interpreter {
         name.to_string()
     }
 
+    /// Evaluates a field default in the module that declares the type.
+    fn eval_field_default(&mut self, type_name: &str, default: &Expr) -> ExecResult<Value> {
+        let prev_module = self.current_module;
+        if let Some(owner) = self.type_owner.get(type_name) {
+            self.current_module = *owner;
+        }
+        let out = self.eval_expr(default);
+        self.current_module = prev_module;
+        out
+    }
+
     fn eval_struct_lit(&mut self, name: &Ident, fields: &[StructField]) -> ExecResult<Value> {
         let type_name = self
             .aliased_type(&name.name)
@@ -4581,7 +4600,7 @@ impl Interpreter {
             }
             let path = format!("{}.{}", name.name, field_decl.name.name);
             if let Some(default) = &field_decl.default {
-                let value = self.eval_expr(default)?;
+                let value = self.eval_field_default(type_name, default)?;
                 self.validate_value(&value, &field_decl.ty, &path)?;
                 values.insert(field_decl.name.name.clone(), value);
             } else if self.is_optional_type(&field_decl.ty) {
@@ -5250,7 +5269,7 @@ impl Interpreter {
             }
             let field_path = format!("{path}.{}", field_decl.name.name);
             if let Some(default) = &field_decl.default {
-                let value = self.eval_expr(default)?;
+                let value = self.eval_field_default(name, default)?;
                 self.validate_value(&value, &field_decl.ty, &field_path)?;
                 values.insert(field_decl.name.name.clone(), value);
             } else if self.is_optional_type(&field_decl.ty) {
