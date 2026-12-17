@@ -33,6 +33,15 @@ All notable changes to this project are documented in this file.
 - Native backend: arithmetic, ordering comparisons, `!`, `and`/`or`, and conditions no longer fail
   to compile when an operand is a list element or a struct field.
 - `fuse check` and `fuse build` accept `?[` on a list or map that is not optional.
+- `and` and `or` short-circuit on both backends; the right operand is no longer evaluated when the
+  left operand decides the result (`i < n and xs[i] > 0` no longer indexes out of range).
+- AST backend: `match` arms for a user enum variant named `None` or `Some` match that variant
+  instead of the builtin option patterns.
+- `fuse check` resolves enum variants reached through a module alias (`clock.Zone.Local`).
+- Native backend: a bare variant pattern of an imported enum matches that variant instead of
+  binding a new variable.
+- AST backend: type field defaults evaluate in the module that declares the type, so a default may
+  call functions of that module.
 
 ## [1.3.0] - 2026-12-15
 

@@ -1662,6 +1662,23 @@ impl Interpreter {
         match &expr.kind {
             ExprKind::Literal(lit) => Ok(self.value_from_literal(lit)),
             ExprKind::Ident(ident) => self.resolve_ident(&ident.name),
+            ExprKind::Binary {
+                op: op @ (BinaryOp::And | BinaryOp::Or),
+                left,
+                right,
+            } => {
+                // `and`/`or` short-circuit: the right operand runs only when it can change the result.
+                let left_val = self.eval_expr(left)?.unboxed();
+                let short = match op {
+                    BinaryOp::And => !Self::as_bool(&left_val)?,
+                    _ => Self::as_bool(&left_val)?,
+                };
+                if short {
+                    return Ok(left_val);
+                }
+                let right_val = self.eval_expr(right)?.unboxed();
+                Self::eval_bool(op, left_val, right_val)
+            }
             ExprKind::Binary { op, left, right } => {
                 let left_val = self.eval_expr(left)?.unboxed();
                 let right_val = self.eval_expr(right)?.unboxed();
@@ -5062,8 +5079,10 @@ impl Interpreter {
         ident: &Ident,
         bindings: &mut HashMap<String, Value>,
     ) -> ExecResult<bool> {
-        if let Some(is_match) = self.match_builtin_variant(value, &ident.name)? {
-            return Ok(is_match);
+        if !self.declares_variant(value, &ident.name) {
+            if let Some(is_match) = self.match_builtin_variant(value, &ident.name)? {
+                return Ok(is_match);
+            }
         }
         if let Value::Enum {
             variant, payload, ..
@@ -5082,6 +5101,12 @@ impl Interpreter {
         Ok(true)
     }
 
+    /// True when `value` is an enum value whose enum declares a variant called `name`; such a
+    /// user variant takes precedence over the builtin `None`/`Some`/`Ok`/`Err` patterns.
+    fn declares_variant(&self, value: &Value, name: &str) -> bool {
+        matches!(value, Value::Enum { name: enum_name, .. } if self.enum_variant_exists(enum_name, name))
+    }
+
     fn match_builtin_variant(&self, value: &Value, name: &str) -> ExecResult<Option<bool>> {
         match name {
             "None" => Ok(Some(matches!(value, Value::Null))),
@@ -5097,8 +5122,9 @@ impl Interpreter {
         args: &[Pattern],
         bindings: &mut HashMap<String, Value>,
     ) -> ExecResult<bool> {
+        let user = self.declares_variant(value, name);
         match name {
-            "Some" => {
+            "Some" if !user => {
                 if args.len() != 1 {
                     return Err(ExecError::Runtime("Some expects 1 pattern".to_string()));
                 }
@@ -5107,13 +5133,13 @@ impl Interpreter {
                 }
                 self.match_pattern(value, &args[0], bindings)
             }
-            "None" => {
+            "None" if !user => {
                 if !args.is_empty() {
                     return Err(ExecError::Runtime("None expects no patterns".to_string()));
                 }
                 Ok(matches!(value, Value::Null))
             }
-            "Ok" => {
+            "Ok" if !user => {
                 if args.len() != 1 {
                     return Err(ExecError::Runtime("Ok expects 1 pattern".to_string()));
                 }
@@ -5122,7 +5148,7 @@ impl Interpreter {
                     _ => Ok(false),
                 }
             }
-            "Err" => {
+            "Err" if !user => {
                 if args.len() != 1 {
                     return Err(ExecError::Runtime("Err expects 1 pattern".to_string()));
                 }

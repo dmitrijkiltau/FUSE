@@ -41,5 +41,5 @@ See `CONTRIBUTING.md` for criteria on when RFCs are required.
 - `0012-form-openapi.md` (`Implemented`)
 - `0013-std-htmx-module.md` (`Implemented`)
 - `0014-no-openapi-annotation.md` (`Implemented`)
-- `0015-tooling-surface.md` (`Proposed`)
+- `0015-tooling-surface.md` (`Implemented`)
 - `0016-generic-callables-charter.md` (`Accepted`)

@@ -175,6 +175,7 @@ fn lower_program_in_module(
     module_fn_decls: Rc<HashMap<ModuleId, HashMap<String, FnDecl>>>,
     module_type_decls: Rc<HashMap<ModuleId, HashMap<String, TypeDecl>>>,
     std_error_module_id: Option<ModuleId>,
+    imported_variants: HashSet<String>,
 ) -> Result<IrProgram, Vec<String>> {
     let mut lowerer = Lowerer::new(
         program,
@@ -186,6 +187,8 @@ fn lower_program_in_module(
         module_type_decls,
         std_error_module_id,
     );
+    // Bare variant patterns of imported enums are variants, not bindings.
+    lowerer.enum_variant_names.extend(imported_variants);
     lowerer.lower();
     if lowerer.errors.is_empty() {
         Ok(IrProgram {
@@ -223,6 +226,26 @@ pub fn lower_registry(registry: &ModuleRegistry) -> Result<IrProgram, Vec<String
         .find(|(_, u)| u.path.to_string_lossy() == "<std.Error>")
         .map(|(id, _)| *id);
 
+    let module_enums: HashMap<ModuleId, Vec<(String, Vec<String>)>> = registry
+        .modules
+        .iter()
+        .map(|(id, unit)| {
+            let enums = unit
+                .program
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Enum(decl) => Some((
+                        decl.name.name.clone(),
+                        decl.variants.iter().map(|v| v.name.name.clone()).collect(),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            (*id, enums)
+        })
+        .collect();
+
     let mut merged = IrProgram {
         functions: HashMap::new(),
         apps: HashMap::new(),
@@ -233,6 +256,19 @@ pub fn lower_registry(registry: &ModuleRegistry) -> Result<IrProgram, Vec<String
     };
     let mut errors = Vec::new();
     for unit in registry.modules.values() {
+        let mut imported_variants = HashSet::new();
+        for link in unit.modules.modules.values() {
+            for (_, variants) in module_enums.get(&link.id).into_iter().flatten() {
+                imported_variants.extend(variants.iter().cloned());
+            }
+        }
+        for (name, link) in &unit.import_items {
+            for (enum_name, variants) in module_enums.get(&link.id).into_iter().flatten() {
+                if enum_name == name {
+                    imported_variants.extend(variants.iter().cloned());
+                }
+            }
+        }
         match lower_program_in_module(
             &unit.program,
             unit.id,
@@ -242,6 +278,7 @@ pub fn lower_registry(registry: &ModuleRegistry) -> Result<IrProgram, Vec<String
             module_fn_decls.clone(),
             module_type_decls.clone(),
             std_error_module_id,
+            imported_variants,
         ) {
             Ok(ir) => {
                 merge_named("function", ir.functions, &mut merged.functions, &mut errors);
@@ -1674,6 +1711,38 @@ impl FuncBuilder {
                 } else {
                     self.errors
                         .push(format!("unknown identifier {}", ident.name));
+                }
+            }
+            ExprKind::Binary {
+                op: op @ (BinaryOp::And | BinaryOp::Or),
+                left,
+                right,
+            } => {
+                // Short-circuit: the left value stays as the result unless the right operand runs.
+                self.lower_expr(left);
+                self.emit(Instr::Dup);
+                let branch = self.emit_placeholder();
+                self.emit(Instr::JumpIfFalse(0));
+                let end_jump = if matches!(op, BinaryOp::Or) {
+                    // truthy left: it is the result
+                    let jump = self.emit_placeholder();
+                    self.emit(Instr::Jump(0));
+                    Some(jump)
+                } else {
+                    None
+                };
+                // `and`: truthy left falls through to the right operand;
+                // `or`: falsy left jumps here.
+                let rhs_pos = self.code.len();
+                self.emit(Instr::Pop);
+                self.lower_expr(right);
+                let end = self.code.len();
+                match end_jump {
+                    Some(jump) => {
+                        self.patch_jump(branch, rhs_pos);
+                        self.patch_jump(jump, end);
+                    }
+                    None => self.patch_jump(branch, end),
                 }
             }
             ExprKind::Binary { op, left, right } => {

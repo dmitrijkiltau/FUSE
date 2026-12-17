@@ -4307,9 +4307,19 @@ impl<'a> Checker<'a> {
         if let Some(info) = self.symbols.enums.get(name) {
             return Some(info);
         }
-        let link = self.import_items.get(name)?;
-        let symbols = self.module_symbols.get(&link.id)?;
-        symbols.enums.get(name)
+        if let Some(info) = self
+            .import_items
+            .get(name)
+            .and_then(|link| self.module_symbols.get(&link.id))
+            .and_then(|symbols| symbols.enums.get(name))
+        {
+            return Some(info);
+        }
+        // Nominal names are unique across loaded modules (`FUSE_SYMBOL_DUPLICATE`), so an enum
+        // reached through a module alias (`clock.Zone.Local`) resolves by its simple name.
+        self.module_symbols
+            .values()
+            .find_map(|symbols| symbols.enums.get(name))
     }
 
     fn resolve_imported_value(&mut self, ident: &crate::ast::Ident, link: &ModuleLink) -> Ty {

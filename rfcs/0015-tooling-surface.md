@@ -1,6 +1,6 @@
 # RFC 0015: Tooling Surface — Text, List, File and Process Primitives
 
-- Status: Proposed
+- Status: Implemented
 - Authors: FUSE maintainers (draft)
 - Created: 2026-12-15
 - Updated: 2026-12-16
@@ -181,11 +181,25 @@ reproducers are in Appendix A.
 | F2 | `opt ?! Err(...)` propagation: native ends the program with `run error: ...`, AST returns an `Err` to the caller's `match` | AST behavior | `parity_bang_propagates_err_to_caller`, `parity_bang_inside_transaction_rolls_back_before_caller_resumes` |
 | F3 | user `fn print` shadows the builtin in AST, but the builtin wins in native | user declaration wins on both | `user_function_shadows_bare_builtin_across_backends` |
 
-Found while writing the acceptance example and fixed with step 3:
+Found while writing the acceptance example and fixed with step 3 or in the follow-ups:
 
 | # | Defect (before the fix) | Behavior now | Regression test |
 |---|---|---|---|
 | F4 | native fails to compile arithmetic other than `+`, ordering, `!`, `and`/`or`, and conditions when an operand is a list element or struct field (`t.v < 5`) | same as AST | `parity_operators_on_field_and_element_operands` |
+| F5 | AST evaluates type field defaults in the caller's module (`unknown identifier` when the default calls a function of the type's module) | defaults evaluate in the declaring module | `field_defaults_evaluate_in_declaring_module_across_backends` |
+| F6 | `fuse check` rejects `alias.Enum.Variant` (`enum Zone has no member Local`) | resolves like `alias.Type` | `enum_variants_resolve_through_module_alias_across_backends` |
+| F7 | native treats a bare variant pattern of an imported enum as a new binding, so it matches every value | matches that variant, as in AST | `enum_variants_resolve_through_module_alias_across_backends` |
+| F8 | AST `match` cannot match a user enum variant named `None`/`Some` (the builtin option pattern wins) | the user variant wins when the value is an enum that declares it | `parity_user_enum_variants_named_none_and_some` |
+| F9 | `and`/`or` evaluate both operands on both backends | short-circuit (`spec/runtime.md`, expression operator behavior) | `parity_and_or_short_circuit` |
+
+F9 is a semantic change: the specification did not state evaluation order, and no released program can
+rely on the right operand running (FUSE has no users yet). A lexer needs it for guards such as
+`i < n and xs[i] > 0`.
+
+Known limit: native resolves `None`/`Some` patterns by name for the whole program, so a program
+that declares a user variant named `None` or `Some` cannot also match `None`/`Some` on an optional
+value natively (compile error `match on non-enum`); the AST backend decides by the value.
+Not fixed here.
 
 ### 8. Charter compliance
 
@@ -326,14 +340,13 @@ AST/native/AOT.
 
 ## Open questions
 
-1. Should `process.exit` require a capability (for example `requires process`)?
-2. Should `fs.exists` and `fs.read_bytes` join this RFC?
-3. `return Err(...)` / `Ok(...)` as constructor expressions: shown in `guides/reference.md`,
-   rejected by `check` and both backends (R5). The guide now shows the working forms.
-   Implement the constructors (additive, patterns already exist)? Recommendation: yes, as a
-   separate decision. Not a blocker: since the
-   F2 fix, `return null ?! LexError(...)` returns an `Err` on both backends, and a plain
-   `return x` returns `Ok`.
+Resolved on 2026-12-17:
+
+1. `process.exit` requires no capability, as implemented. Revisit if a sandboxing story is added.
+2. `fs.exists` and `fs.read_bytes` stay out; the lexer does not need them. A later RFC may add them.
+3. `Ok(...)` / `Err(...)` constructor expressions are not part of this RFC. They need their own
+   RFC (grammar change). The guide shows the working forms: `return null ?! LexError(...)` returns
+   an `Err` on both backends, and a plain `return x` returns `Ok`.
 4. Map and Bytes length (`map.len`, `bytes.len`) are left out because the lexer does not need them.
 
 ## Decision log
@@ -345,6 +358,8 @@ AST/native/AOT.
 - 2026-12-16: F1–F3 marked fixed; noted the `null ?!` form (open question 3); charter aligned by RFC 0016
 - 2026-12-16: Added the `List<T> + List<T>` type rule; recorded list gate and CI results
 - 2026-12-16: Implemented step 3 with `?[` option A; added F4
+- 2026-12-17: Added F5–F9; resolved open questions 1–3 (no capability, no extra `fs` functions,
+  constructors deferred to a separate RFC); status Accepted, then Implemented
 
 ## Appendix A: Reproducers (`1.4.0` at `1b94ed5`; both backends unless noted)
 

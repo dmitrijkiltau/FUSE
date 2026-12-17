@@ -770,6 +770,19 @@ pub(crate) fn emit_object_for_functions(
     let param_types: Vec<JitType> = Vec::new();
     let mut state = CompileState::new();
     let mut pending = Vec::new();
+    // Declare every root as exported first: a root that another root calls would otherwise be
+    // declared `Local` by the caller, and the runner could not link it.
+    for func in funcs {
+        if state
+            .ensure_declared(&mut module, &func.name, &param_types, Linkage::Export)
+            .is_err()
+        {
+            return Err(format!(
+                "native backend could not declare function {}",
+                func.name
+            ));
+        }
+    }
     let mut seen = HashSet::new();
     for func in funcs {
         if !seen.insert(func.name.clone()) {

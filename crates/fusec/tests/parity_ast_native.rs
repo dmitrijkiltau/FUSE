@@ -1572,3 +1572,56 @@ app "p":
         "2 6 1 1 -3\nfalse true true false\n3 true\ntrue true false\nflag\n2\n",
     );
 }
+
+#[test]
+fn parity_and_or_short_circuit() {
+    let program = r#"
+fn noisy(label: String, v: Bool) -> Bool:
+  print(label)
+  return v
+
+fn safe(n: Int) -> Bool:
+  return n != 0 and 10 / n > 1
+
+app "p":
+  print(noisy("a", false) and noisy("b", true))
+  print(noisy("c", true) and noisy("d", true))
+  print(noisy("e", true) or noisy("f", true))
+  print(noisy("g", false) or noisy("h", false))
+  print(safe(0))
+  print(safe(5))
+  let xs = [1, 2]
+  var i = 0
+  var hits = 0
+  while i < 4:
+    if i < 2 and xs[i] > 0:
+      hits = hits + 1
+    i = i + 1
+  print(hits)
+"#;
+    assert_parity_stdout(
+        "and_or_short_circuit",
+        program,
+        &[],
+        "a\nfalse\nc\nd\ntrue\ne\ntrue\ng\nh\nfalse\nfalse\ntrue\n2\n",
+    );
+}
+
+#[test]
+fn parity_user_enum_variants_named_none_and_some() {
+    let program = r#"
+enum Tok:
+  None
+  Some(Int)
+
+fn show(t: Tok) -> String:
+  match t:
+    None -> "none"
+    Some(n) -> "some ${n}"
+
+app "p":
+  print(show(Tok.None))
+  print(show(Tok.Some(3)))
+"#;
+    assert_parity_stdout("user_none_some", program, &[], "none\nsome 3\n");
+}

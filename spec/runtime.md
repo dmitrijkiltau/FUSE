@@ -169,6 +169,14 @@ Comparison behavior is shared across AST/native backends:
 - `<`, `<=`, `>`, `>=` support numeric pairs (`Int`, `Float`) only.
 - unsupported comparison operand pairs produce runtime errors.
 
+Boolean operators short-circuit on both backends:
+
+- `a and b` evaluates `b` only when `a` is `true`; otherwise the result is `false` and `b` is not
+  evaluated.
+- `a or b` evaluates `b` only when `a` is `false`; otherwise the result is `true` and `b` is not
+  evaluated.
+- side effects and runtime errors in a skipped operand do not occur.
+
 ## String runtime behavior
 
 - both `"..."` and `"""..."""` literals evaluate to `String` values.
