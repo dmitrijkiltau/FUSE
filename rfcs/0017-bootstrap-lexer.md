@@ -424,3 +424,7 @@ FUSE lexer lexes its own source identically; the section 8 budget holds.
   F10; added the replacement path (section 9) and the stage-0 oracle rule
 - 2026-12-17: Rollout step 1 implemented on the working tree: `text.to_int`/`text.to_float` on AST,
   native and AOT, with spec, guide, changelog, LSP and tests (level N: 100,000 lexemes)
+- 2026-12-17: Rollout steps 2-3 implemented in the working tree: `lexer.fuse` covers every
+  section 5 row; levels 1 and 2 pass on AST and native. First measurement (release): about
+  0.5 s AST / 0.26 s native per 13 KB of source, linear; reading a `Map` through a record field
+  per character cost 40% on AST, so the lexer hoists the maps into locals

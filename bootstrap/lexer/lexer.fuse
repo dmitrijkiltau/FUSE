@@ -1,0 +1,445 @@
+# The FUSE lexer, a port of crates/fusec/src/lexer.rs (RFC 0017).
+#
+# `lexer.rs` is the authority: every quirk is reproduced on purpose and pinned by a corpus file.
+# Offsets are UTF-8 byte offsets, like `Span`. The source is held as `cs` (one string per scalar
+# value) and `offs` (byte offset of each scalar, plus the end), so a span is always `offs[i]`.
+#
+# Ownership discipline (RFC 0017 section 8): the lists `tokens`, `diags`, `indents` and `offs`
+# are locals of `lex` and grow only with `xs = xs + [e]`. Helpers return records of scalars and
+# strings; a list inside a returned record is built once inside the helper.
+
+type Segment:
+  is_expr: Bool
+  text: String
+  offset: Int
+
+type Token:
+  kind: String
+  text: String = ""
+  int_value: Int = 0
+  float_value: Float = 0.0
+  bool_value: Bool = false
+  segments: List<Segment> = []
+  start: Int
+  end: Int
+
+type LexDiag:
+  start: Int
+  end: Int
+  message: String
+
+type LexResult:
+  tokens: List<Token>
+  diags: List<LexDiag>
+
+type Tables:
+  ws: Map<String, Bool>
+  ident_start: Map<String, Bool>
+  ident_continue: Map<String, Bool>
+  digits: Map<String, Bool>
+  keywords: Map<String, Bool>
+  punct2: Map<String, Bool>
+  punct1: Map<String, Bool>
+
+# A token and the index of the first character after it.
+type Scan:
+  token: Token
+  next: Int
+
+type StringScan:
+  token: Token
+  next: Int
+  diags: List<LexDiag>
+
+fn set_of(members: List<String>) -> Map<String, Bool>:
+  var set: Map<String, Bool> = {}
+  for member in members:
+    set[member] = true
+  return set
+
+fn chars_of(members: String) -> Map<String, Bool>:
+  return set_of(text.chars(members))
+
+# `char::is_whitespace` (Unicode White_Space). The literal characters are built through
+# `json.decode` so this file stays ASCII.
+fn unicode_whitespace() -> Map<String, Bool>:
+  var set: Map<String, Bool> = {}
+  let codes = [
+    "0009", "000a", "000b", "000c", "000d", "0020", "0085", "00a0", "1680",
+    "2000", "2001", "2002", "2003", "2004", "2005", "2006", "2007", "2008", "2009", "200a",
+    "2028", "2029", "202f", "205f", "3000"
+  ]
+  for code in codes:
+    let ch: String = json.decode("\"\\u${code}\"")
+    set[ch] = true
+  return set
+
+fn tables() -> Tables:
+  let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+  let digits = "0123456789"
+  let keywords = [
+    "app", "service", "at", "get", "post", "put", "patch", "delete", "fn", "type", "enum",
+    "interface", "impl", "let", "var", "return", "if", "else", "match", "for", "in", "while",
+    "transaction", "break", "continue", "requires", "import", "from", "as", "config",
+    "migration", "table", "test", "body", "form", "and", "or", "without", "spawn", "await",
+    "box", "component"
+  ]
+  return Tables(
+    ws=unicode_whitespace(),
+    ident_start=chars_of(letters),
+    ident_continue=chars_of(letters + digits),
+    digits=chars_of(digits),
+    keywords=set_of(keywords),
+    punct2=set_of(["??", "?!", "->", "=>", "==", "!=", "<=", ">=", ".."]),
+    punct1=chars_of("()[]{},:.=<>+-*/%?!@")
+  )
+
+# `""` past the end, so lookahead needs no bounds check.
+fn ch_at(cs: List<String>, i: Int) -> String:
+  return cs?[i] ?? ""
+
+fn join(cs: List<String>, a: Int, b: Int) -> String:
+  var out = ""
+  var i = a
+  while i < b:
+    out = out + cs[i]
+    i = i + 1
+  return out
+
+fn without_last(levels: List<Int>) -> List<Int>:
+  var rest: List<Int> = []
+  var i = 0
+  while i < list.len(levels) - 1:
+    rest = rest + [levels[i]]
+    i = i + 1
+  return rest
+
+fn tok(kind: String, word: String, start: Int, end: Int) -> Token:
+  return Token(kind=kind, text=word, start=start, end=end)
+
+fn diag(start: Int, end: Int, message: String) -> LexDiag:
+  return LexDiag(start=start, end=end, message=message)
+
+# `is_postfix_continuation_line`: the rest of the line starts with `.`, `?.`, `?[` or `?!`.
+fn is_postfix(cs: List<String>, i: Int) -> Bool:
+  let a = ch_at(cs, i)
+  let b = ch_at(cs, i + 1)
+  if a == ".":
+    return true
+  return a == "?" and (b == "." or b == "[" or b == "!")
+
+fn is_triple(cs: List<String>, i: Int) -> Bool:
+  return ch_at(cs, i) == "\"" and ch_at(cs, i + 1) == "\"" and ch_at(cs, i + 2) == "\""
+
+# An escaped character: `n t r \ "` map, any other stands for itself (Q11).
+fn escaped(ch: String) -> String:
+  if ch == "n":
+    return "\n"
+  if ch == "t":
+    return "\t"
+  if ch == "r":
+    return "\r"
+  return ch
+
+# `unescape_fragment` over `cs[from..to]`; a trailing lone `\` ends the scan.
+fn unescape_range(cs: List<String>, a: Int, b: Int) -> String:
+  var out = ""
+  var i = a
+  while i < b:
+    let ch = cs[i]
+    if ch != "\\":
+      out = out + ch
+      i = i + 1
+    else:
+      if i + 1 >= b:
+        break
+      out = out + escaped(cs[i + 1])
+      i = i + 2
+  return out
+
+fn lex_word(cs: List<String>, offs: List<Int>, t: Tables, i: Int) -> Scan:
+  let continues = t.ident_continue
+  var j = i + 1
+  while continues?[ch_at(cs, j)] ?? false:
+    j = j + 1
+  let word = join(cs, i, j)
+  var token = tok("Ident", word, offs[i], offs[j])
+  if t.keywords?[word] ?? false:
+    token = tok("Keyword", word, offs[i], offs[j])
+  else if word == "true" or word == "false":
+    token = Token(kind="Bool", bool_value=word == "true", start=offs[i], end=offs[j])
+  else if word == "null":
+    token = tok("Null", "", offs[i], offs[j])
+  return Scan(token=token, next=j)
+
+# Q4, Q5: no exponent form, `1..2` is Int DotDot Int, `1.` is Int Dot.
+fn lex_number(cs: List<String>, offs: List<Int>, t: Tables, i: Int) -> Scan:
+  let digits = t.digits
+  var j = i + 1
+  while digits?[ch_at(cs, j)] ?? false:
+    j = j + 1
+  if ch_at(cs, j) == "." and ch_at(cs, j + 1) != ".":
+    var k = j + 1
+    while digits?[ch_at(cs, k)] ?? false:
+      k = k + 1
+    if k > j + 1:
+      let value = text.to_float(join(cs, i, k)) ?? 0.0
+      return Scan(token=Token(kind="Float", float_value=value, start=offs[i], end=offs[k]), next=k)
+  let value = text.to_int(join(cs, i, j)) ?? 0
+  return Scan(token=Token(kind="Int", int_value=value, start=offs[i], end=offs[j]), next=j)
+
+# `lex_string_literal`. Scans the whole source from the opening quote, not the line, so a
+# multiline string or an interpolation can run past the end of the line (Q12, Q13, Q14).
+fn lex_string(cs: List<String>, offs: List<Int>, start: Int) -> StringScan:
+  let n = list.len(cs)
+  let multiline = is_triple(cs, start)
+  var j = start + 1
+  if multiline:
+    j = start + 3
+  var out = ""
+  var segments: List<Segment> = []
+  var has_interp = false
+  var terminated = false
+  var ds: List<LexDiag> = []
+  while j < n:
+    if multiline and is_triple(cs, j):
+      terminated = true
+      j = j + 3
+      break
+    let c = cs[j]
+    if !multiline and c == "\n":
+      break
+    if !multiline and c == "\"":
+      terminated = true
+      j = j + 1
+      break
+    if c == "\\":
+      j = j + 1
+      if j >= n:
+        break
+      out = out + escaped(cs[j])
+      j = j + 1
+      continue
+    if c == "$" and ch_at(cs, j + 1) == "{":
+      has_interp = true
+      if out != "":
+        segments = segments + [Segment(is_expr=false, text=out, offset=0)]
+        out = ""
+      let expr_start = j + 2
+      var k = expr_start
+      var depth = 1
+      var in_string = false
+      var escape = false
+      while k < n:
+        let ch = cs[k]
+        if in_string:
+          if escape:
+            escape = false
+          else if ch == "\\":
+            escape = true
+          else if ch == "\"":
+            in_string = false
+        else if ch == "\"":
+          in_string = true
+        else if ch == "{":
+          depth = depth + 1
+        else if ch == "}":
+          depth = depth - 1
+          if depth == 0:
+            break
+        k = k + 1
+      if depth != 0:
+        ds = ds + [diag(offs[start], offs[k], "unterminated interpolation")]
+        j = k
+        break
+      segments = segments + [Segment(is_expr=true, text=unescape_range(cs, expr_start, k), offset=offs[expr_start])]
+      j = k + 1
+      continue
+    out = out + c
+    j = j + 1
+  if !terminated:
+    ds = ds + [diag(offs[start], offs[j], "unterminated string literal")]
+  if has_interp:
+    if out != "":
+      segments = segments + [Segment(is_expr=false, text=out, offset=0)]
+    let token = Token(kind="InterpString", segments=segments, start=offs[start], end=offs[j])
+    return StringScan(token=token, next=j, diags=ds)
+  return StringScan(token=tok("String", out, offs[start], offs[j]), next=j, diags=ds)
+
+fn lex(src: String) -> LexResult:
+  let t = tables()
+  let ws = t.ws
+  let ident_start = t.ident_start
+  let digit_set = t.digits
+  let punct2 = t.punct2
+  let punct1 = t.punct1
+  let cs = text.chars(src)
+  let n = list.len(cs)
+
+  var offs: List<Int> = []
+  var bytes = 0
+  var c = 0
+  while c < n:
+    offs = offs + [bytes]
+    bytes = bytes + text.byte_len(cs[c])
+    c = c + 1
+  offs = offs + [bytes]
+
+  var tokens: List<Token> = []
+  var diags: List<LexDiag> = []
+  var indents = [0]
+  var nesting = 0
+  var resume = 0 - 1
+  var ls = 0
+
+  while ls < n:
+    let line_start = ls
+    var le = ls
+    while le < n and cs[le] != "\n":
+      le = le + 1
+    let has_newline = le < n
+    var next = n
+    if has_newline:
+      next = le + 1
+    # `continue` below skips to the next line.
+    ls = next
+
+    var idx = line_start
+    var col = 0
+    var saw_tab = false
+    var resumed = false
+
+    if resume >= 0:
+      if resume >= next:
+        continue
+      if resume > line_start:
+        idx = resume
+        resumed = true
+      resume = 0 - 1
+
+    # Q1: only space and tab are indentation columns.
+    if !resumed:
+      var scanning = true
+      while scanning and idx < le:
+        let ch = cs[idx]
+        if ch == " ":
+          col = col + 1
+          idx = idx + 1
+        else if ch == "\t":
+          saw_tab = true
+          col = col + 1
+          idx = idx + 1
+        else:
+          scanning = false
+
+    var rt = idx
+    while rt < le and (ws?[cs[rt]] ?? false):
+      rt = rt + 1
+
+    if rt >= le:
+      if resumed and has_newline and nesting == 0:
+        tokens = tokens + [tok("Newline", "", offs[le], offs[le])]
+      continue
+
+    let postfix = is_postfix(cs, rt)
+
+    if saw_tab and !resumed:
+      diags = diags + [diag(offs[line_start], offs[le], "tabs are not allowed for indentation")]
+
+    let is_comment = ch_at(cs, rt) == "#"
+    let is_doc = is_comment and ch_at(cs, rt + 1) == "#"
+
+    if is_comment and !is_doc:
+      if resumed and has_newline and nesting == 0:
+        tokens = tokens + [tok("Newline", "", offs[le], offs[le])]
+      continue
+
+    if nesting == 0 and !postfix and !resumed:
+      let current = indents[list.len(indents) - 1]
+      let at_col = offs[line_start + col]
+      if col > current:
+        indents = indents + [col]
+        tokens = tokens + [tok("Indent", "", at_col, at_col)]
+      else if col < current:
+        while col < indents[list.len(indents) - 1]:
+          indents = without_last(indents)
+          tokens = tokens + [tok("Dedent", "", at_col, at_col)]
+        if col != indents[list.len(indents) - 1]:
+          diags = diags + [diag(at_col, at_col, "inconsistent indentation")]
+
+    if is_doc:
+      var q = rt
+      while ch_at(cs, q) == "#" and ch_at(cs, q + 1) == "#":
+        q = q + 2
+      while q < le and (ws?[cs[q]] ?? false):
+        q = q + 1
+      tokens = tokens + [tok("DocComment", join(cs, q, le), offs[rt], offs[le])]
+      if nesting == 0:
+        tokens = tokens + [tok("Newline", "", offs[le], offs[le])]
+      continue
+
+    var i = idx
+    var inside_multiline = false
+    while i < le:
+      let ch = cs[i]
+      if ws?[ch] ?? false:
+        i = i + 1
+        continue
+      if ch == "#":
+        break
+
+      if ident_start?[ch] ?? false:
+        let scan = lex_word(cs, offs, t, i)
+        tokens = tokens + [scan.token]
+        i = scan.next
+        continue
+
+      if digit_set?[ch] ?? false:
+        let scan = lex_number(cs, offs, t, i)
+        tokens = tokens + [scan.token]
+        i = scan.next
+        continue
+
+      if ch == "\"":
+        let scan = lex_string(cs, offs, i)
+        tokens = tokens + [scan.token]
+        diags = diags + scan.diags
+        if scan.next > le:
+          resume = scan.next
+          inside_multiline = true
+          break
+        i = scan.next
+        continue
+
+      # Two-character forms first, as `match_punct` does.
+      var width = 0
+      if punct2?[ch + ch_at(cs, i + 1)] ?? false:
+        width = 2
+      else if punct1?[ch] ?? false:
+        width = 1
+      if width > 0:
+        let word = join(cs, i, i + width)
+        tokens = tokens + [tok("Punct", word, offs[i], offs[i + width])]
+        if word == "(" or word == "[" or word == "{":
+          nesting = nesting + 1
+        else if word == ")" or word == "]" or word == "}":
+          if nesting > 0:
+            nesting = nesting - 1
+          else:
+            diags = diags + [diag(offs[i], offs[i + width], "unmatched closing delimiter")]
+        i = i + width
+        continue
+
+      diags = diags + [diag(offs[i], offs[i + 1], "unexpected character")]
+      i = i + 1
+
+    if nesting == 0 and !inside_multiline:
+      tokens = tokens + [tok("Newline", "", offs[le], offs[le])]
+
+  if nesting > 0:
+    diags = diags + [diag(offs[n], offs[n], "unclosed delimiter")]
+  while list.len(indents) > 1:
+    indents = without_last(indents)
+    tokens = tokens + [tok("Dedent", "", offs[n], offs[n])]
+  tokens = tokens + [tok("Eof", "", offs[n], offs[n])]
+  return LexResult(tokens=tokens, diags=diags)
