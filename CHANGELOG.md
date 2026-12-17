@@ -14,6 +14,9 @@ All notable changes to this project are documented in this file.
 - LSP completion, signature help, and highlighting for the new namespaces; quick fix for
   `requires fs`.
 - `examples/lexer_sketch.fuse`.
+- `bootstrap/lexer/`: the lexer written in FUSE, with `scripts/bootstrap_lexer_check.sh`, a gate that
+  proves it produces the same tokens and diagnostics as `lexer.rs` on AST, native and AOT (RFC 0017).
+  The compiler still uses `lexer.rs`.
 
 ### Changed
 

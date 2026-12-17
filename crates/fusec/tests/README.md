@@ -19,6 +19,12 @@ These tests define language/runtime behavior expected to remain stable:
 - `result_decode_runtime.rs` - tagged `Result<T,E>` decode semantics
 - `db_pool_runtime.rs` - DB pool config/validation semantics
 - `openapi_result_schema.rs` - OpenAPI schema semantics for tagged `Result`
+- `tooling_surface.rs` - `text`/`list`/`fs`/`process` builtins, including `text.to_int`/`text.to_float`
+- `bootstrap_lexer_parity.rs` - FUSE lexer (`bootstrap/lexer/`) equals `lexer.rs` token by token
+  (RFC 0017): levels 1-2, level 3 mutants (`--ignored`), `q01`..`q15` pins of `lexer.rs` quirks;
+  AOT level 1 is `crates/fuse/tests/bootstrap_lexer_aot.rs`; `scripts/bootstrap_lexer_check.sh`
+- `list_in_record_scaling.rs` - `#[ignore]`d reproducer for F10 (quadratic list append through a
+  record field)
 
 ## Feature-to-test matrix
 

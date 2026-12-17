@@ -103,6 +103,9 @@ run_step "Release-mode compile check (fusec binaries)"
 run_step "List performance gate (AST and native release builds)"
 "$ROOT/scripts/list_scaling_gate.sh"
 
+run_step "Bootstrap lexer equals lexer.rs (RFC 0017)"
+"$ROOT/scripts/bootstrap_lexer_check.sh"
+
 run_step "Build package from clean state"
 "$ROOT/scripts/fuse" build --clean
 

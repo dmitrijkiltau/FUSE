@@ -240,11 +240,15 @@ then run). A level passes only if every dump is byte-identical.
 |---|---|---|
 | 1 | The 66 checked-in `.fuse` files (`git ls-files '*.fuse'`, 77,468 bytes), including `bootstrap/lexer/*.fuse` | real programs; self-lexing |
 | 2 | `bootstrap/lexer/corpus/*.fuse`: one file per row of section 5, plus the source snippets in `parser_fixtures.rs` and `sema_golden.rs` | every quirk, every diagnostic message |
-| 3 | Deterministic mutants of level 1 and 2: truncation at every 17th byte on a scalar boundary, deletion of each 31st scalar, replacement of each 29th scalar by one of `"`, `$`, `{`, `}`, `\`, tab, U+00A0, U+00E9 | error paths and recovery; fixed seeds, so failures reproduce |
+| 3 | Deterministic mutants of level 1 and 2 inputs: truncation at every 17th byte on a scalar boundary, deletion of each 31st scalar, replacement of each 29th scalar (cycling through `"`, `$`, `{`, `}`, `\`, tab, U+00A0, U+00E9). An input over 400 bytes is first cut to a line-aligned excerpt from its middle | error paths and recovery; fixed seeds, so failures reproduce |
 | N | 100,000 generated numeric lexemes (digit strings of 1–40 digits on each side of the dot, plus values at the `i64` boundary) | `text.to_int`/`text.to_float` against `str::parse` |
 
 Levels 2 and 3 are generated into the scratch directory by the test; only the level-2 corpus is
-checked in. Non-UTF-8 files are out of scope (`fs.read` returns `invalid_utf8`; `lexer::lex`
+checked in. Level 2 snippets are every raw string literal in `parser_fixtures.rs` and `sema_golden.rs`.
+A mutant costs a full lex of its input and the FUSE lexer runs at about 25 KB/s on AST, so whole-file
+mutants of the 66 files (tens of MB to lex) were not feasible; the excerpt keeps level 3 at a few MB.
+One FUSE process lexes a whole level (`dump.fuse --files=<list>`, each input preceded by a
+`=== <path>` line); a built AOT binary takes `LEXER_DUMP_PATH`/`LEXER_DUMP_LIST` instead of arguments. Non-UTF-8 files are out of scope (`fs.read` returns `invalid_utf8`; `lexer::lex`
 takes `&str`).
 
 ### 8. Performance: measured, and one language finding
@@ -428,3 +432,8 @@ FUSE lexer lexes its own source identically; the section 8 budget holds.
   section 5 row; levels 1 and 2 pass on AST and native. First measurement (release): about
   0.5 s AST / 0.26 s native per 13 KB of source, linear; reading a `Map` through a record field
   per character cost 40% on AST, so the lexer hoists the maps into locals
+- 2026-12-17: Rollout step 4 implemented: level 2 snippets, level 3 mutants (excerpted, `--ignored`),
+  `q01`..`q15` pins, AOT level 1 (`bootstrap_lexer_aot.rs`), F10 `#[ignore]` reproducer,
+  `scripts/bootstrap_lexer_check.sh` (wired into `release_smoke.sh`). Budget measured on the 88
+  `.fuse` files incl. corpus (93,913 chars): AST 2.9 s / 40 MB, native 1.4 s / 272 MB; 20,000-char
+  string: AST 17 MB, native 239 MB

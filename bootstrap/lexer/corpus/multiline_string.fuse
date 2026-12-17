@@ -3,12 +3,12 @@ line one
   line "two"
 """ + 1
 x = """a""" y
-"""
+let r = """
 
-"""
+""" tail
 z
+let s = ("""b""",
+  """c
+d""")
+let t = """x
 """
-(
-"""b
-c""",
-)
