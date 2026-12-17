@@ -645,6 +645,11 @@ See also: [Builtins and runtime subsystems](#builtins-and-runtime-subsystems), [
 - `text.byte_len(s: String) -> Int` returns the length in UTF-8 bytes
 - `text.chars(s: String) -> List<String>` returns one string per scalar value
 - `text.slice(s: String, start: Int, count: Int) -> String` returns `count` scalar values from `start`
+- `text.to_int(s: String) -> Int?` parses `[+-]?[0-9]+` into an `Int`; `null` if `s` does not match
+  or the value does not fit `i64`
+- `text.to_float(s: String) -> Float?` parses
+  `[+-]? ( [0-9]+ ('.' [0-9]*)? | '.' [0-9]+ ) ( [eE] [+-]? [0-9]+ )?` into the correctly rounded
+  `Float`; `null` if `s` does not match
 - `list.len(xs: List<T>) -> Int` returns the element count in O(1)
 - `fs.read(path: String) -> String!fs.error` reads a whole file as UTF-8
 - `fs.write(path: String, contents: String) -> Unit!fs.error` creates or truncates a file
@@ -653,6 +658,10 @@ See also: [Builtins and runtime subsystems](#builtins-and-runtime-subsystems), [
 Text notes:
 
 - positions and counts are Unicode scalar values, not bytes or grapheme clusters
+- `text.to_int` / `text.to_float` are pure (no capability) and strict: no whitespace, no
+  underscores, no empty string, no `inf`/`infinity`/`nan` (any case). Leading zeros are allowed.
+  A magnitude beyond `f64` gives `±inf` as IEEE rounding does. Failure is `null`, so
+  `text.to_int(s) ?? 0` is the usual form
 - `text.slice` requires `start >= 0`, `count >= 0`, and `start + count <= text.len(s)`; otherwise it
   raises a runtime error (`runtime_range_error`)
 

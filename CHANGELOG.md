@@ -7,6 +7,8 @@ All notable changes to this project are documented in this file.
 ### Added
 
 - `text.len`, `text.byte_len`, `text.chars`, `text.slice`, and `list.len`.
+- `text.to_int` and `text.to_float`: strict string-to-number conversion returning `Int?` / `Float?`
+  (RFC 0017).
 - `fs` capability with `fs.read`, `fs.write`, and the builtin `fs.error` type.
 - `process.exit(code)`; diagnostic `FUSE_EXIT_CONTEXT`.
 - LSP completion, signature help, and highlighting for the new namespaces; quick fix for

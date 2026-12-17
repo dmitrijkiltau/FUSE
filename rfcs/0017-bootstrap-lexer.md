@@ -1,6 +1,6 @@
 # RFC 0017: Bootstrap Lexer, Compared Token by Token with `lexer.rs`
 
-- Status: Proposed
+- Status: Accepted
 - Authors: FUSE maintainers (draft)
 - Created: 2026-12-17
 - Updated: 2026-12-17
@@ -422,3 +422,5 @@ FUSE lexer lexes its own source identically; the section 8 budget holds.
 - 2026-12-17: Revised after measurement: added `text.to_int`/`text.to_float` (json.decode is
   wrong above 2^53); replaced the guessed performance budget with measured numbers; recorded
   F10; added the replacement path (section 9) and the stage-0 oracle rule
+- 2026-12-17: Rollout step 1 implemented on the working tree: `text.to_int`/`text.to_float` on AST,
+  native and AOT, with spec, guide, changelog, LSP and tests (level N: 100,000 lexemes)

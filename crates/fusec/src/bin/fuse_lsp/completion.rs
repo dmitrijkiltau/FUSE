@@ -574,6 +574,16 @@ fn builtin_member_signature_info(base: &str, member: &str) -> Option<SignatureIn
             params: vec!["s: String".to_string(), "start: Int".to_string(), "count: Int".to_string()],
             documentation: Some("Returns `count` scalar values from `start`; a runtime error if out of range.".to_string()),
         }),
+        ("text", "to_int") => Some(SignatureInfo {
+            label: "fn text.to_int(s: String) -> Int?".to_string(),
+            params: vec!["s: String".to_string()],
+            documentation: Some("Parses `[+-]?[0-9]+` as an `Int`; `null` if malformed or out of range.".to_string()),
+        }),
+        ("text", "to_float") => Some(SignatureInfo {
+            label: "fn text.to_float(s: String) -> Float?".to_string(),
+            params: vec!["s: String".to_string()],
+            documentation: Some("Parses a decimal `Float` (no `inf`/`nan`, no underscores); `null` if malformed.".to_string()),
+        }),
         ("list", "len") => Some(SignatureInfo {
             label: "fn list.len(xs: List<T>) -> Int".to_string(),
             params: vec!["xs: List<T>".to_string()],
@@ -2393,7 +2403,7 @@ fn builtin_receiver_methods(receiver: &str) -> &'static [&'static str] {
         "http" => &["request", "get", "post"],
         "time" => &["now", "sleep", "format", "parse"],
         "crypto" => &["hash", "hmac", "random_bytes", "constant_time_eq"],
-        "text" => &["len", "byte_len", "chars", "slice"],
+        "text" => &["len", "byte_len", "chars", "slice", "to_int", "to_float"],
         "list" => &["len"],
         "fs" => &["read", "write"],
         "process" => &["exit"],

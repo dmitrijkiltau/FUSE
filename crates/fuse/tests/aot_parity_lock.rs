@@ -371,6 +371,7 @@ fn aot_parity_lock_tooling_surface() {
   print("${text.len(s)} ${text.byte_len(s)} ${text.slice(s, 1, 2)}")
   let xs = text.chars(s)
   print("${list.len(xs)} ${xs?[9] ?? "none"}")
+  print("${text.to_int("-42") ?? 0} ${text.to_int("9223372036854775808") ?? 0} ${json.encode(text.to_float("2.5e1"))} ${json.encode(text.to_float("inf"))}")
   match fs.write("out.txt", s):
     Ok(_):
       print("wrote")
@@ -426,7 +427,7 @@ app "lexer_sketch":
     assert_all_equal("tooling", &outputs);
     let stdout = &outputs[0].1;
     assert!(
-        stdout.ends_with("4 10 é€\n4 none\nwrote\naé€😀\nnot_found missing\n"),
+        stdout.ends_with("4 10 é€\n4 none\n-42 0 25 null\nwrote\naé€😀\nnot_found missing\n"),
         "{stdout}"
     );
     let _ = fs::remove_dir_all(dir);

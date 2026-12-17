@@ -1246,6 +1246,8 @@ supported for asset files (no named or aliased asset imports).
 | `text.byte_len` | `(s: String) -> Int` | Length in UTF-8 bytes |
 | `text.chars` | `(s: String) -> List<String>` | One string per scalar value |
 | `text.slice` | `(s: String, start: Int, count: Int) -> String` | Runtime error if out of range |
+| `text.to_int` | `(s: String) -> Int?` | `[+-]?[0-9]+` that fits `Int`, else `null` |
+| `text.to_float` | `(s: String) -> Float?` | Decimal float (no `inf`/`nan`), else `null` |
 | `list.len` | `(xs: List<T>) -> Int` | Element count |
 
 Strings cannot be indexed; use `text.chars`. A declaration of your own named `text`, `list`, `fs`,

@@ -129,6 +129,52 @@ app "p":
 }
 
 #[test]
+fn text_number_parsing() {
+    let program = r#"
+app "p":
+  let ints = ["0", "007", "+5", "-12", "9223372036854775807", "-9223372036854775808", "9223372036854775808", "", "+", "-", "1_000", " 1", "1 ", "1.0", "0x10", "١٢"]
+  for s in ints:
+    print("${json.encode(s)} ${json.encode(text.to_int(s))}")
+  let floats = ["1", "1.", ".5", "-.5", "+1.5e3", "1E-2", "0.1", ".", "e5", "1e", "1e+", "inf", "-Infinity", "nan", "1_0.0", "1.5f", " 1.5", "0x1p3", "1e-999"]
+  for s in floats:
+    print("${json.encode(s)} ${json.encode(text.to_float(s))}")
+  let big = text.to_float("1e999") ?? 0.0
+  let small = text.to_float("-1e999") ?? 0.0
+  let up = big > 1000000000000.0
+  let down = small < 0.0 - 1000000000000.0
+  print("${up} ${down}")
+  print(text.to_int("12") ?? 0 + 1)
+"#;
+    assert_runs(
+        "text_number_parsing",
+        program,
+        0,
+        concat!(
+            "\"0\" 0\n\"007\" 7\n\"+5\" 5\n\"-12\" -12\n",
+            "\"9223372036854775807\" 9223372036854775807\n",
+            "\"-9223372036854775808\" -9223372036854775808\n",
+            "\"9223372036854775808\" null\n\"\" null\n\"+\" null\n\"-\" null\n",
+            "\"1_000\" null\n\" 1\" null\n\"1 \" null\n\"1.0\" null\n\"0x10\" null\n\"١٢\" null\n",
+            "\"1\" 1\n\"1.\" 1\n\".5\" 0.5\n\"-.5\" -0.5\n\"+1.5e3\" 1500\n\"1E-2\" 0.01\n",
+            "\"0.1\" 0.1\n\".\" null\n\"e5\" null\n\"1e\" null\n\"1e+\" null\n",
+            "\"inf\" null\n\"-Infinity\" null\n\"nan\" null\n\"1_0.0\" null\n\"1.5f\" null\n",
+            "\" 1.5\" null\n\"0x1p3\" null\n\"1e-999\" 0\n",
+            "true true\n12\n",
+        ),
+    );
+    assert_check_error(
+        "to_int_arg",
+        "app \"p\":\n  print(text.to_int(1))\n",
+        "type mismatch: expected String, found Int",
+    );
+    assert_check_error(
+        "to_float_unwrapped",
+        "app \"p\":\n  let x: Float = text.to_float(\"1\")\n  print(x)\n",
+        "type mismatch",
+    );
+}
+
+#[test]
 fn list_len_runtime() {
     let program = r#"
 fn total(xs: List<String>) -> Int:

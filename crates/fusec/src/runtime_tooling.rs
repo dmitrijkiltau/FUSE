@@ -9,11 +9,13 @@ use crate::interp::Value;
 /// Builtin namespaces that any user declaration of the same name shadows.
 pub const NAMESPACES: [&str; 4] = ["text", "list", "fs", "process"];
 
-pub const BUILTINS: [&str; 8] = [
+pub const BUILTINS: [&str; 10] = [
     "text.len",
     "text.byte_len",
     "text.chars",
     "text.slice",
+    "text.to_int",
+    "text.to_float",
     "list.len",
     "fs.read",
     "fs.write",
@@ -49,6 +51,10 @@ pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
         ("text.slice", [Value::String(s), Value::Int(start), Value::Int(count)]) => {
             slice(s, *start, *count).map(Value::String)
         }
+        ("text.to_int", [Value::String(s)]) => Ok(parse_int(s).map_or(Value::Null, Value::Int)),
+        ("text.to_float", [Value::String(s)]) => {
+            Ok(parse_float(s).map_or(Value::Null, Value::Float))
+        }
         ("list.len", [Value::List(items)]) => Ok(int(items.len())),
         ("fs.read", [Value::String(path)]) => Ok(fs_result(path, read(path).map(Value::String))),
         ("fs.write", [Value::String(path), Value::String(contents)]) => {
@@ -70,6 +76,42 @@ pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
 
 fn int(value: usize) -> Value {
     Value::Int(i64::try_from(value).unwrap_or(i64::MAX))
+}
+
+/// `[+-]?[0-9]+` that fits `i64`. Rust's `i64::from_str` accepts exactly this grammar.
+fn parse_int(s: &str) -> Option<i64> {
+    let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+/// `[+-]? ( [0-9]+ ('.' [0-9]*)? | '.' [0-9]+ ) ( [eE] [+-]? [0-9]+ )?`, correctly rounded.
+/// The grammar is checked first so `inf`, `nan` and `infinity` never reach `str::parse`.
+fn parse_float(s: &str) -> Option<f64> {
+    let rest = s.strip_prefix(['+', '-']).unwrap_or(s);
+    let (mantissa, exponent) = match rest.find(['e', 'E']) {
+        Some(at) => (&rest[..at], Some(&rest[at + 1..])),
+        None => (rest, None),
+    };
+    let (whole, frac) = match mantissa.split_once('.') {
+        Some((whole, frac)) => (whole, Some(frac)),
+        None => (mantissa, None),
+    };
+    let all_digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    let mantissa_ok = match frac {
+        None => !whole.is_empty() && all_digits(whole),
+        Some(frac) => all_digits(whole) && all_digits(frac) && !(whole.is_empty() && frac.is_empty()),
+    };
+    let exponent_ok = exponent.is_none_or(|exp| {
+        let digits = exp.strip_prefix(['+', '-']).unwrap_or(exp);
+        !digits.is_empty() && all_digits(digits)
+    });
+    if !(mantissa_ok && exponent_ok) {
+        return None;
+    }
+    s.parse().ok()
 }
 
 /// `count` Unicode scalar values starting at `start`.
@@ -138,6 +180,76 @@ fn fs_result(path: &str, result: Result<Value, FsError>) -> Value {
                 name: "fs.error".to_string(),
                 fields,
             }))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_float, parse_int};
+
+    /// Deterministic xorshift so failures reproduce.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn digits(&mut self, max: u64) -> String {
+            let n = 1 + self.next() % max;
+            (0..n).map(|_| char::from(b'0' + (self.next() % 10) as u8)).collect()
+        }
+    }
+
+    /// RFC 0017 level N: generated lexemes must agree with `str::parse` wherever the
+    /// grammar accepts them, and the grammar must reject what `str::parse` over-accepts.
+    #[test]
+    fn numeric_lexemes_match_std_parse() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        for i in 0..100_000 {
+            let int = rng.digits(40);
+            let frac = rng.digits(40);
+            let sign = ["", "+", "-"][(rng.next() % 3) as usize];
+            let exp = if rng.next() % 4 == 0 {
+                format!("e{}{}", ["", "+", "-"][(rng.next() % 3) as usize], rng.digits(3))
+            } else {
+                String::new()
+            };
+            let float = match i % 4 {
+                0 => format!("{sign}{int}.{frac}{exp}"),
+                1 => format!("{sign}.{frac}{exp}"),
+                2 => format!("{sign}{int}.{exp}"),
+                _ => format!("{sign}{int}{exp}"),
+            };
+            assert_eq!(parse_float(&float), float.parse::<f64>().ok(), "{float}");
+            let int = format!("{sign}{int}");
+            assert_eq!(parse_int(&int), int.parse::<i64>().ok(), "{int}");
+        }
+    }
+
+    #[test]
+    fn i64_boundaries() {
+        for text in [
+            "9223372036854775807",
+            "9223372036854775808",
+            "-9223372036854775808",
+            "-9223372036854775809",
+            "+9223372036854775807",
+            "00000000000000000000009223372036854775807",
+        ] {
+            assert_eq!(parse_int(text), text.parse::<i64>().ok(), "{text}");
+        }
+    }
+
+    #[test]
+    fn rejects_what_std_over_accepts() {
+        for text in ["inf", "-inf", "infinity", "NaN", "nan", "+nan", "1_0", "", ".", "+.", "e1", "1e", " 1", "1 "] {
+            assert_eq!(parse_float(text), None, "{text:?}");
+        }
+        for text in ["", "+", "-", "+-1", "1.0", " 1", "١٢"] {
+            assert_eq!(parse_int(text), None, "{text:?}");
         }
     }
 }

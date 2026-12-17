@@ -2512,7 +2512,7 @@ macro_rules! tooling_hostcalls {
                 tooling_hostcall($builtin, heap, args, len, out)
             }
         )*
-        const TOOLING_HOSTCALLS: [(&str, &str, ToolingHostcall); 9] = [
+        const TOOLING_HOSTCALLS: [(&str, &str, ToolingHostcall); 11] = [
             $(($builtin, stringify!($symbol), $symbol)),*
         ];
     };
@@ -2523,6 +2523,8 @@ tooling_hostcalls! {
     "text.byte_len" => fuse_native_text_byte_len,
     "text.chars" => fuse_native_text_chars,
     "text.slice" => fuse_native_text_slice,
+    "text.to_int" => fuse_native_text_to_int,
+    "text.to_float" => fuse_native_text_to_float,
     "list.len" => fuse_native_list_len,
     "fs.read" => fuse_native_fs_read,
     "fs.write" => fuse_native_fs_write,

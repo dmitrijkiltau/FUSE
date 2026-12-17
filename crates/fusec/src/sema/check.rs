@@ -2906,6 +2906,8 @@ impl<'a> Checker<'a> {
                 vec![("s", Ty::String), ("start", Ty::Int), ("count", Ty::Int)],
                 Ty::String,
             ),
+            ("text", "to_int") => (vec![("s", Ty::String)], Ty::Option(Box::new(Ty::Int))),
+            ("text", "to_float") => (vec![("s", Ty::String)], Ty::Option(Box::new(Ty::Float))),
             ("list", "len") => (vec![("xs", Ty::List(Box::new(Ty::Unknown)))], Ty::Int),
             ("fs", "read") => (vec![("path", Ty::String)], Self::fs_result(Ty::String)),
             ("fs", "write") => (
