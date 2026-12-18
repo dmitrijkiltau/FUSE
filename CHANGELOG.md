@@ -28,6 +28,10 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- `fusec --run file -- --flag` now loads `config` declarations before calling `main` on the AST
+  backend (it failed with "unknown config" while native worked).
+- Native backend: building a struct literal validates list, map and optional fields in place
+  instead of converting them to `Value` first (a 12,657-element list field cost 127 ms).
 - Reading one entry of a map (`m[k]`, `m?[k]`) no longer copies the whole map, on the AST and
   native backends: 35,000 reads of a 63-entry map take 53 ms (was 800 ms) on AST and 5 ms (was
   384 ms) on native. `scripts/list_scaling_gate.sh` now covers it. Passing a map to a function on

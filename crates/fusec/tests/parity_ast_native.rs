@@ -1754,3 +1754,92 @@ app "p":
         }
     }
 }
+
+/// A program run with CLI flags enters through `main`, not the app; configs must still be loaded
+/// (the AST backend used to fail with `unknown config`).
+#[test]
+fn parity_configs_are_loaded_when_main_is_called_with_flags() {
+    let program = r#"
+config Limits:
+  names: Map<String, Int> = {"a": 1, "b": 2}
+  label: String = "cfg"
+
+fn main(name: String = "a"):
+  print("${Limits.label} ${Limits.names[name] ?? 0}")
+
+app "p":
+  main()
+"#;
+    let path = write_temp_program("config_with_flags", program);
+    for backend in ["ast", "native"] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_fusec"))
+            .args(["--run", "--backend", backend])
+            .arg(&path)
+            .args(["--", "--name=b"])
+            .output()
+            .expect("run fusec");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "cfg 2\n",
+            "{backend}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// Building a record validates every field against its declared type. The native backend decides
+/// the common cases without converting the field to a `Value`; whatever it cannot decide that
+/// way, and every rejection, must behave as before (same error, same path).
+#[test]
+fn parity_struct_literal_validates_dynamic_fields() {
+    let head = r#"
+type H:
+  xs: List<Int>
+  m: Map<String, String>
+  o: Int?
+  name: String
+
+fn show(label: String, h: H):
+  print("${label} ${list.len(h.xs)}")
+
+app "p":
+  show("ok", H(xs=[1, 2], m={"a": "b"}, o=null, name="n"))
+  show("dynamic ok", H(xs=json.decode("[1,2,3]"), m={}, o=5, name="n"))
+"#;
+    let cases = [
+        ("none", "", None),
+        (
+            "list_item",
+            "  show(\"bad\", H(xs=json.decode(\"[1,\\\"a\\\"]\"), m={}, o=null, name=\"n\"))\n",
+            Some(("type_mismatch", "H.xs[1]", "expected Int, got String")),
+        ),
+        (
+            "map_value",
+            "  show(\"bad\", H(xs=[1], m=json.decode(\"{\\\"a\\\": 1}\"), o=null, name=\"n\"))\n",
+            Some(("type_mismatch", "H.m.a", "expected String, got Int")),
+        ),
+        (
+            "optional",
+            "  show(\"bad\", H(xs=[1], m={}, o=json.decode(\"\\\"x\\\"\"), name=\"n\"))\n",
+            Some(("type_mismatch", "H.o", "expected Int, got String")),
+        ),
+    ];
+    for (name, tail, expected) in cases {
+        let program = format!("{head}{tail}");
+        for backend in ["ast", "native"] {
+            let output = run_temp_program(backend, &program, &[]);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stdout.starts_with("ok 2\ndynamic ok 3\n"), "{name} {backend}: {stdout}");
+            match expected {
+                None => assert!(output.status.success(), "{name} {backend}: {stderr}"),
+                Some((code, path, message)) => {
+                    assert!(!output.status.success(), "{name} {backend} accepted a bad field");
+                    for part in [code, path, message] {
+                        assert!(stderr.contains(part), "{name} {backend}: {part} in {stderr}");
+                    }
+                }
+            }
+        }
+    }
+}

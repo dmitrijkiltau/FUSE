@@ -1488,6 +1488,76 @@ impl crate::runtime_types::RuntimeTypeHost for JitValidateHost {
     }
 }
 
+/// `true` only when `value` certainly satisfies `ty`, decided on the native value itself.
+/// Converting a field to a `Value` just to validate it copies everything it contains: building a
+/// record that holds a 12,000-element list cost 127 ms. `false` means "not sure" (refinements,
+/// `Id`, `Email`, `Bytes`, `Html`, `Result`, anything unusual), and the caller then runs the full
+/// validation, so this never changes what is accepted or the error reported.
+fn native_value_matches(heap: &NativeHeap, value: NativeValue, ty: &TypeRef) -> bool {
+    let mut value = value;
+    while value.tag == NativeTag::Heap {
+        match heap.get(value.payload) {
+            Some(HeapValue::Boxed(inner)) => value = *inner,
+            _ => break,
+        }
+    }
+    let heap_value = if value.tag == NativeTag::Heap {
+        heap.get(value.payload)
+    } else {
+        None
+    };
+    match &ty.kind {
+        TypeRefKind::Optional(inner) => {
+            value.tag == NativeTag::Null || native_value_matches(heap, value, inner)
+        }
+        TypeRefKind::Simple(ident) => {
+            let (module, simple_name) = crate::runtime_types::split_type_name(&ident.name);
+            if module.is_none() {
+                match simple_name {
+                    "Int" => return value.tag == NativeTag::Int,
+                    "Float" => return value.tag == NativeTag::Float,
+                    "Bool" => return value.tag == NativeTag::Bool,
+                    "String" => return matches!(heap_value, Some(HeapValue::String(_))),
+                    "Id" | "Email" | "Bytes" | "Html" => return false,
+                    _ => {}
+                }
+            }
+            match heap_value {
+                Some(HeapValue::Struct { name, .. }) | Some(HeapValue::Enum { name, .. }) => {
+                    name == simple_name
+                }
+                _ => false,
+            }
+        }
+        TypeRefKind::Generic { base, args } => match (base.name.as_str(), args.as_slice()) {
+            ("Option", [inner]) => {
+                value.tag == NativeTag::Null || native_value_matches(heap, value, inner)
+            }
+            ("List", [item_ty]) => match heap_value {
+                Some(HeapValue::List(list)) => {
+                    (0..list.len()).all(|idx| {
+                        list.get(idx)
+                            .is_some_and(|item| native_value_matches(heap, item, item_ty))
+                    })
+                }
+                _ => false,
+            },
+            ("Map", [key_ty, value_ty])
+                if matches!(&key_ty.kind, TypeRefKind::Simple(key) if key.name == "String") =>
+            {
+                match heap_value {
+                    Some(HeapValue::Map(items)) => items
+                        .values()
+                        .all(|item| native_value_matches(heap, *item, value_ty)),
+                    _ => false,
+                }
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 fn validate_value(value: &Value, ty: &TypeRef, path: &str) -> ValidateResult {
     let mut host = JitValidateHost;
     match crate::runtime_types::validate_value(&mut host, value, ty, path) {
@@ -4813,23 +4883,27 @@ extern "C" fn fuse_native_validate_struct(
     for idx in 0..len as usize {
         let key_val = pairs[idx * 2];
         let value_val = pairs[idx * 2 + 1];
-        let key_value = match key_val.to_value(heap_ref) {
-            Some(Value::String(text)) => text,
-            _ => {
-                return builtin_runtime_error(out, heap, "struct field names must be strings");
-            }
+        // Read the field name in place: converting it to a `Value` allocated a String per field
+        // on every struct construction.
+        let key_text = if key_val.tag == NativeTag::Heap {
+            heap_ref.get(key_val.payload)
+        } else {
+            None
+        };
+        let Some(HeapValue::String(key_value)) = key_text else {
+            return builtin_runtime_error(out, heap, "struct field names must be strings");
         };
         let Some(field_info) = type_info
             .fields
             .iter()
-            .find(|field| field.name == key_value)
+            .find(|field| field.name == *key_value)
         else {
-            return builtin_runtime_error(
-                out,
-                heap,
-                format!("unknown field {}.{}", type_info.name, key_value),
-            );
+            let message = format!("unknown field {}.{}", type_info.name, key_value);
+            return builtin_runtime_error(out, heap, message);
         };
+        if native_value_matches(heap_ref, value_val, &field_info.ty) {
+            continue;
+        }
         let Some(value) = value_val.to_value(heap_ref) else {
             return builtin_runtime_error(out, heap, "invalid field value");
         };

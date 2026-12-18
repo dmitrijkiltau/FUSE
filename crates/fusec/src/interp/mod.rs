@@ -1346,6 +1346,13 @@ impl Interpreter {
         name: &str,
         args: &HashMap<String, Value>,
     ) -> Result<Value, String> {
+        // Entering through a function (`fusec --run file -- --flag`) skips `run_app`, which is
+        // where configs are evaluated; the native backend loads them on any entry.
+        if self.configs.is_empty() && !self.config_decls.is_empty() {
+            if let Err(err) = self.eval_configs() {
+                return Err(self.render_exec_error(err));
+            }
+        }
         let func_ref = match self.resolve_function_ref(self.current_module, name) {
             Some(func_ref) => func_ref,
             None => {

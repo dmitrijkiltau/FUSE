@@ -76,21 +76,41 @@ Two related costs remain and are not part of F13:
 - **F15, native: writing `m[k] = v` is O(size).** 35,000 writes: 284 ms (1 entry), 667 ms (63
   entries). `lex` builds six tables per call, which is part of the fixed cost below.
 
-**Fixed cost per call.** Lexing one character takes about 1.6 ms, and the F13 fix does not change
-that. `lex` rebuilds its lookup tables on every call, and the parser calls the lexer once
-per `${...}`. The tables need to be built once, for example by a second entry point that takes a
-prebuilt `Tables` value.
+**Fixed cost per call. Fixed (phase 2, 2026-12-18).** `lex` rebuilt six lookup tables on every
+call (1.6 ms), and the parser calls the lexer once per `${...}`. The tables are now a
+`config FuseLexerTables` in `lexer.fuse`: configs are evaluated once per program, so `lex` has no
+setup cost. A `${x}` fragment now takes 0.047 ms.
+
+**Other phase 2 changes** (native, 35.7 KB file: 221 ms before, 67.8 ms after):
+
+- Struct literals no longer convert every field to a `Value` to validate it:
+  `fuse_native_validate_struct` first checks the native value against the field type in place
+  (`native_value_matches`) and only falls back to the converting path when unsure. Building the
+  12,657-token `LexResult` alone cost 127 ms. `parity_struct_literal_validates_dynamic_fields`
+  pins that bad list items, map values and optionals are still rejected identically.
+- The scan works on character indexes and converts to byte offsets once at the end, and only for
+  non-ASCII input (`text.byte_len(src)` equals the character count for ASCII).
+- Identifiers and punctuation are built in one pass instead of through `join` (about 22 ms).
+- **F16, AST:** `fusec --run file -- --flag` called `main` without loading `config` declarations,
+  so any config read failed with "unknown config". Fixed in `call_function_with_named_args`
+  (`parity_configs_are_loaded_when_main_is_called_with_flags`).
+
+**Where the remaining time goes.** A scratch lexer with no token creation takes 44.6 ms
+(`text.chars` is 7 ms of it); token creation is about 23 ms. Dropping `Token` fields would save at
+most about 11 ms (segments 6.4, float 4, bool 0.8) and changes the RFC 0017 API. Source-level
+changes alone are therefore expected to reach 55–60 ms, not 50. Getting under 50 ms needs runtime
+work: per-struct `HashMap`s with cloned `String` keys, and per-token allocations.
 
 **Speed gate.** On native, in-process, measured by `bootstrap_lexer_latency`:
 
 | Input | Now | Required |
 |---|---|---|
-| 35.7 KB file | 221 ms (was 630–831 ms) | ≤ 50 ms |
-| One `${x}` fragment | 1.6 ms | ≤ 0.1 ms |
+| 35.7 KB file | 67.8 ms (was 630–831 ms) | ≤ 50 ms |
+| One `${x}` fragment | 0.047 ms (was 1.6 ms) | ≤ 0.1 ms |
 
-50 ms is a quarter of the tightest LSP budget (200 ms, warm completion). With F13 fixed the large
-file still needs to get about 4.5 times faster, and the fragment 16 times; where that time goes has not been profiled. If the
-gate cannot be met, this RFC should be rejected and the FUSE lexer kept as a conformance test.
+50 ms is a quarter of the tightest LSP budget (200 ms, warm completion). The fragment gate is met;
+the large-file gate is not (1.36× over). If it cannot be met, this RFC should be rejected and the
+FUSE lexer kept as a conformance test.
 
 ### 3. Integration: embed the source, run it natively
 
@@ -176,3 +196,4 @@ None. Resolved by the maintainer on 2026-12-18: 50 ms is the right gate for the 
 - 2026-12-17: Proposed
 - 2026-12-18: Phase 1 done: F13 fixed on both backends; F14 and F15 recorded
 - 2026-12-18: Open questions resolved (speed gate and startup cost accepted as written)
+- 2026-12-18: Phase 2 done: fragment gate met (0.047 ms); large file 67.8 ms vs 50 ms, awaiting accept/reject decision
