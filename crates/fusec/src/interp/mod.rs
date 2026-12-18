@@ -706,6 +706,14 @@ impl Env {
         None
     }
 
+    /// Like `get` without the clone; reading one entry of a large map must not copy the map.
+    fn get_ref(&self, name: &str) -> Option<&Value> {
+        self.scopes[self.floor()..]
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name))
+    }
+
     fn get_mut(&mut self, name: &str) -> Option<&mut Value> {
         let floor = self.floor();
         for scope in self.scopes[floor..].iter_mut().rev() {
@@ -1817,11 +1825,17 @@ impl Interpreter {
                 }
             }
             ExprKind::Index { base, index } => {
+                if let Some(result) = self.eval_local_index(base, index, false) {
+                    return result;
+                }
                 let base_val = self.eval_expr(base)?.unboxed();
                 let index_val = self.eval_expr(index)?.unboxed();
-                self.eval_index(base_val, index_val)
+                self.eval_index(&base_val, &index_val)
             }
             ExprKind::OptionalIndex { base, index } => {
+                if let Some(result) = self.eval_local_index(base, index, true) {
+                    return result;
+                }
                 let base_val = self.eval_expr(base)?.unboxed();
                 if matches!(base_val, Value::Null) {
                     Ok(Value::Null)
@@ -1834,7 +1848,7 @@ impl Interpreter {
                         {
                             Ok(Value::Null)
                         }
-                        _ => self.eval_index(base_val, index_val),
+                        _ => self.eval_index(&base_val, &index_val),
                     }
                 }
             }
@@ -4452,24 +4466,60 @@ impl Interpreter {
         }
     }
 
-    fn eval_index(&self, base: Value, index: Value) -> ExecResult<Value> {
-        match base.unboxed() {
+    fn eval_index(&self, base: &Value, index: &Value) -> ExecResult<Value> {
+        match base {
             Value::List(items) => {
-                let idx = Self::list_index(&index)?;
+                let idx = Self::list_index(index)?;
                 items
                     .get(idx)
                     .cloned()
                     .ok_or_else(|| ExecError::Runtime("index out of bounds".to_string()))
             }
             Value::Map(items) => {
-                let key = Self::map_key(&index)?;
+                let key = Self::map_key(index)?;
                 Ok(items.get(&key).cloned().unwrap_or(Value::Null))
             }
+            Value::Boxed(_) => self.eval_index(&base.unboxed(), index),
             Value::Null => Err(ExecError::Runtime("null access".to_string())),
             _ => Err(ExecError::Runtime(
                 "index access not supported on this value".to_string(),
             )),
         }
+    }
+
+    /// `name[index]` / `name?[index]` where `name` is a local list or map: reads the element
+    /// through a reference, so the cost does not depend on the size of the collection. `None`
+    /// when `base` is anything else; the caller then evaluates it normally.
+    fn eval_local_index(
+        &mut self,
+        base: &Expr,
+        index: &Expr,
+        optional: bool,
+    ) -> Option<ExecResult<Value>> {
+        let ExprKind::Ident(ident) = &base.kind else {
+            return None;
+        };
+        if !matches!(
+            self.env.get_ref(&ident.name),
+            Some(Value::Map(_) | Value::List(_))
+        ) {
+            return None;
+        }
+        // The base is a plain variable, so evaluating the index first changes nothing observable.
+        let index_val = match self.eval_expr(index) {
+            Ok(value) => value.unboxed(),
+            Err(err) => return Some(Err(err)),
+        };
+        let base_val = self.env.get_ref(&ident.name)?;
+        if optional {
+            // Out of range on a list is `null`, like a missing map key.
+            if let (Value::List(items), Value::Int(idx)) = (base_val, &index_val) {
+                if usize::try_from(*idx).map_or(true, |idx| idx >= items.len()) {
+                    return Some(Ok(Value::Null));
+                }
+            }
+        }
+        Some(self.eval_index(base_val, &index_val))
     }
 
     fn eval_module_member(&mut self, base: &Expr, field: &str) -> ExecResult<Option<Value>> {

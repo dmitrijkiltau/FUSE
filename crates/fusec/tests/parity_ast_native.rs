@@ -1689,3 +1689,68 @@ app "p":
 "#;
     assert_parity_stdout("user_none_some", program, &[], "none\nsome 3\n");
 }
+
+/// Reading one entry of a map or list must not copy it (finding F13); the semantics are unchanged:
+/// a missing key is `null`, `?[` tolerates `null`, and copies keep value semantics.
+#[test]
+fn parity_map_and_list_element_reads() {
+    let program = r#"
+type Holder:
+  m: Map<String, Int>
+
+fn lookup(m: Map<String, Int>, k: String) -> Int:
+  return (m[k] ?? 0) - 1
+
+fn count_missing(m: Map<String, Int>) -> Int:
+  var n = 0
+  for k in ["a", "zz", "b", "yy"]:
+    if (m?[k] ?? 0) == 0:
+      n = n + 1
+  return n
+
+app "p":
+  var m: Map<String, Int> = {"a": 1, "b": 2}
+  print("${m["a"]} ${m["b"]}")
+  print("${json.encode(m["missing"])} ${json.encode(m?["missing"])}")
+  let alias = m
+  m["a"] = 10
+  print("${alias["a"]} ${m["a"]}")
+  print("${lookup(m, "b")} ${lookup(m, "none")} ${count_missing(m)}")
+  let h = Holder(m=m)
+  print("${h.m["a"]} ${json.encode(h.m?["q"])}")
+  let nested = {"outer": {"inner": 5}}
+  print("${nested["outer"]["inner"]} ${json.encode(nested["x"]?["y"])}")
+  var xs = [1, 2, 3]
+  let ys = xs
+  xs[0] = 9
+  print("${xs[0]} ${ys[0]} ${json.encode(xs?[7])} ${json.encode(xs?[0 - 1])}")
+  let key = "b"
+  print("${m[key]}")
+  var boxed = box({"k": 3})
+  print(boxed["k"])
+  var none: Map<String, Int>? = null
+  print(json.encode(none?["a"]))
+"#;
+    let expected = "1 2\nnull null\n1 10\n1 -1 2\n10 null\n5 null\n9 1 null null\n2\n3\nnull\n";
+    for backend in ["ast", "native"] {
+        let output = run_temp_program(backend, program, &[]);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            expected,
+            "{backend}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    for (name, body, message) in [
+        ("null_base", "var n: Map<String, Int>? = null\n  print(n[\"a\"])", "null access"),
+        ("list_oob", "let xs = [1]\n  print(xs[3])", "index out of bounds"),
+    ] {
+        let program = format!("app \"p\":\n  {body}\n");
+        for backend in ["ast", "native"] {
+            let output = run_temp_program(backend, &program, &[]);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{name} {backend}: {stderr}");
+            assert!(stderr.contains(message), "{name} {backend}: {stderr}");
+        }
+    }
+}

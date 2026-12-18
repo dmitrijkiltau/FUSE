@@ -359,8 +359,9 @@ Conclusions:
 
 - Every budget would still hold, so G2 is met as written. The budgets are loose, though: an edit in
   a 36 KB file would become more than 100 times slower, which a user would notice.
-- **F13 (finding, not fixed here).** Reading one map entry copies the whole map on both backends. It
-  accounts for about two thirds of the native time on the large file; RFC 0018 has the measurement.
+- **F13 (finding; fixed afterwards, see RFC 0018).** Reading one map entry copied the whole map on
+  both backends. It accounted for about two thirds of the native time on the large file. The
+  numbers above were measured before the fix.
 - Point 1 above is too pessimistic: `NativeVm::call_function` already lets Rust call a FUSE function
   in-process. Load, compile and first call take 28–46 ms.
 - The native heap is collected only when control returns to Rust. Memory is flat (140 MB) when Rust

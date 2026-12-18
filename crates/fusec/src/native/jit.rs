@@ -1886,6 +1886,34 @@ extern "C" fn fuse_native_get_struct_field(
 }
 
 /// The list behind a value, looking through `box` cells. Cloning it is O(1).
+/// `map[key]` for a string key, read in place. `None` when `base` is not a map or `index` not a
+/// string; the caller then converts the values (and reports the error).
+fn native_map_lookup(
+    heap: &NativeHeap,
+    base: NativeValue,
+    index: NativeValue,
+) -> Option<NativeValue> {
+    if index.tag != NativeTag::Heap {
+        return None;
+    }
+    let HeapValue::String(key) = heap.get(index.payload)? else {
+        return None;
+    };
+    let mut value = base;
+    loop {
+        if value.tag != NativeTag::Heap {
+            return None;
+        }
+        match heap.get(value.payload)? {
+            HeapValue::Boxed(inner) => value = *inner,
+            HeapValue::Map(items) => {
+                return Some(items.get(key.as_str()).copied().unwrap_or_else(NativeValue::null));
+            }
+            _ => return None,
+        }
+    }
+}
+
 fn native_list(heap: &NativeHeap, value: NativeValue) -> Option<NativeList> {
     let mut value = value;
     loop {
@@ -1939,6 +1967,11 @@ extern "C" fn fuse_native_get_index(
                 None => builtin_runtime_error(out, heap, "index out of bounds"),
             };
         }
+    }
+    // Nor may a map read convert (and so copy) the whole map.
+    if let Some(item) = native_map_lookup(heap_ref, *base, *index) {
+        *out = item;
+        return 0;
     }
     let Some(base) = base.to_value(heap_ref) else {
         return builtin_runtime_error(out, heap, "index access not supported on this value");

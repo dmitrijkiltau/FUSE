@@ -28,6 +28,10 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Reading one entry of a map (`m[k]`, `m?[k]`) no longer copies the whole map, on the AST and
+  native backends: 35,000 reads of a 63-entry map take 53 ms (was 800 ms) on AST and 5 ms (was
+  384 ms) on native. `scripts/list_scaling_gate.sh` now covers it. Passing a map to a function on
+  AST and writing to a map on native still cost O(size).
 - `fuse check` and `fuse build` accept `List<T> + List<T>`, which `fuse run` already executed.
 - Native backend: `break` and `continue` inside a `match` arm or `if` branch in a loop no longer
   fail to compile.

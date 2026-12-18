@@ -59,13 +59,25 @@ backend shows the same cost. For 35,740 lookups:
 | 1 entry | 35–40 ms | 12–13 ms | 3 ms |
 | 63 entries | 331–407 ms | 355–362 ms | 4 ms |
 
-The lexer does one to three such lookups per character. With the prototype, a lex of the 35.7 KB
-file drops from 575–623 ms to 182–194 ms on native. The prototype is about ten lines and is not in
-the tree. F13 affects every FUSE program that uses maps, so it is worth fixing whatever is decided
-here.
+The lexer does one to three such lookups per character. **Fixed (phase 1, 2026-12-18)** on both
+backends: map reads of a local variable are done in place (`eval_local_index` in `interp/mod.rs`,
+`native_map_lookup` in `native/jit.rs`). Same 35,000 reads of a 63-entry map after the fix: AST
+53 ms, native 5 ms. A lex of the 35.7 KB file on native dropped from 575–623 ms to 221 ms, and the
+`edit` input from 3.9 to 2.4 ms. `scripts/list_scaling_gate.sh` has a map case that fails on the
+unfixed code (AST 2.9 s, native 15 s, against a 2 s budget).
 
-**Fixed cost per call.** Lexing one character takes about 1.5 ms, and the F13 prototype does not
-change that. `lex` rebuilds its lookup tables on every call, and the parser calls the lexer once
+Two related costs remain and are not part of F13:
+
+- **F14, AST: passing a map to a function (or reading it from a struct field) copies it.** Maps
+  are `HashMap`s inside `Value::Map`; lists became `Arc` copy-on-write in `c89134b`, maps did not.
+  1,000-entry map, 20,000 calls: AST 4.0 s. Not on the native path (handles), so it does not affect
+  the speed gate; it does mean the AST backend stays slow for the lexer. Fix: the same `Arc` change
+  for `Value::Map`, about 400 lines across both backends.
+- **F15, native: writing `m[k] = v` is O(size).** 35,000 writes: 284 ms (1 entry), 667 ms (63
+  entries). `lex` builds six tables per call, which is part of the fixed cost below.
+
+**Fixed cost per call.** Lexing one character takes about 1.6 ms, and the F13 fix does not change
+that. `lex` rebuilds its lookup tables on every call, and the parser calls the lexer once
 per `${...}`. The tables need to be built once, for example by a second entry point that takes a
 prebuilt `Tables` value.
 
@@ -73,11 +85,11 @@ prebuilt `Tables` value.
 
 | Input | Now | Required |
 |---|---|---|
-| 35.7 KB file | 630–831 ms | ≤ 50 ms |
-| One `${x}` fragment | 1.4–1.9 ms | ≤ 0.1 ms |
+| 35.7 KB file | 221 ms (was 630–831 ms) | ≤ 50 ms |
+| One `${x}` fragment | 1.6 ms | ≤ 0.1 ms |
 
 50 ms is a quarter of the tightest LSP budget (200 ms, warm completion). With F13 fixed the large
-file still needs to get about 4 times faster; where that time goes has not been profiled. If the
+file still needs to get about 4.5 times faster, and the fragment 16 times; where that time goes has not been profiled. If the
 gate cannot be met, this RFC should be rejected and the FUSE lexer kept as a conformance test.
 
 ### 3. Integration: embed the source, run it natively
@@ -145,7 +157,7 @@ and start 28–46 ms slower.
 
 ## Rollout plan
 
-1. Fix F13 on both backends. Independent of this RFC's outcome.
+1. Fix F13 on both backends. Independent of this RFC's outcome. **Done 2026-12-18.**
 2. Build the tables once, profile, and measure against the speed gate. **Decision point: accept or
    reject this RFC.**
 3. Integrate behind a non-default Cargo feature and run all suites with it on.
@@ -162,4 +174,5 @@ None. Resolved by the maintainer on 2026-12-18: 50 ms is the right gate for the 
 ## Decision log
 
 - 2026-12-17: Proposed
+- 2026-12-18: Phase 1 done: F13 fixed on both backends; F14 and F15 recorded
 - 2026-12-18: Open questions resolved (speed gate and startup cost accepted as written)
