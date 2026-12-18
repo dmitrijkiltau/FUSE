@@ -1,9 +1,9 @@
 # RFC 0018: Replace `lexer.rs` with the FUSE Lexer
 
-- Status: Proposed
+- Status: Accepted
 - Authors: FUSE maintainers (draft)
 - Created: 2026-12-17
-- Updated: 2026-12-17
+- Updated: 2026-12-18
 - Related PRs: N/A
 - Related issues: N/A (follow-up named in RFC 0017, section 9)
 
@@ -147,6 +147,30 @@ Measured on the current code: load, compile and first call take 28–46 ms, and 
 Rust. The 28–46 ms is paid once per process, so it matters for short commands such as `fuse check`
 and not for the LSP.
 
+**Phase 3 as built (2026-12-18).** The feature is `fuse-lexer` in `fusec` (and `fuse`),
+off by default; `FUSE_LEXER=fuse scripts/cargo_env.sh cargo ...` turns it on.
+
+- `lexer::lex_seed` is the old Rust lexer; `lexer::lex` calls `lexer_fuse::lex` when the feature is
+  on, and `lex_seed` otherwise.
+- `lexer_fuse` keeps one `NativeVm` per thread, built on that thread's first call. While it is
+  being built (and if a call ever re-enters), `lexer_fuse::lex` answers `None` and `lex` uses the
+  seed, so `lexer.fuse` is always lexed by `lexer.rs`.
+- The result is read off the native heap (`NativeVm::call_function_read`), not converted to
+  `Value`s. A failure is `internal compiler error: FUSE lexer: ...`; there is no fallback.
+- The language server calls `lexer::warm_up()` while answering `initialize`, so the first
+  diagnostics do not pay for the build (about 0.9 s in a debug build, about 46 ms in release).
+- `lexer.fuse` is embedded with `include_str!` from outside the crate directory, which `cargo
+  package` does not allow. It has to move or be copied into `crates/fusec` before the switch
+  (phase 4).
+- The lexer's `config FuseLexerTables` can be overridden by an environment variable or
+  `config.toml` like any config. Nothing does, but phase 4 should decide whether to forbid it.
+
+Measured in release with the feature on (`bootstrap_lexer_latency`, column `lex()`, the compiler's
+own entry point including the heap read): 35.7 KB file 40.9 ms (gate 50 ms); 15 KB `lexer.fuse`
+11.4 ms; 161-byte edit 0.23 ms. A one-character `${x}` fragment measures 0.10 ms in that table and
+0.040 ms in a 20,000-call loop (`a + b * 2`: 0.049 ms), so the 0.1 ms gate holds. Resident memory
+after repeated large lexes: 134 MB.
+
 ### 4. The switch
 
 `scripts/bootstrap_lexer_check.sh` stays in `release_smoke.sh` permanently. A change to either
@@ -214,4 +238,6 @@ None. Resolved by the maintainer on 2026-12-18: 50 ms is the right gate for the 
 - 2026-12-18: Phase 1 done: F13 fixed on both backends; F14 and F15 recorded
 - 2026-12-18: Open questions resolved (speed gate and startup cost accepted as written)
 - 2026-12-18: Phase 2 done: fragment gate met (0.047 ms); large file 67.8 ms vs 50 ms
-- 2026-12-18: Phase 2b (time-boxed runtime work): large file 38.5 ms in FUSE (74 ms with result conversion in the latency test); awaiting accept/reject decision
+- 2026-12-18: Phase 2b (time-boxed runtime work): large file 38.5 ms in FUSE (74 ms with result conversion in the latency test)
+- 2026-12-18: Accepted. The 50 ms gate applies to lex time inside FUSE; phase 3 must show lex plus reading the result from the native heap stays under 50 ms
+- 2026-12-18: Phase 3 integration built behind `fuse-lexer` (section 3); `lex()` on the 35.7 KB file 40.9 ms

@@ -202,13 +202,20 @@ fn bootstrap_lexer_latency() {
     let (dir, binary) = build_aot_lexer(&root, "bench.fuse", "lexer_bench");
 
     println!("native load + compile + first call: {:.0} ms", native_ready.as_secs_f64() * 1000.0);
-    println!("| Input | Bytes | Tokens | Rust ms | AST ms | Native ms | AOT ms |");
-    println!("|---|---|---|---|---|---|---|");
+    println!("| Input | Bytes | Tokens | Rust ms | lex() ms | AST ms | Native ms | AOT ms |");
+    println!("|---|---|---|---|---|---|---|---|");
     for (name, src) in latency_inputs(&root) {
         let mut tokens = 0;
         let rust = median_ms(|| {
             let mut diags = Diagnostics::default();
-            tokens = std::hint::black_box(fusec::lexer::lex(&src, &mut diags)).len();
+            tokens = std::hint::black_box(fusec::lexer::lex_seed(&src, &mut diags)).len();
+        });
+        // `lexer::lex`: the Rust lexer, or with `--features fuse-lexer` the FUSE lexer reading its
+        // result off the native heap (RFC 0018 phase 3).
+        let lex_ms = median_ms(|| {
+            let mut diags = Diagnostics::default();
+            let found = std::hint::black_box(fusec::lexer::lex(&src, &mut diags)).len();
+            assert_eq!(found, tokens, "lex() {name}");
         });
         let ast_ms = median_ms(|| {
             let args = HashMap::from([("src".to_string(), Value::String(src.clone()))]);
@@ -244,7 +251,7 @@ fn bootstrap_lexer_latency() {
             .collect();
         runs.sort_unstable();
         println!(
-            "| {name} | {} | {tokens} | {rust:.4} | {ast_ms:.2} | {native_ms:.2} | {:.2} |",
+            "| {name} | {} | {tokens} | {rust:.4} | {lex_ms:.4} | {ast_ms:.2} | {native_ms:.2} | {:.2} |",
             src.len(),
             runs[2] as f64 / iterations as f64
         );

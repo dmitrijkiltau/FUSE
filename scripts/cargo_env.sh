@@ -78,6 +78,13 @@ if [[ "${FUSE_QUIET:-0}" == "1" && "${1:-}" == "cargo" ]]; then
   esac
 fi
 
+# FUSE_LEXER=fuse builds and tests with the FUSE lexer (RFC 0018, `fuse-lexer` feature).
+if [[ "${1:-}" == "cargo" && "${FUSE_LEXER:-}" == "fuse" ]]; then
+  case "${2:-}" in
+    test|build|check|clippy|run) set -- cargo "$2" --features fusec/fuse-lexer "${@:3}" ;;
+  esac
+fi
+
 if [[ "${1:-}" == "cargo" ]]; then
   log_file="$(mktemp "$RUSTC_TMPDIR/cargo-env.XXXXXX.log")"
   max_attempts="${CARGO_ENV_EXDEV_RETRIES:-6}"

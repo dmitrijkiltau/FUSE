@@ -4,7 +4,7 @@
 
 use fuse_rt::json::{JsonValue, encode};
 use fusec::diag::Diagnostics;
-use fusec::lexer::lex;
+use fusec::lexer::lex_seed as lex;
 use fusec::token::{InterpSegment, Punct, TokenKind};
 
 fn json(text: &str) -> String {

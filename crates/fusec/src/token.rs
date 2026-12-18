@@ -76,6 +76,44 @@ pub enum Keyword {
     Component,
 }
 
+impl Punct {
+    /// The punctuation whose source text is `text` (`"("`, `"=>"`, ...).
+    pub fn from_text(text: &str) -> Option<Self> {
+        Some(match text {
+            "(" => Punct::LParen,
+            ")" => Punct::RParen,
+            "[" => Punct::LBracket,
+            "]" => Punct::RBracket,
+            "{" => Punct::LBrace,
+            "}" => Punct::RBrace,
+            "," => Punct::Comma,
+            ":" => Punct::Colon,
+            "." => Punct::Dot,
+            ".." => Punct::DotDot,
+            "->" => Punct::Arrow,
+            "=>" => Punct::FatArrow,
+            "=" => Punct::Assign,
+            "==" => Punct::EqEq,
+            "!=" => Punct::NotEq,
+            "<" => Punct::Lt,
+            "<=" => Punct::LtEq,
+            ">" => Punct::Gt,
+            ">=" => Punct::GtEq,
+            "+" => Punct::Plus,
+            "-" => Punct::Minus,
+            "*" => Punct::Star,
+            "/" => Punct::Slash,
+            "%" => Punct::Percent,
+            "?" => Punct::Question,
+            "!" => Punct::Bang,
+            "??" => Punct::QuestionQuestion,
+            "?!" => Punct::QuestionBang,
+            "@" => Punct::At,
+            _ => return None,
+        })
+    }
+}
+
 impl Keyword {
     pub fn from_str(s: &str) -> Option<Self> {
         match s {

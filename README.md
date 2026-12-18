@@ -416,6 +416,11 @@ The CLI loads `.env` from the package directory and sets only missing variables.
 
 Always run Cargo through `scripts/cargo_env.sh` to avoid cross-device link errors.
 
+Build features (RFC 0018): `fusec` has a non-default `fuse-lexer` feature that lexes with
+`bootstrap/lexer/lexer.fuse` running on the native backend instead of `lexer.rs`. Set
+`FUSE_LEXER=fuse` on `scripts/cargo_env.sh` to build or test with it, for example
+`FUSE_LEXER=fuse scripts/cargo_env.sh cargo test -p fusec`.
+
 ### Quality gates
 
 | Gate | Command | Purpose |

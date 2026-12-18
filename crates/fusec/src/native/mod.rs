@@ -21,7 +21,7 @@ use crate::ir::{
     Config, EnumInfo, Function, Program as IrProgram, Service, ServiceRoute, TypeInfo,
 };
 use crate::loader::ModuleRegistry;
-use crate::native::value::NativeHeap;
+use crate::native::value::{NativeHeap, NativeValue};
 use crate::observability;
 use crate::refinement::{
     NumberLiteral, RefinementConstraint, base_is_string_like, parse_constraints,
@@ -413,6 +413,39 @@ impl<'a> NativeVm<'a> {
         self.ensure_configs_loaded()?;
         let resolved = resolve_public_function_name(self.program, name)?;
         self.call_function_native_only_inner(&resolved, args)
+    }
+
+    /// Calls `name` and lets `read` walk the result on the native heap instead of converting it
+    /// to a `Value` first (RFC 0018). The result is only valid inside `read`: the heap is
+    /// collected right after.
+    pub(crate) fn call_function_read<R>(
+        &mut self,
+        name: &str,
+        args: Vec<Value>,
+        read: impl FnOnce(&NativeHeap, NativeValue) -> R,
+    ) -> Result<R, String> {
+        self.ensure_configs_loaded()?;
+        let resolved = resolve_public_function_name(self.program, name)?;
+        let vm_ptr = self as *mut NativeVm<'_> as *mut NativeVm<'static>;
+        let _guard = jit::VmGuard::enter(vm_ptr);
+        let program = self.program;
+        let heap = &mut self.heap;
+        heap.enter_call();
+        let outcome = match self.jit.try_call_raw(&program.ir, &resolved, &args, heap) {
+            Some(Ok((0, out))) => Ok(read(heap, out)),
+            Some(Ok((_, out))) => Err(out
+                .to_value(heap)
+                .map(|value| format_error_value(&value))
+                .unwrap_or_else(|| "native call failed".to_string())),
+            Some(Err(JitCallError::Error(value))) => Err(format_error_value(&value)),
+            Some(Err(JitCallError::Runtime(message) | JitCallError::Compile(message))) => {
+                Err(message)
+            }
+            None => Err(format!("native backend could not compile function {resolved}")),
+        };
+        heap.collect_garbage();
+        heap.leave_call();
+        outcome
     }
 
     pub fn has_jit_function(&self, name: &str) -> bool {

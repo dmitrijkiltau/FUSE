@@ -596,6 +596,34 @@ impl JitRuntime {
         args: &[Value],
         heap: &mut NativeHeap,
     ) -> Option<Result<Value, JitCallError>> {
+        match self.try_call_raw(program, name, args, heap)? {
+            Err(err) => Some(Err(err)),
+            Ok((status, out)) => match status {
+                0 => out.to_value(heap).map(Ok),
+                1 => out
+                    .to_value(heap)
+                    .map(|value| Err(JitCallError::Error(value))),
+                2 => {
+                    let value = out.to_value(heap)?;
+                    let message = value.to_string_value();
+                    Some(Err(JitCallError::Runtime(message)))
+                }
+                _ => Some(Err(JitCallError::Runtime(format!(
+                    "native hostcall returned invalid status {status}"
+                )))),
+            },
+        }
+    }
+
+    /// Compiles (once) and runs `name`, returning the status and the result as the function left
+    /// them, still on the heap: 0 is a value, 1 an error value, 2 a runtime message.
+    pub(crate) fn try_call_raw(
+        &mut self,
+        program: &IrProgram,
+        name: &str,
+        args: &[Value],
+        heap: &mut NativeHeap,
+    ) -> Option<Result<(u8, NativeValue), JitCallError>> {
         clear_last_jit_compile_error();
         let mut param_types = Vec::with_capacity(args.len());
         for arg in args {
@@ -671,20 +699,7 @@ impl JitRuntime {
         let mut out = NativeValue::null();
         // SAFETY: Function pointer is JIT-compiled with matching signature and argument layout.
         let status = unsafe { (compiled.entry)(native_args.as_ptr(), &mut out, heap) };
-        match status {
-            0 => out.to_value(heap).map(Ok),
-            1 => out
-                .to_value(heap)
-                .map(|value| Err(JitCallError::Error(value))),
-            2 => {
-                let value = out.to_value(heap)?;
-                let message = value.to_string_value();
-                Some(Err(JitCallError::Runtime(message)))
-            }
-            _ => Some(Err(JitCallError::Runtime(format!(
-                "native hostcall returned invalid status {status}"
-            )))),
-        }
+        Some(Ok((status, out)))
     }
 
     pub(crate) fn has_function(&self, name: &str) -> bool {
