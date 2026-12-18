@@ -95,7 +95,23 @@ setup cost. A `${x}` fragment now takes 0.047 ms.
   so any config read failed with "unknown config". Fixed in `call_function_with_named_args`
   (`parity_configs_are_loaded_when_main_is_called_with_flags`).
 
-**Where the remaining time goes.** A scratch lexer with no token creation takes 44.6 ms
+**Phase 2b: runtime hostcalls (2026-12-18).** Timing every native hostcall of one lex showed the
+struct hostcalls were only about 14 ms of the 68; the rest was `eq`, `not_eq`, `add` and
+`dynamic_op` (about 100k calls per lex, 80–150 ns each), which converted both operands to a `Value`
+(cloning strings) and converted the result back. They now read Ints, Bools and plain strings in
+place and fall back to the general path for everything else (`native_add_fast`,
+`native_compare_fast`, `native_dynamic_fast` in `native/jit.rs`); struct field maps are created
+with their final capacity. Division and mixed operands still take the general path, so their
+errors are unchanged (`parity_dynamic_operators_on_scalars_and_strings`). Result: the 35.7 KB
+file lexes in 38.5 ms (was 67.8), the 15 KB `lexer.fuse` in 14.3 ms.
+
+**What the gate measures.** 38.5 ms is the time `lex` takes inside FUSE (`bench.fuse`, min of five
+runs, release build). The in-process `bootstrap_lexer_latency` table reports 74 ms for the same
+file because `NativeVm::call_function` also converts the 12,657-token result into Rust `Value`s
+(about 2.8 µs per token). The integration in section 3 will read the result from the native heap
+instead, which has not been built or measured; its cost is the open number for phase 3.
+
+**Where the remaining time went (before phase 2b).** A scratch lexer with no token creation takes 44.6 ms
 (`text.chars` is 7 ms of it); token creation is about 23 ms. Dropping `Token` fields would save at
 most about 11 ms (segments 6.4, float 4, bool 0.8) and changes the RFC 0017 API. Source-level
 changes alone are therefore expected to reach 55–60 ms, not 50. Getting under 50 ms needs runtime
@@ -105,12 +121,13 @@ work: per-struct `HashMap`s with cloned `String` keys, and per-token allocations
 
 | Input | Now | Required |
 |---|---|---|
-| 35.7 KB file | 67.8 ms (was 630–831 ms) | ≤ 50 ms |
+| 35.7 KB file | 38.5 ms in FUSE; 74 ms in the latency test, which adds result conversion (was 630–831 ms) | ≤ 50 ms |
 | One `${x}` fragment | 0.047 ms (was 1.6 ms) | ≤ 0.1 ms |
 
 50 ms is a quarter of the tightest LSP budget (200 ms, warm completion). The fragment gate is met;
-the large-file gate is not (1.36× over). If it cannot be met, this RFC should be rejected and the
-FUSE lexer kept as a conformance test.
+the large-file gate is met for the lex itself and not for the latency test's figure (see above).
+If the integration cannot read the result cheaply, this RFC should be rejected and the FUSE lexer
+kept as a conformance test.
 
 ### 3. Integration: embed the source, run it natively
 
@@ -196,4 +213,5 @@ None. Resolved by the maintainer on 2026-12-18: 50 ms is the right gate for the 
 - 2026-12-17: Proposed
 - 2026-12-18: Phase 1 done: F13 fixed on both backends; F14 and F15 recorded
 - 2026-12-18: Open questions resolved (speed gate and startup cost accepted as written)
-- 2026-12-18: Phase 2 done: fragment gate met (0.047 ms); large file 67.8 ms vs 50 ms, awaiting accept/reject decision
+- 2026-12-18: Phase 2 done: fragment gate met (0.047 ms); large file 67.8 ms vs 50 ms
+- 2026-12-18: Phase 2b (time-boxed runtime work): large file 38.5 ms in FUSE (74 ms with result conversion in the latency test); awaiting accept/reject decision

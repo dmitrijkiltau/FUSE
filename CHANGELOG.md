@@ -28,6 +28,11 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Native backend: `+`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `-`, `*`, `and`, `or`, `!` and conditions
+  on Ints, Bools and plain strings of statically unknown type are evaluated without converting the
+  operands to `Value`s, and struct literals allocate their field map once. A FUSE lexer run over a
+  35.7 KB file dropped from 68 ms to 38 ms. Results, overflow wrapping and error messages are
+  unchanged.
 - `fusec --run file -- --flag` now loads `config` declarations before calling `main` on the AST
   backend (it failed with "unknown config" while native worked).
 - Native backend: building a struct literal validates list, map and optional fields in place

@@ -1888,7 +1888,7 @@ extern "C" fn fuse_native_make_struct(
         });
     }
     let slice = unsafe { std::slice::from_raw_parts(pairs, count.saturating_mul(2)) };
-    let mut fields = HashMap::new();
+    let mut fields = HashMap::with_capacity(count);
     for idx in 0..count {
         let key = slice[idx * 2];
         let value = slice[idx * 2 + 1];
@@ -2972,6 +2972,82 @@ extern "C" fn fuse_native_task_await(
     }
 }
 
+/// The text of a string value, read in place.
+fn native_str(heap: &NativeHeap, value: NativeValue) -> Option<&str> {
+    if value.tag != NativeTag::Heap {
+        return None;
+    }
+    match heap.get(value.payload)? {
+        HeapValue::String(text) => Some(text),
+        _ => None,
+    }
+}
+
+/// `+` on two plain strings or two Ints, without converting them to `Value`s. `None` for
+/// anything else (boxed cells, lists, mixed operands), which takes the general path.
+fn native_add_fast(heap: &mut NativeHeap, left: NativeValue, right: NativeValue) -> Option<NativeValue> {
+    if left.tag == NativeTag::Int && right.tag == NativeTag::Int {
+        return Some(NativeValue::int((left.payload as i64).wrapping_add(right.payload as i64)));
+    }
+    let joined = {
+        let (a, b) = (native_str(heap, left)?, native_str(heap, right)?);
+        let mut joined = String::with_capacity(a.len() + b.len());
+        joined.push_str(a);
+        joined.push_str(b);
+        joined
+    };
+    Some(NativeValue::string(joined, heap))
+}
+
+/// `==` / `!=` on two Ints, Bools or plain strings, read in place. `None` otherwise.
+fn native_compare_fast(heap: &NativeHeap, op: BinaryOp, left: NativeValue, right: NativeValue) -> Option<NativeValue> {
+    let equal = match (left.tag, right.tag) {
+        (NativeTag::Int, NativeTag::Int) | (NativeTag::Bool, NativeTag::Bool) => {
+            left.payload == right.payload
+        }
+        (NativeTag::Heap, NativeTag::Heap) => native_str(heap, left)? == native_str(heap, right)?,
+        _ => return None,
+    };
+    match op {
+        BinaryOp::Eq => Some(NativeValue::bool(equal)),
+        BinaryOp::NotEq => Some(NativeValue::bool(!equal)),
+        _ => None,
+    }
+}
+
+/// The operators `fuse_native_dynamic_op` evaluates most, on Int and Bool operands read in place.
+/// `None` for everything else (including division, whose errors the general path reports).
+fn native_dynamic_fast(op: DynamicOp, left: NativeValue, right: NativeValue) -> Option<NativeValue> {
+    match op {
+        DynamicOp::Binary(op) => match (left.tag, right.tag) {
+            (NativeTag::Int, NativeTag::Int) => {
+                let (a, b) = (left.payload as i64, right.payload as i64);
+                match op {
+                    BinaryOp::Sub => Some(NativeValue::int(a.wrapping_sub(b))),
+                    BinaryOp::Mul => Some(NativeValue::int(a.wrapping_mul(b))),
+                    BinaryOp::Lt => Some(NativeValue::bool(a < b)),
+                    BinaryOp::LtEq => Some(NativeValue::bool(a <= b)),
+                    BinaryOp::Gt => Some(NativeValue::bool(a > b)),
+                    BinaryOp::GtEq => Some(NativeValue::bool(a >= b)),
+                    _ => None,
+                }
+            }
+            (NativeTag::Bool, NativeTag::Bool) => {
+                let (a, b) = (left.payload != 0, right.payload != 0);
+                match op {
+                    BinaryOp::And => Some(NativeValue::bool(a && b)),
+                    BinaryOp::Or => Some(NativeValue::bool(a || b)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
+        DynamicOp::Not if left.tag == NativeTag::Bool => Some(NativeValue::bool(left.payload == 0)),
+        DynamicOp::Condition if left.tag == NativeTag::Bool => Some(left),
+        _ => None,
+    }
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn fuse_native_add(
     heap: *mut NativeHeap,
@@ -2990,13 +3066,17 @@ extern "C" fn fuse_native_add(
         return builtin_runtime_error(out, heap, "add expects 2 values");
     }
     let args = unsafe { std::slice::from_raw_parts(args, len as usize) };
-    let heap_ref: &NativeHeap = heap;
     let Some(left) = args.get(0) else {
         return builtin_runtime_error(out, heap, "add expects 2 values");
     };
     let Some(right) = args.get(1) else {
         return builtin_runtime_error(out, heap, "add expects 2 values");
     };
+    if let Some(value) = native_add_fast(heap, *left, *right) {
+        *out = value;
+        return 0;
+    }
+    let heap_ref: &NativeHeap = heap;
     if let (Some(left), Some(right)) = (native_list(heap_ref, *left), native_list(heap_ref, *right))
     {
         let joined = left.appended(&right.to_vec());
@@ -3180,6 +3260,10 @@ fn native_compare(
     let Some(right) = args.get(1) else {
         return builtin_runtime_error(out, heap, "compare expects 2 values");
     };
+    if let Some(value) = native_compare_fast(heap_ref, op, *left, *right) {
+        *out = value;
+        return 0;
+    }
     let Some(left) = left.to_value(heap_ref) else {
         return builtin_runtime_error(out, heap, "compare expects 2 values");
     };
@@ -9826,6 +9910,12 @@ extern "C" fn fuse_native_dynamic_op(
         return 2;
     };
     let args = unsafe { std::slice::from_raw_parts(args, 2) };
+    if let Some(op) = usize::try_from(code).ok().and_then(|code| DYNAMIC_OPS.get(code)) {
+        if let Some(value) = native_dynamic_fast(*op, args[0], args[1]) {
+            *out = value;
+            return 0;
+        }
+    }
     let (Some(op), Some(lhs), Some(rhs)) = (
         usize::try_from(code)
             .ok()

@@ -1843,3 +1843,52 @@ app "p":
         }
     }
 }
+
+/// Operators on values whose type the native backend only learns at run time (decoded JSON)
+/// are evaluated in place for Ints, Bools and plain strings; overflow wraps, string `+` joins,
+/// and division by zero still fails. Both backends must agree with each other and with this
+/// table.
+#[test]
+fn parity_dynamic_operators_on_scalars_and_strings() {
+    let program = r####"fn dyn(text: String) -> Int:
+  return json.decode(text)
+
+fn dynb(text: String) -> Bool:
+  return json.decode(text)
+
+fn dyns(text: String) -> String:
+  return json.decode(text)
+
+app "ops":
+  let big = dyn("9223372036854775807")
+  let small = dyn("-9223372036854775808")
+  let a = dyn("7")
+  let b = dyn("3")
+  print("${big + 1} ${small - 1} ${big * 2} ${a - b} ${a * b} ${a + b}")
+  let seven = dyn("7")
+  print("${a < b} ${a <= b} ${a > b} ${a >= b} ${a == b} ${a != b} ${a == seven}")
+  let t = dynb("true")
+  let f = dynb("false")
+  let t2 = dynb("true")
+  print("${t and f} ${t or f} ${!t} ${!f} ${t == f} ${t != f} ${t == t2}")
+  let s = dyns("\"ab\"")
+  let u = dyns("\"cd\"")
+  let s2 = dyns("\"ab\"")
+  let e = dyns("\"\"")
+  print("${s + u} ${s == u} ${s != u} ${s == s2} ${s + e == s} ${s + 1} ${1 + s}")
+  if a > b and !f:
+    print("cond ok")
+  let q = dyn("0")
+  print("${a % b} ${a / b}")
+  print("${a / q}")
+"####;
+    let expected = "-9223372036854775808 9223372036854775807 -2 4 21 10\nfalse false true true false true true\nfalse true false true false true true\nabcd false true true true ab1 1ab\ncond ok\n1 2\n";
+    for backend in ["ast", "native"] {
+        let output = run_temp_program(backend, program, &[]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(stdout, expected, "{backend} stdout");
+        assert!(stderr.contains("integer division by zero"), "{backend} stderr: {stderr}");
+        assert!(!output.status.success(), "{backend} should fail on division by zero");
+    }
+}
