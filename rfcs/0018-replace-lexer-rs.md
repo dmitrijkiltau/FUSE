@@ -156,9 +156,10 @@ in both configurations.
 
 ## Open questions
 
-1. Is 50 ms the right gate for the 35.7 KB file?
-2. Is 28–46 ms of extra startup acceptable for `fuse check`?
+None. Resolved by the maintainer on 2026-12-18: 50 ms is the right gate for the 35.7 KB file, and
+28–46 ms of extra startup is acceptable for `fuse check`.
 
 ## Decision log
 
 - 2026-12-17: Proposed
+- 2026-12-18: Open questions resolved (speed gate and startup cost accepted as written)
