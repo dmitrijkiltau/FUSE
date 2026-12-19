@@ -158,6 +158,45 @@ app "p":
 }
 
 #[test]
+fn list_plus_single_item_literal() {
+    // `xs + [e]` is lowered to a dedicated append on the native backend; it must stay `+`.
+    let program = r#"
+type P:
+  n: Int
+
+fn bump(xs: List<Int>) -> List<Int>:
+  return xs + [list.len(xs)]
+
+app "p":
+  var xs: List<Int> = []
+  xs = xs + [1]
+  let ys = xs + [2]
+  let zs = xs + [3]
+  xs = xs + [4]
+  print("${json.encode(xs)} ${json.encode(ys)} ${json.encode(zs)}")
+  var ps: List<P> = []
+  var i = 0
+  while i < 3:
+    ps = ps + [P(n=i * 2)]
+    i = i + 1
+  print(json.encode(ps))
+  print(json.encode(bump(bump([]))))
+  print(json.encode([[1]] + [[2, 3]] + [[]]))
+  print("a" + [1])
+  print(json.encode([1] + [2] + [3]))
+  var strs = ["x"]
+  strs = strs + ["y" + "z"]
+  print(json.encode(strs))
+"#;
+    assert_runs(
+        "list_plus_single_item_literal",
+        program,
+        0,
+        "[1,4] [1,2] [1,3]\n[{\"n\":0},{\"n\":2},{\"n\":4}]\n[0,1]\n[[1],[2,3],[]]\na[1]\n[1,2,3]\n[\"x\",\"yz\"]\n",
+    );
+}
+
+#[test]
 fn text_number_parsing() {
     let program = r#"
 app "p":

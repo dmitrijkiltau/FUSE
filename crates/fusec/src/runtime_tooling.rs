@@ -25,6 +25,10 @@ pub const BUILTINS: [&str; 10] = [
 /// Internal name native code uses for `x?[i]`.
 pub const OPTIONAL_INDEX: &str = "index.optional";
 
+/// Internal name native code uses for `xs + [e]`: `xs + [e]` without building the one-item list.
+/// It behaves exactly like `+` on the two operands.
+pub const APPEND_ONE: &str = "list.append_one";
+
 pub fn is_namespace(name: &str) -> bool {
     NAMESPACES.contains(&name)
 }

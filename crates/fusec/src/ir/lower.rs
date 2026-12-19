@@ -1746,6 +1746,23 @@ impl FuncBuilder {
                     None => self.patch_jump(branch, end),
                 }
             }
+            ExprKind::Binary {
+                op: BinaryOp::Add,
+                left,
+                right,
+            } if matches!(&right.kind, ExprKind::ListLit(items) if items.len() == 1) => {
+                // `xs + [e]`: the native backend appends `e` without building the list `[e]`.
+                let ExprKind::ListLit(items) = &right.kind else {
+                    unreachable!("guarded above");
+                };
+                self.lower_expr(left);
+                self.lower_expr(&items[0]);
+                self.emit(Instr::Call {
+                    name: runtime_tooling::APPEND_ONE.to_string(),
+                    argc: 2,
+                    kind: CallKind::Builtin,
+                });
+            }
             ExprKind::Binary { op, left, right } => {
                 self.lower_expr(left);
                 self.lower_expr(right);

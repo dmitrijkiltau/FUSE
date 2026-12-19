@@ -3002,7 +3002,7 @@ macro_rules! tooling_hostcalls {
                 tooling_hostcall($builtin, heap, args, len, out)
             }
         )*
-        const TOOLING_HOSTCALLS: [(&str, &str, ToolingHostcall); 11] = [
+        const TOOLING_HOSTCALLS: [(&str, &str, ToolingHostcall); 12] = [
             $(($builtin, stringify!($symbol), $symbol)),*
         ];
     };
@@ -3020,6 +3020,7 @@ tooling_hostcalls! {
     "fs.write" => fuse_native_fs_write,
     "process.exit" => fuse_native_process_exit,
     "index.optional" => fuse_native_index_optional,
+    "list.append_one" => fuse_native_list_append_one,
 }
 
 fn tooling_hostcall(
@@ -3054,6 +3055,23 @@ fn tooling_hostcall(
                 *out = chars;
                 return 0;
             }
+        }
+        (runtime_tooling::APPEND_ONE, [base, item]) => {
+            if let Some(list) = native_list(heap, *base) {
+                let joined = list.appended(std::slice::from_ref(item));
+                *out = NativeValue {
+                    tag: NativeTag::Heap,
+                    payload: heap.insert(HeapValue::List(joined)),
+                };
+                return 0;
+            }
+            // Not a list (`"s" + [e]`, an error, ...): exactly `+` on `base` and the list `[e]`.
+            let one = NativeValue {
+                tag: NativeTag::Heap,
+                payload: heap.insert(HeapValue::List(NativeList::new(vec![*item]))),
+            };
+            let operands = [*base, one];
+            return fuse_native_add(heap, operands.as_ptr(), 2, out);
         }
         (runtime_tooling::OPTIONAL_INDEX, [base, index]) => {
             if let Some(list) = native_list(heap, *base) {
