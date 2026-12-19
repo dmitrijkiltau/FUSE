@@ -365,6 +365,19 @@ impl<'a> crate::runtime_types::RuntimeTypeHost for NativeVm<'a> {
 
 impl<'a> NativeVm<'a> {
     pub fn new(program: &'a NativeProgram) -> Self {
+        Self::with_options(program, false)
+    }
+
+    /// A VM for a program the compiler runs on its own behalf (RFC 0018): its configs ignore
+    /// `config.toml`, `FUSE_CONFIG` and the environment, and its code is compiled for start-up
+    /// speed rather than run speed.
+    pub(crate) fn for_compiler(program: &'a NativeProgram) -> Self {
+        let mut vm = Self::with_options(program, true);
+        vm.isolated_configs = true;
+        vm
+    }
+
+    fn with_options(program: &'a NativeProgram, fast_compile: bool) -> Self {
         let mut heap = NativeHeap::new();
         heap.set_types(program.ir.types.clone());
         // Pre-compute route segment splits once so match_route doesn't need to
@@ -382,7 +395,7 @@ impl<'a> NativeVm<'a> {
         }
         Self {
             program,
-            jit: JitRuntime::build(),
+            jit: JitRuntime::build(fast_compile),
             heap,
             configs_loaded: false,
             isolated_configs: false,
@@ -450,12 +463,6 @@ impl<'a> NativeVm<'a> {
         heap.collect_garbage();
         heap.leave_call();
         outcome
-    }
-
-    /// Makes this VM's configs ignore `config.toml`, `FUSE_CONFIG` and environment overrides, so
-    /// the user's project cannot change (or break) a program the compiler runs for itself.
-    pub(crate) fn isolate_configs(&mut self) {
-        self.isolated_configs = true;
     }
 
     pub fn has_jit_function(&self, name: &str) -> bool {

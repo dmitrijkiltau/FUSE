@@ -42,11 +42,9 @@ fn build() -> Result<Engine, String> {
     let program = Box::new(compile_registry(&registry).map_err(|errors| errors.join("; "))?);
     // SAFETY: the box is never moved out of `Engine` and outlives `vm` (field order).
     let program_ref: &'static NativeProgram = unsafe { &*(&*program as *const NativeProgram) };
-    let mut vm = NativeVm::new(program_ref);
     // The user's `config.toml`, `FUSE_CONFIG` and environment must not reach the lexer's tables.
-    vm.isolate_configs();
     Ok(Engine {
-        vm,
+        vm: NativeVm::for_compiler(program_ref),
         _program: program,
     })
 }
@@ -241,18 +239,9 @@ fn read_token(heap: &NativeHeap, token: &Fields) -> Result<Token, String> {
             let word = payload()?;
             TokenKind::Punct(Punct::from_text(&word).ok_or(format!("unknown punctuation {word}"))?)
         }
-        "Bool" => {
-            let value = unbox(heap, field(token, "bool_value")?);
-            TokenKind::Bool(value.tag == NativeTag::Bool && value.payload != 0)
-        }
-        "Int" => TokenKind::Int(int(heap, field(token, "int_value")?)?),
-        "Float" => {
-            let value = unbox(heap, field(token, "float_value")?);
-            if value.tag != NativeTag::Float {
-                return Err("expected a Float".to_string());
-            }
-            TokenKind::Float(f64::from_bits(value.payload))
-        }
+        "Bool" => TokenKind::Bool(payload()? == "true"),
+        "Int" => TokenKind::Int(payload()?.parse().map_err(|_| "bad Int token".to_string())?),
+        "Float" => TokenKind::Float(payload()?.parse().map_err(|_| "bad Float token".to_string())?),
         "InterpString" => {
             let mut segments = Vec::new();
             for segment in items(heap, field(token, "segments")?)? {

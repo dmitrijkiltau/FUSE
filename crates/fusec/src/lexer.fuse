@@ -14,13 +14,13 @@ type Segment:
   text: String
   offset: Int
 
+# `text` is the payload: the name, string value, doc comment, keyword or punctuation text, and for
+# Bool, Int and Float the value as it prints ("true", "42", "1.5"). `segments` is set for
+# InterpString only. Few fields on purpose: every field is a hash insert per token (RFC 0018).
 type Token:
   kind: String
   text: String = ""
-  int_value: Int = 0
-  float_value: Float = 0.0
-  bool_value: Bool = false
-  segments: List<Segment> = []
+  segments: List<Segment>? = null
   start: Int
   end: Int
 
@@ -146,7 +146,7 @@ fn word_token(word: String, keywords: Map<String, Bool>, start: Int, end: Int) -
   if keywords?[word] ?? false:
     return tok("Keyword", word, start, end)
   if word == "true" or word == "false":
-    return Token(kind="Bool", bool_value=word == "true", start=start, end=end)
+    return tok("Bool", word, start, end)
   if word == "null":
     return tok("Null", "", start, end)
   return tok("Ident", word, start, end)
@@ -164,9 +164,9 @@ fn lex_number(cs: List<String>, digits: Map<String, Bool>, i: Int) -> Scan:
   if ch_at(cs, j) == "." and (digits?[ch_at(cs, j + 1)] ?? false):
     let k = digits_end(cs, digits, j + 1)
     let value = text.to_float(join(cs, i, k)) ?? 0.0
-    return Scan(token=Token(kind="Float", float_value=value, start=i, end=k), next=k)
+    return Scan(token=tok("Float", "${value}", i, k), next=k)
   let value = text.to_int(join(cs, i, j)) ?? 0
-  return Scan(token=Token(kind="Int", int_value=value, start=i, end=j), next=j)
+  return Scan(token=tok("Int", "${value}", i, j), next=j)
 
 # `lex_string_literal`. Scans the whole source from the opening quote, not the line, so a
 # multiline string or an interpolation can run past the end of the line (Q12, Q13, Q14).
@@ -445,13 +445,16 @@ fn byte_offsets(cs: List<String>) -> List<Int>:
 fn to_byte_spans(result: LexResult, offs: List<Int>) -> LexResult:
   var tokens: List<Token> = []
   for t in result.tokens:
-    var segments: List<Segment> = []
-    for segment in t.segments:
-      var offset = segment.offset
-      if segment.is_expr:
-        offset = offs[offset]
-      segments = segments + [Segment(is_expr=segment.is_expr, text=segment.text, offset=offset)]
-    tokens = tokens + [Token(kind=t.kind, text=t.text, int_value=t.int_value, float_value=t.float_value, bool_value=t.bool_value, segments=segments, start=offs[t.start], end=offs[t.end])]
+    if t.kind != "InterpString":
+      tokens = tokens + [Token(kind=t.kind, text=t.text, start=offs[t.start], end=offs[t.end])]
+    else:
+      var segments: List<Segment> = []
+      for segment in t.segments ?? []:
+        var offset = segment.offset
+        if segment.is_expr:
+          offset = offs[offset]
+        segments = segments + [Segment(is_expr=segment.is_expr, text=segment.text, offset=offset)]
+      tokens = tokens + [Token(kind=t.kind, text=t.text, segments=segments, start=offs[t.start], end=offs[t.end])]
   var diags: List<LexDiag> = []
   for d in result.diags:
     diags = diags + [LexDiag(start=offs[d.start], end=offs[d.end], message=d.message)]

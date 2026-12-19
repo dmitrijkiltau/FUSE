@@ -316,10 +316,35 @@ pub(crate) struct ObjectArtifactSet {
 const NATIVE_VALUE_SIZE: i32 = std::mem::size_of::<NativeValue>() as i32;
 const NATIVE_VALUE_PAYLOAD_OFFSET: i32 = std::mem::size_of::<NativeTag>() as i32;
 const NATIVE_VALUE_ALIGN_SHIFT: u8 = 3;
+/// `JITBuilder::new` with the settings chosen for compile speed: the JIT compiles code on every
+/// run, so compile time is a start-up cost. The IR verifier (a self-check of the code generator)
+/// runs in debug builds only. `fast_compile` also uses Cranelift's single-pass register
+/// allocator: about 7 ms less to compile the compiler's own lexer (RFC 0018) for code that runs
+/// about 3% slower, which suits a program that runs once per command and not user programs.
+fn jit_builder(fast_compile: bool) -> JITBuilder {
+    let mut flags = settings::builder();
+    for (name, value) in [("use_colocated_libcalls", "false"), ("is_pic", "false")] {
+        flags.set(name, value).expect("cranelift flag");
+    }
+    flags.set("opt_level", "none").expect("cranelift flag");
+    if !cfg!(debug_assertions) {
+        flags.set("enable_verifier", "false").expect("cranelift flag");
+    }
+    if fast_compile {
+        flags
+            .set("regalloc_algorithm", "single_pass")
+            .expect("cranelift flag");
+    }
+    let isa = native_builder()
+        .expect("native isa")
+        .finish(settings::Flags::new(flags))
+        .expect("isa");
+    JITBuilder::with_isa(isa, default_libcall_names())
+}
+
 impl JitRuntime {
-    pub(crate) fn build() -> Self {
-        let mut builder =
-            JITBuilder::new(default_libcall_names()).expect("JIT builder creation should not fail");
+    pub(crate) fn build(fast_compile: bool) -> Self {
+        let mut builder = jit_builder(fast_compile);
         builder.symbol("fuse_native_make_list", fuse_native_make_list as *const u8);
         builder.symbol("fuse_native_make_map", fuse_native_make_map as *const u8);
         builder.symbol(
@@ -3094,7 +3119,7 @@ extern "C" fn fuse_native_add(
     let heap_ref: &NativeHeap = heap;
     if let (Some(left), Some(right)) = (native_list(heap_ref, *left), native_list(heap_ref, *right))
     {
-        let joined = left.appended(&right.to_vec());
+        let joined = left.appended_list(&right);
         *out = NativeValue {
             tag: NativeTag::Heap,
             payload: heap.insert(HeapValue::List(joined)),

@@ -75,6 +75,15 @@ impl NativeList {
         self.items.borrow()[..self.len].to_vec()
     }
 
+    /// `self + other` without copying `other` first.
+    pub fn appended_list(&self, other: &NativeList) -> Self {
+        if Rc::ptr_eq(&self.items, &other.items) {
+            return self.appended(&other.to_vec());
+        }
+        let tail = other.items.borrow();
+        self.appended(&tail[..other.len])
+    }
+
     pub fn appended(&self, tail: &[NativeValue]) -> Self {
         let len = self.len + tail.len();
         {

@@ -239,21 +239,35 @@ in both configurations.
 Resolved by the maintainer on 2026-12-18: 50 ms is the right gate for the 35.7 KB file, and
 28–46 ms of extra startup is acceptable for `fuse check`.
 
-**Open (2026-12-19): the use-case benchmark baseline.** `scripts/use_case_bench.sh` runs the CLI
-through `scripts/fuse`, which is a debug build. With the FUSE lexer `reference_service.migrate_ms`
-is 450 ms against a limit of 432 ms (baseline 288 ms); `cli_project_demo.check_ms` passes (157 ms,
-baseline 205 ms) only because the dev profile now optimizes Cranelift (root `Cargo.toml`). The
-extra time is lexing: `fuse migrate` on the reference service lexes about 50 KB of source, at
-roughly 3–4 ms per KB in a debug build and 1 ms per KB in release. Release builds, 3 runs each:
+**Resolved (2026-12-19): the use-case benchmark.** `scripts/use_case_bench.sh` runs the CLI
+through `scripts/fuse`, which is a debug build. With the first FUSE-lexer build
+`reference_service.migrate_ms` was 450 ms against a limit of 432 ms (baseline 288 ms), because
+`fuse migrate` lexes about 40 KB of source and a debug build lexes at 3–4 ms per KB. The maintainer
+chose to make the lexer faster instead of raising the baseline. Four changes, none of which touch
+the language:
 
-| Command | `seed-lexer` | FUSE lexer |
-|---|---|---|
-| `fuse migrate` (reference service) | 80–96 ms | 173–216 ms |
-| `fuse check examples/project_demo.fuse` | 3 ms | 36–40 ms |
+- The compiler's own VM compiles for start-up speed (`NativeVm::for_compiler`): Cranelift's
+  single-pass register allocator, and no IR verifier in release builds for any JIT. The first lex
+  went from 26 ms to 12 ms; the generated code is about 3% slower.
+- `Token` has four fields instead of eight: Bool, Int and Float travel in `text` and are parsed by
+  the reader, and `segments` is null except for InterpString. This took the 35.7 KB file from 35 to
+  29 ms.
+- List `+` no longer copies its right operand.
+- The dev profile optimizes Cranelift (root `Cargo.toml`), which also made every JIT compile in
+  debug builds faster.
 
-So the cost is the accepted one-time startup plus about 1 ms per KB of source. Either the
-baseline in `benchmarks/use_case_baseline.json` is raised for `migrate_ms`, or the lexer gets
-faster; this RFC does not decide it.
+Release builds, 3–4 runs each:
+
+| Command | `seed-lexer` | FUSE lexer, first build | FUSE lexer, final |
+|---|---|---|---|
+| `fuse migrate` (reference service) | 77–86 ms | 173–216 ms | 134–139 ms |
+| `fuse check examples/project_demo.fuse` | 2–3 ms | 36–40 ms | 18 ms |
+
+`use_case_bench` now passes with `migrate_ms` at 391–401 ms (limit 432 ms); every other metric is
+below its baseline. What remains is the one-time startup (about 12 ms to compile the lexer plus
+about 3 ms to load it) and about 0.8 ms per KB of source. The next gains would need runtime work:
+`make_struct` (a `HashMap` with cloned `String` keys per token), the string `+` in identifier
+scans (one allocation per character) and the `write_through` call on every variable store.
 
 ## Decision log
 
@@ -265,3 +279,4 @@ faster; this RFC does not decide it.
 - 2026-12-18: Accepted. The 50 ms gate applies to lex time inside FUSE; phase 3 must show lex plus reading the result from the native heap stays under 50 ms
 - 2026-12-18: Phase 3 integration built behind `fuse-lexer` (section 3); `lex()` on the 35.7 KB file 40.9 ms
 - 2026-12-18: Phase 4: the FUSE lexer is the default, `seed-lexer` builds `lexer.rs`; `lexer.fuse` moved into `crates/fusec/src`; the lexer VM ignores user config. Implemented
+- 2026-12-19: Benchmark regression resolved by speeding the lexer up (see Open questions); all suites and `release_smoke` pass in both configurations. Implemented

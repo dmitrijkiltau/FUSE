@@ -23,14 +23,10 @@ fn dump_source(src: String):
       line = "${line} ${json.encode(token.text)}"
     else if token.kind == "Keyword" or token.kind == "Punct":
       line = "${line} ${token.text}"
-    else if token.kind == "Bool":
-      line = "${line} ${token.bool_value}"
-    else if token.kind == "Int":
-      line = "${line} ${token.int_value}"
-    else if token.kind == "Float":
-      line = "${line} ${token.float_value}"
+    else if token.kind == "Bool" or token.kind == "Int" or token.kind == "Float":
+      line = "${line} ${token.text}"
     else if token.kind == "InterpString":
-      for segment in token.segments:
+      for segment in token.segments ?? []:
         if segment.is_expr:
           line = "${line} E${json.encode(segment.text)}@${segment.offset}"
         else:
