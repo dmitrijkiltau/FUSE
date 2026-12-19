@@ -40,6 +40,9 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- `fuse fmt` no longer edits the inside of `"""` strings: it used to rewrite SQL `''` to `""`,
+  trim trailing spaces, collapse blank lines, and change tabs there. It also leaves `''` next to a
+  `"` alone, so a second run changes nothing.
 - A list held in a record field no longer makes appends quadratic (F10, RFC 0017 section 8):
   `st = St(toks=st.toks + [e])` and `st.toks = st.toks + [e]` are amortized O(1) on both backends
   (8,000 appends: 7.3 s to 0.04 s on AST, 0.2 s to 0.03 s on native; 200,000 appends take under a

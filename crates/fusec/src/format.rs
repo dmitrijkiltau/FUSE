@@ -4,8 +4,19 @@ pub fn format_source(src: &str) -> String {
     }
     let mut lines: Vec<String> = Vec::new();
     let mut last_blank = false;
+    // Inside a `"""` string the text is data (SQL, HTML, ...): keep it verbatim.
+    let mut in_triple = false;
     for raw_line in src.split_terminator('\n') {
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if in_triple {
+            let mut out = normalize_quotes(line, &mut in_triple);
+            if !in_triple {
+                out.truncate(out.trim_end_matches(|c| c == ' ' || c == '\t').len());
+            }
+            last_blank = false;
+            lines.push(out);
+            continue;
+        }
         let trimmed = line.trim_end_matches(|c| c == ' ' || c == '\t');
         if trimmed.is_empty() {
             if !last_blank {
@@ -34,12 +45,16 @@ pub fn format_source(src: &str) -> String {
             }
         }
         let rest = &trimmed[rest_index..];
-        let formatted = if rest.trim_start().starts_with('#') {
+        let mut formatted = if rest.trim_start().starts_with('#') {
             rest.to_string()
         } else {
             let spaced = normalize_field_colon_spacing(rest);
-            normalize_quotes(&spaced)
+            normalize_quotes(&spaced, &mut in_triple)
         };
+        if in_triple {
+            // The line ends inside a string: its trailing whitespace is content.
+            formatted.push_str(&line[trimmed.len()..]);
+        }
         lines.push(format!("{indent}{formatted}"));
     }
     while matches!(lines.last(), Some(line) if line.is_empty()) {
@@ -106,39 +121,64 @@ fn normalize_field_colon_spacing(rest: &str) -> String {
     }
 }
 
-fn normalize_quotes(rest: &str) -> String {
+fn normalize_quotes(rest: &str, in_triple: &mut bool) -> String {
+    let chars: Vec<char> = rest.chars().collect();
+    let triple_at = |i: usize| chars.get(i..i + 3) == Some(&['"', '"', '"'][..]);
     let mut out = String::new();
-    let mut chars = rest.chars().peekable();
+    let mut i = 0;
     let mut in_double = false;
     let mut escape = false;
-    while let Some(ch) = chars.next() {
+    while i < chars.len() {
+        let ch = chars[i];
+        if *in_triple {
+            if ch == '\\' {
+                out.push(ch);
+                if let Some(&next) = chars.get(i + 1) {
+                    out.push(next);
+                }
+                i += 2;
+            } else if triple_at(i) {
+                out.push_str("\"\"\"");
+                *in_triple = false;
+                i += 3;
+            } else {
+                out.push(ch);
+                i += 1;
+            }
+            continue;
+        }
         if in_double {
             if escape {
                 escape = false;
-                out.push(ch);
-                continue;
-            }
-            if ch == '\\' {
+            } else if ch == '\\' {
                 escape = true;
-                out.push(ch);
-                continue;
-            }
-            if ch == '"' {
+            } else if ch == '"' {
                 in_double = false;
             }
             out.push(ch);
+            i += 1;
+            continue;
+        }
+        if triple_at(i) {
+            out.push_str("\"\"\"");
+            *in_triple = true;
+            i += 3;
             continue;
         }
         if ch == '"' {
             in_double = true;
             out.push(ch);
+            i += 1;
             continue;
         }
         if ch == '\'' {
             let mut content = String::new();
             let mut closed = false;
             let mut escaped = false;
-            while let Some(next) = chars.next() {
+            i += 1;
+            while i < chars.len() {
+                let next = chars[i];
+                i += 1;
                 if escaped {
                     content.push(next);
                     escaped = false;
@@ -155,7 +195,9 @@ fn normalize_quotes(rest: &str) -> String {
                 }
                 content.push(next);
             }
-            if closed && !content.contains('"') && !content.contains('\\') {
+            // Next to a `"`, the swap could fuse into a `"""` opener or closer.
+            let fuses = out.ends_with('"') || chars.get(i) == Some(&'"');
+            if closed && !fuses && !content.contains('"') && !content.contains('\\') {
                 out.push('"');
                 out.push_str(&content);
                 out.push('"');
@@ -169,6 +211,7 @@ fn normalize_quotes(rest: &str) -> String {
             continue;
         }
         out.push(ch);
+        i += 1;
     }
     out
 }
@@ -207,6 +250,21 @@ mod tests {
   name: String
   age: Int
 "#;
+        assert_eq!(format_source(src), expected);
+    }
+
+    #[test]
+    fn formatter_keeps_triple_quoted_string_bodies_verbatim() {
+        let src = "fn q():\n  let s = \"\"\"select a,  \n\n\n\tcoalesce(nullif(u.x, ''), y) as z\n  name:Int\n  # not a comment\n  \"\"\"\n  let t = 'ok'\n";
+        let expected = "fn q():\n  let s = \"\"\"select a,  \n\n\n\tcoalesce(nullif(u.x, ''), y) as z\n  name:Int\n  # not a comment\n  \"\"\"\n  let t = \"ok\"\n";
+        assert_eq!(format_source(src), expected);
+        assert_eq!(format_source(expected), expected);
+    }
+
+    #[test]
+    fn formatter_formats_code_after_closing_triple_quote() {
+        let src = "let s = f(\"\"\"a\n'b'\"\"\", 'c')   \n";
+        let expected = "let s = f(\"\"\"a\n'b'\"\"\", \"c\")\n";
         assert_eq!(format_source(src), expected);
     }
 }
