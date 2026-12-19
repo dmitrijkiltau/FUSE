@@ -1572,6 +1572,9 @@ fn native_value_matches(heap: &NativeHeap, value: NativeValue, ty: &TypeRef) -> 
         TypeRefKind::Optional(inner) => {
             value.tag == NativeTag::Null || native_value_matches(heap, value, inner)
         }
+        TypeRefKind::Refined { base, args } => {
+            native_refined_matches(value, heap_value, &base.name, args)
+        }
         TypeRefKind::Simple(ident) => {
             let (module, simple_name) = crate::runtime_types::split_type_name(&ident.name);
             if module.is_none() {
@@ -1580,7 +1583,10 @@ fn native_value_matches(heap: &NativeHeap, value: NativeValue, ty: &TypeRef) -> 
                     "Float" => return value.tag == NativeTag::Float,
                     "Bool" => return value.tag == NativeTag::Bool,
                     "String" => return matches!(heap_value, Some(HeapValue::String(_))),
-                    "Id" | "Email" | "Bytes" | "Html" => return false,
+                    "Id" | "Email" => {
+                        return matches!(heap_value, Some(HeapValue::String(s)) if string_base_ok(simple_name, s));
+                    }
+                    "Bytes" | "Html" => return false,
                     _ => {}
                 }
             }
@@ -1629,6 +1635,64 @@ fn native_value_matches(heap: &NativeHeap, value: NativeValue, ty: &TypeRef) -> 
         },
         _ => false,
     }
+}
+
+/// The base-type check of `validate_simple_value` for the string-like types.
+fn string_base_ok(base: &str, text: &str) -> bool {
+    match base {
+        "Id" => !text.is_empty(),
+        "Email" => rt_validate::is_email(text),
+        _ => true,
+    }
+}
+
+/// Fast path for refined types whose constraints are all ranges or regexes (pure checks on the
+/// native value). Predicates run FUSE code, so they, unsupported bases and anything malformed
+/// answer `false` and the caller runs the full validation, which also builds the error.
+fn native_refined_matches(
+    value: NativeValue,
+    heap_value: Option<&HeapValue>,
+    base: &str,
+    args: &[Expr],
+) -> bool {
+    use crate::refinement::{RefinementConstraint, parse_constraints};
+    let Ok(constraints) = parse_constraints(args) else {
+        return false;
+    };
+    let text = match (base, heap_value) {
+        ("String" | "Id" | "Email", Some(HeapValue::String(s))) if string_base_ok(base, s) => {
+            Some(s.as_str())
+        }
+        ("Int", _) if value.tag == NativeTag::Int => None,
+        ("Float", _) if value.tag == NativeTag::Float => None,
+        _ => return false,
+    };
+    constraints.iter().all(|constraint| match constraint {
+        RefinementConstraint::Range { min, max, .. } => match (base, text) {
+            ("Int", _) => match (min.as_i64(), max.as_i64()) {
+                (Some(min), Some(max)) => {
+                    rt_validate::check_int_range(value.payload as i64, min, max)
+                }
+                _ => false,
+            },
+            ("Float", _) => rt_validate::check_float_range(
+                f64::from_bits(value.payload),
+                min.as_f64(),
+                max.as_f64(),
+            ),
+            (_, Some(text)) => match (min.as_i64(), max.as_i64()) {
+                (Some(min), Some(max)) => {
+                    rt_validate::check_len(text.chars().count() as i64, min, max)
+                }
+                _ => false,
+            },
+            _ => false,
+        },
+        RefinementConstraint::Regex { pattern, .. } => {
+            text.is_some_and(|text| regex_matches(pattern, text).unwrap_or(false))
+        }
+        RefinementConstraint::Predicate { .. } => false,
+    })
 }
 
 fn validate_value(value: &Value, ty: &TypeRef, path: &str) -> ValidateResult {

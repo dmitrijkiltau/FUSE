@@ -1990,3 +1990,31 @@ app "ops":
         assert!(!output.status.success(), "{backend} should fail on division by zero");
     }
 }
+
+#[test]
+fn native_list_element_checks_match_ast_for_id_email_and_refined() {
+    // 40 valid appends (past the validation memo threshold), then one element that must be
+    // rejected at index 40 with the same error on both backends.
+    let cases = [
+        ("Id", "\"a${i}\"", "\"\""),
+        ("Email", "\"u${i}@example.com\"", "\"nope\""),
+        ("Int(0..100)", "i", "500"),
+        ("String(1..8, regex(\"^[a-z0-9]+$\"))", "\"a${i}\"", "\"A!\""),
+    ];
+    for (ty, good, bad) in cases {
+        let program = format!(
+            "type St:\n  toks: List<{ty}>\n\napp \"p\":\n  var st = St(toks=[])\n  var i = 0\n  while i < 40:\n    st = St(toks=st.toks + [{good}])\n    i = i + 1\n  print(list.len(st.toks))\n  st = St(toks=st.toks + [{bad}])\n  print(\"unreachable\")\n"
+        );
+        let mut results = Vec::new();
+        for backend in ["ast", "native"] {
+            let output = run_temp_program(backend, &program, &[]);
+            let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+            let stderr = normalize_error(&String::from_utf8_lossy(&output.stderr));
+            assert_eq!(stdout, "40\n", "{ty} {backend} stdout");
+            assert!(!output.status.success(), "{ty} {backend} should reject the element");
+            assert!(stderr.contains("toks[40]"), "{ty} {backend} stderr: {stderr}");
+            results.push(stderr);
+        }
+        assert_eq!(results[0], results[1], "{ty}: backends report different errors");
+    }
+}

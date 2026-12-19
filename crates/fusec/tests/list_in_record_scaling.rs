@@ -36,10 +36,24 @@ app "p":
   print(list.len(st.toks))
 "#;
 
+/// Element types the native backend validates in place: `Id`, `Email` and ranged/regex refinements.
+const CHECKED_ELEMENTS: [(&str, &str, &str); 4] = [
+    ("id", "Id", "\"a${i}\""),
+    ("email", "Email", "\"u${i}@example.com\""),
+    ("range", "Int(0..100000)", "i"),
+    ("regex", "String(1..40, regex(\"^[a-z0-9]+$\"))", "\"a${i}\""),
+];
+
 #[test]
 fn list_in_record_append_scales() {
     for (name, program) in [("rebuild", REBUILD), ("assign", ASSIGN)] {
         check(name, program);
+    }
+    for (name, ty, item) in CHECKED_ELEMENTS {
+        let program = format!(
+            "type St:\n  toks: List<{ty}>\n  n: Int\n\napp \"p\":\n  var st = St(toks=[], n=0)\n  var i = 0\n  while i < 20000:\n    st = St(toks=st.toks + [{item}], n=st.n + 1)\n    i = i + 1\n  print(list.len(st.toks))\n"
+        );
+        check(&format!("checked_{name}"), &program);
     }
 }
 
@@ -53,7 +67,7 @@ fn check(name: &str, program: &str) {
         let mut child = Command::new(env!("CARGO_BIN_EXE_fusec"))
             .args(["--run", "--backend", backend])
             .arg(&entry)
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .expect("spawn fusec");
@@ -70,6 +84,12 @@ fn check(name: &str, program: &str) {
             std::thread::sleep(Duration::from_millis(50));
         };
         let elapsed = start.elapsed();
+        if finished {
+            let mut out = String::new();
+            std::io::Read::read_to_string(&mut child.stdout.take().expect("stdout"), &mut out)
+                .expect("read stdout");
+            assert_eq!(out.trim(), ELEMENTS.to_string(), "{name} {backend}: output");
+        }
         assert!(
             finished && elapsed <= BUDGET,
             "{name} {backend}: {ELEMENTS} appends through a record field took {elapsed:?} (budget {BUDGET:?})"
