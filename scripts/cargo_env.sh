@@ -78,10 +78,11 @@ if [[ "${FUSE_QUIET:-0}" == "1" && "${1:-}" == "cargo" ]]; then
   esac
 fi
 
-# FUSE_LEXER=fuse builds and tests with the FUSE lexer (RFC 0018, `fuse-lexer` feature).
-if [[ "${1:-}" == "cargo" && "${FUSE_LEXER:-}" == "fuse" ]]; then
+# FUSE_LEXER=seed builds and tests with the Rust lexer `lexer.rs` instead of the FUSE lexer
+# (RFC 0018, `seed-lexer` feature).
+if [[ "${1:-}" == "cargo" && "${FUSE_LEXER:-}" == "seed" ]]; then
   case "${2:-}" in
-    test|build|check|clippy|run) set -- cargo "$2" --features fusec/fuse-lexer "${@:3}" ;;
+    test|build|check|clippy|run) set -- cargo "$2" --features fusec/seed-lexer "${@:3}" ;;
   esac
 fi
 

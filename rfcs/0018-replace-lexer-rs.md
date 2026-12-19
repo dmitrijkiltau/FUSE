@@ -1,6 +1,6 @@
 # RFC 0018: Replace `lexer.rs` with the FUSE Lexer
 
-- Status: Accepted
+- Status: Implemented
 - Authors: FUSE maintainers (draft)
 - Created: 2026-12-17
 - Updated: 2026-12-18
@@ -147,11 +147,13 @@ Measured on the current code: load, compile and first call take 28–46 ms, and 
 Rust. The 28–46 ms is paid once per process, so it matters for short commands such as `fuse check`
 and not for the LSP.
 
-**Phase 3 as built (2026-12-18).** The feature is `fuse-lexer` in `fusec` (and `fuse`),
-off by default; `FUSE_LEXER=fuse scripts/cargo_env.sh cargo ...` turns it on.
+**Phases 3 and 4 as built (2026-12-18).** Phase 3 added the integration behind a non-default
+`fuse-lexer` feature; phase 4 made it the default and turned the feature around: `seed-lexer` in
+`fusec` (and `fuse`) builds `lexer.rs` instead, and `FUSE_LEXER=seed scripts/cargo_env.sh cargo ...`
+does the same for scripts and tests.
 
-- `lexer::lex_seed` is the old Rust lexer; `lexer::lex` calls `lexer_fuse::lex` when the feature is
-  on, and `lex_seed` otherwise.
+- `lexer::lex_seed` is the old Rust lexer; `lexer::lex` calls `lexer_fuse::lex` unless the
+  `seed-lexer` feature is on.
 - `lexer_fuse` keeps one `NativeVm` per thread, built on that thread's first call. While it is
   being built (and if a call ever re-enters), `lexer_fuse::lex` answers `None` and `lex` uses the
   seed, so `lexer.fuse` is always lexed by `lexer.rs`.
@@ -159,11 +161,16 @@ off by default; `FUSE_LEXER=fuse scripts/cargo_env.sh cargo ...` turns it on.
   `Value`s. A failure is `internal compiler error: FUSE lexer: ...`; there is no fallback.
 - The language server calls `lexer::warm_up()` while answering `initialize`, so the first
   diagnostics do not pay for the build (about 0.9 s in a debug build, about 46 ms in release).
-- `lexer.fuse` is embedded with `include_str!` from outside the crate directory, which `cargo
-  package` does not allow. It has to move or be copied into `crates/fusec` before the switch
-  (phase 4).
-- The lexer's `config FuseLexerTables` can be overridden by an environment variable or
-  `config.toml` like any config. Nothing does, but phase 4 should decide whether to forbid it.
+- `lexer.fuse` moved to `crates/fusec/src/lexer.fuse` and is embedded with `include_str!`, so
+  `cargo package` includes it. `bootstrap/lexer/dump.fuse` and `bench.fuse` import it by its
+  repository path; the AOT test rewrites that import for its temporary project.
+- The lexer's `config FuseLexerTables` would have read the user's `config.toml`, `FUSE_CONFIG` and
+  `FUSE_LEXER_TABLES_*` variables like any config, so a broken project config could have stopped
+  the compiler. The lexer's VM is therefore isolated (`NativeVm::isolate_configs`): configs take
+  their declared defaults only. `the_lexers_configs_ignore_the_users_project` fails without it.
+- A thread that lexes builds its own VM (about 30–90 ms and about 100 MB resident). The compiler
+  and the language server lex on one thread; `fuse dev` spawns a thread that may lex, and pays it
+  once.
 
 Measured in release with the feature on (`bootstrap_lexer_latency`, column `lex()`, the compiler's
 own entry point including the heap read): 35.7 KB file 40.9 ms (gate 50 ms); 15 KB `lexer.fuse`
@@ -221,16 +228,32 @@ and start 28–46 ms slower.
 1. Fix F13 on both backends. Independent of this RFC's outcome. **Done 2026-12-18.**
 2. Build the tables once, profile, and measure against the speed gate. **Decision point: accept or
    reject this RFC.**
-3. Integrate behind a non-default Cargo feature and run all suites with it on.
-4. Make it the default and add `seed-lexer`.
+3. Integrate behind a non-default Cargo feature and run all suites with it on. **Done 2026-12-18.**
+4. Make it the default and add `seed-lexer`. **Done 2026-12-18.**
 
 Completion: the FUSE lexer is the default, the speed gate and LSP budgets hold, and all suites pass
 in both configurations.
 
 ## Open questions
 
-None. Resolved by the maintainer on 2026-12-18: 50 ms is the right gate for the 35.7 KB file, and
+Resolved by the maintainer on 2026-12-18: 50 ms is the right gate for the 35.7 KB file, and
 28–46 ms of extra startup is acceptable for `fuse check`.
+
+**Open (2026-12-19): the use-case benchmark baseline.** `scripts/use_case_bench.sh` runs the CLI
+through `scripts/fuse`, which is a debug build. With the FUSE lexer `reference_service.migrate_ms`
+is 450 ms against a limit of 432 ms (baseline 288 ms); `cli_project_demo.check_ms` passes (157 ms,
+baseline 205 ms) only because the dev profile now optimizes Cranelift (root `Cargo.toml`). The
+extra time is lexing: `fuse migrate` on the reference service lexes about 50 KB of source, at
+roughly 3–4 ms per KB in a debug build and 1 ms per KB in release. Release builds, 3 runs each:
+
+| Command | `seed-lexer` | FUSE lexer |
+|---|---|---|
+| `fuse migrate` (reference service) | 80–96 ms | 173–216 ms |
+| `fuse check examples/project_demo.fuse` | 3 ms | 36–40 ms |
+
+So the cost is the accepted one-time startup plus about 1 ms per KB of source. Either the
+baseline in `benchmarks/use_case_baseline.json` is raised for `migrate_ms`, or the lexer gets
+faster; this RFC does not decide it.
 
 ## Decision log
 
@@ -241,3 +264,4 @@ None. Resolved by the maintainer on 2026-12-18: 50 ms is the right gate for the 
 - 2026-12-18: Phase 2b (time-boxed runtime work): large file 38.5 ms in FUSE (74 ms with result conversion in the latency test)
 - 2026-12-18: Accepted. The 50 ms gate applies to lex time inside FUSE; phase 3 must show lex plus reading the result from the native heap stays under 50 ms
 - 2026-12-18: Phase 3 integration built behind `fuse-lexer` (section 3); `lex()` on the 35.7 KB file 40.9 ms
+- 2026-12-18: Phase 4: the FUSE lexer is the default, `seed-lexer` builds `lexer.rs`; `lexer.fuse` moved into `crates/fusec/src`; the lexer VM ignores user config. Implemented

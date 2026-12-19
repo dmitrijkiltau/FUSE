@@ -174,7 +174,7 @@ fn level1_repository_files() {
     let cases = read_cases(&root, &repo_fuse_files(&root));
     assert!(cases.len() >= 66, "expected the repository's .fuse files");
     assert!(
-        cases.iter().any(|(path, _)| path == "bootstrap/lexer/lexer.fuse"),
+        cases.iter().any(|(path, _)| path == "crates/fusec/src/lexer.fuse"),
         "the lexer must lex its own source"
     );
     for backend in BACKENDS {

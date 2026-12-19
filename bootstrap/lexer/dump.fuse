@@ -13,7 +13,7 @@
 
 requires fs
 
-import Lexer from "./lexer"
+import Lexer from "../../crates/fusec/src/lexer"
 
 fn dump_source(src: String):
   let result = Lexer.lex(src)

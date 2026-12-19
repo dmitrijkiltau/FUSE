@@ -16,7 +16,7 @@ mod http_client;
 pub mod interp;
 pub mod ir;
 pub mod lexer;
-#[cfg(feature = "fuse-lexer")]
+#[cfg(not(feature = "seed-lexer"))]
 mod lexer_fuse;
 pub mod loader;
 pub mod manifest;

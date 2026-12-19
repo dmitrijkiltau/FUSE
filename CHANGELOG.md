@@ -6,11 +6,13 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
-- `fusec` feature `fuse-lexer` (off by default): the compiler lexes with the FUSE lexer in
-  `bootstrap/lexer/lexer.fuse`, compiled on first use and run on the native backend, instead of
-  `lexer.rs` (RFC 0018, phase 3). `lexer::lex_seed` is the Rust lexer; `lexer::lex` is unchanged
-  for callers. The language server builds the lexer while answering `initialize`.
-  `FUSE_LEXER=fuse scripts/cargo_env.sh cargo ...` builds with it.
+- The compiler lexes with the FUSE lexer, `crates/fusec/src/lexer.fuse` (RFC 0018), compiled on
+  first use and run on the native backend; `lexer.rs` stays as the seed that compiles it and as the
+  reference it is tested against. The `seed-lexer` feature of `fusec` and `fuse` builds the Rust
+  lexer in its place (`FUSE_LEXER=seed scripts/cargo_env.sh cargo ...`). `lexer::lex` is unchanged
+  for callers and `lexer::lex_seed` is the Rust lexer. Starting a command that lexes costs about
+  30–90 ms once per thread; the language server builds the lexer while answering `initialize`.
+  The lexer's tables ignore `config.toml`, `FUSE_CONFIG` and environment overrides.
 - `text.len`, `text.byte_len`, `text.chars`, `text.slice`, and `list.len`.
 - `text.to_int` and `text.to_float`: strict string-to-number conversion returning `Int?` / `Float?`
   (RFC 0017).

@@ -18,6 +18,9 @@ use fusec::diag::Diagnostics;
 use fusec::interp::{Interpreter, Value};
 use fusec::native::{NativeVm, compile_registry};
 
+/// The FUSE lexer, embedded in `fusec` (RFC 0018).
+const LEXER_SOURCE: &str = "crates/fusec/src/lexer.fuse";
+
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -50,9 +53,12 @@ fn build_aot_lexer(root: &Path, entry: &str, app: &str) -> (PathBuf, PathBuf) {
         std::process::id()
     ));
     fs::create_dir_all(&dir).expect("create project dir");
-    for name in ["lexer.fuse", entry] {
-        fs::copy(root.join("bootstrap/lexer").join(name), dir.join(name)).expect("copy source");
-    }
+    // The entry imports the lexer by its repository path; the project directory holds both side
+    // by side.
+    fs::copy(root.join(LEXER_SOURCE), dir.join("lexer.fuse")).expect("copy lexer");
+    let entry_src = fs::read_to_string(root.join("bootstrap/lexer").join(entry)).expect("read entry");
+    let entry_src = entry_src.replace("\"../../crates/fusec/src/lexer\"", "\"./lexer\"");
+    fs::write(dir.join(entry), entry_src).expect("write entry");
     fs::write(
         dir.join("fuse.toml"),
         format!("[package]\nentry = \"{entry}\"\napp = \"{app}\"\n"),
@@ -140,7 +146,7 @@ fn latency_inputs(root: &Path) -> Vec<(&'static str, String)> {
     let edit = "import m0 from \"./file_00\"\nimport m1 from \"./file_01\"\n\nfn main():\n  \
                 let a = m0.f0_a(1)\n  let b = m1.f1_b(a)\n  print(b)\n\
                 \nfn extra(x: Int) -> Int:\n  return x + 99\n";
-    let own = fs::read_to_string(root.join("bootstrap/lexer/lexer.fuse")).expect("read lexer");
+    let own = fs::read_to_string(root.join(LEXER_SOURCE)).expect("read lexer");
     vec![
         ("`${x}` fragment", "x".to_string()),
         ("50-file edit", edit.to_string()),
@@ -186,7 +192,7 @@ fn resident_mb() -> Option<u64> {
 #[ignore = "measurement, not a check; run in release with --nocapture"]
 fn bootstrap_lexer_latency() {
     let root = repo_root();
-    let path = root.join("bootstrap/lexer/lexer.fuse");
+    let path = root.join(LEXER_SOURCE);
     let src = fs::read_to_string(&path).expect("read lexer");
 
     let start = Instant::now();
@@ -210,7 +216,7 @@ fn bootstrap_lexer_latency() {
             let mut diags = Diagnostics::default();
             tokens = std::hint::black_box(fusec::lexer::lex_seed(&src, &mut diags)).len();
         });
-        // `lexer::lex`: the Rust lexer, or with `--features fuse-lexer` the FUSE lexer reading its
+        // `lexer::lex`: the FUSE lexer (the Rust lexer with `--features seed-lexer`) reading its
         // result off the native heap (RFC 0018 phase 3).
         let lex_ms = median_ms(|| {
             let mut diags = Diagnostics::default();

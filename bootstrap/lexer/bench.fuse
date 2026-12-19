@@ -7,7 +7,7 @@
 requires fs
 requires time
 
-import Lexer from "./lexer"
+import Lexer from "../../crates/fusec/src/lexer"
 
 fn measure(src: String, iterations: Int):
   var tokens = list.len(Lexer.lex(src).tokens)

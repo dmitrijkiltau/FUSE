@@ -8,7 +8,7 @@ license = "Apache-2.0"
 build = "build.rs"
 
 [features]
-fuse-lexer = ["fusec/fuse-lexer"]
+seed-lexer = ["fusec/seed-lexer"]
 
 [dependencies]
 bincode = "1.3"

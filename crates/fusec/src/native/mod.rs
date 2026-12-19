@@ -297,6 +297,9 @@ pub struct NativeVm<'a> {
     jit: JitRuntime,
     heap: NativeHeap,
     configs_loaded: bool,
+    /// Configs take their declared defaults only: no `config.toml`, `FUSE_CONFIG` or environment
+    /// overrides. For VMs the compiler runs on its own behalf (RFC 0018).
+    isolated_configs: bool,
     regex_cache: HashMap<String, regex::Regex>,
     current_http_request: Option<HttpRequestContext>,
     current_http_response: Option<HttpResponseMeta>,
@@ -382,6 +385,7 @@ impl<'a> NativeVm<'a> {
             jit: JitRuntime::build(),
             heap,
             configs_loaded: false,
+            isolated_configs: false,
             regex_cache: HashMap::new(),
             current_http_request: None,
             current_http_response: None,
@@ -448,6 +452,12 @@ impl<'a> NativeVm<'a> {
         outcome
     }
 
+    /// Makes this VM's configs ignore `config.toml`, `FUSE_CONFIG` and environment overrides, so
+    /// the user's project cannot change (or break) a program the compiler runs for itself.
+    pub(crate) fn isolate_configs(&mut self) {
+        self.isolated_configs = true;
+    }
+
     pub fn has_jit_function(&self, name: &str) -> bool {
         if self.jit.has_function(name) {
             return true;
@@ -484,10 +494,14 @@ impl<'a> NativeVm<'a> {
     }
 
     fn eval_configs_native(&mut self) -> NativeResult<()> {
-        let config_path =
-            std::env::var("FUSE_CONFIG").unwrap_or_else(|_| "config.toml".to_string());
-        let file_values =
-            rt_config::load_config_file(&config_path).map_err(NativeError::Runtime)?;
+        let isolated = self.isolated_configs;
+        let file_values = if isolated {
+            Default::default()
+        } else {
+            let config_path =
+                std::env::var("FUSE_CONFIG").unwrap_or_else(|_| "config.toml".to_string());
+            rt_config::load_config_file(&config_path).map_err(NativeError::Runtime)?
+        };
         let mut configs: Vec<Config> = self.program.ir.configs.values().cloned().collect();
         configs.sort_by(|a, b| a.name.cmp(&b.name));
         for config in configs {
@@ -496,13 +510,19 @@ impl<'a> NativeVm<'a> {
                 .iter()
                 .map(|field| field.name.clone())
                 .collect();
-            crate::runtime_types::emit_config_env_name_hints(&config.name, &field_names);
+            if !isolated {
+                crate::runtime_types::emit_config_env_name_hints(&config.name, &field_names);
+            }
             self.heap.ensure_config(&config.name);
             let section = file_values.get(&config.name);
             for field in &config.fields {
                 let key = rt_config::env_key(&config.name, &field.name);
                 let path = format!("{}.{}", config.name, field.name);
-                let value = match std::env::var(&key) {
+                let value = match if isolated {
+                    Err(std::env::VarError::NotPresent)
+                } else {
+                    std::env::var(&key)
+                } {
                     Ok(raw) => {
                         let value = self
                             .parse_env_value(&field.ty, &raw)

@@ -1,6 +1,6 @@
 //! The FUSE lexer as the compiler's lexer (RFC 0018).
 //!
-//! `bootstrap/lexer/lexer.fuse` is compiled by the normal pipeline the first time a thread lexes
+//! `lexer.fuse` (next to this file) is compiled by the normal pipeline the first time a thread lexes
 //! something, and the resulting native VM is kept for that thread. `lexer::lex` keeps its
 //! signature: it calls the VM's `lex` function and reads the result off the native heap into
 //! `Token`s and diagnostics.
@@ -20,7 +20,7 @@ use crate::native::{NativeProgram, NativeVm, compile_registry};
 use crate::span::Span;
 use crate::token::{InterpSegment, Keyword, Punct, Token, TokenKind};
 
-const LEXER_SOURCE: &str = include_str!("../../../bootstrap/lexer/lexer.fuse");
+const LEXER_SOURCE: &str = include_str!("lexer.fuse");
 
 /// The VM and the program it borrows. `vm` is declared first so it drops first.
 struct Engine {
@@ -33,7 +33,8 @@ thread_local! {
 }
 
 fn build() -> Result<Engine, String> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bootstrap/lexer/lexer.fuse");
+    // A label for diagnostics: the source is embedded, nothing is read from this path.
+    let path = Path::new("<fuse-lexer>/lexer.fuse");
     let (registry, diags) = crate::load_program_with_modules(&path, LEXER_SOURCE);
     if let Some(diag) = diags.first() {
         return Err(format!("{} at {}..{}", diag.message, diag.span.start, diag.span.end));
@@ -41,8 +42,11 @@ fn build() -> Result<Engine, String> {
     let program = Box::new(compile_registry(&registry).map_err(|errors| errors.join("; "))?);
     // SAFETY: the box is never moved out of `Engine` and outlives `vm` (field order).
     let program_ref: &'static NativeProgram = unsafe { &*(&*program as *const NativeProgram) };
+    let mut vm = NativeVm::new(program_ref);
+    // The user's `config.toml`, `FUSE_CONFIG` and environment must not reach the lexer's tables.
+    vm.isolate_configs();
     Ok(Engine {
-        vm: NativeVm::new(program_ref),
+        vm,
         _program: program,
     })
 }
@@ -102,6 +106,29 @@ mod tests {
         let (tokens, found) = run(&mut engine, "lex", "x").expect("lex after a failed call");
         assert_eq!(tokens.len(), 3, "{tokens:?}");
         assert!(found.is_empty());
+    }
+
+    #[test]
+    fn the_lexers_configs_ignore_the_users_project() {
+        // A config file section and an environment override for the lexer's own tables.
+        let dir = std::env::temp_dir().join(format!("fuse_lexer_cfg_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let broken = dir.join("broken.toml");
+        std::fs::write(&broken, "[FuseLexerTables]\nws = \"not json\"\n").expect("write config");
+        // SAFETY: this test is the only one in the process touching these variables.
+        unsafe {
+            std::env::set_var("FUSE_CONFIG", &broken);
+            std::env::set_var("FUSE_LEXER_TABLES_KEYWORDS", "not json");
+        }
+        let built = build();
+        let lexed = built.map(|mut engine| run(&mut engine, "lex", "let a = 1\n"));
+        unsafe {
+            std::env::remove_var("FUSE_CONFIG");
+            std::env::remove_var("FUSE_LEXER_TABLES_KEYWORDS");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let (tokens, _) = lexed.expect("build").expect("lex with user overrides present");
+        assert!(!tokens.is_empty());
     }
 
     #[test]

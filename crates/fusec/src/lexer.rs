@@ -2,10 +2,10 @@ use crate::diag::Diagnostics;
 use crate::span::Span;
 use crate::token::{InterpSegment, Keyword, Punct, Token, TokenKind};
 
-/// Lexes `src`. With the `fuse-lexer` feature this runs the FUSE lexer (RFC 0018); otherwise, and
-/// while that lexer is itself being loaded, it is `lex_seed`.
+/// Lexes `src` with the FUSE lexer (RFC 0018). With the `seed-lexer` feature, and while the FUSE
+/// lexer is itself being loaded, it is `lex_seed`.
 pub fn lex(src: &str, diags: &mut Diagnostics) -> Vec<Token> {
-    #[cfg(feature = "fuse-lexer")]
+    #[cfg(not(feature = "seed-lexer"))]
     if let Some(tokens) = crate::lexer_fuse::lex(src, diags) {
         return tokens;
     }
@@ -13,16 +13,16 @@ pub fn lex(src: &str, diags: &mut Diagnostics) -> Vec<Token> {
 }
 
 /// Builds the FUSE lexer on this thread if it is in use and not built yet, so the first real call
-/// does not pay for it (RFC 0018). Does nothing without the `fuse-lexer` feature.
+/// does not pay for it (RFC 0018). Does nothing with the `seed-lexer` feature.
 pub fn warm_up() {
-    #[cfg(feature = "fuse-lexer")]
+    #[cfg(not(feature = "seed-lexer"))]
     {
         let mut diags = Diagnostics::default();
         let _ = crate::lexer_fuse::lex("", &mut diags);
     }
 }
 
-/// The Rust lexer: the seed that compiles `bootstrap/lexer/lexer.fuse` and the reference it is
+/// The Rust lexer: the seed that compiles `src/lexer.fuse` and the reference it is
 /// tested against (RFC 0017).
 pub fn lex_seed(src: &str, diags: &mut Diagnostics) -> Vec<Token> {
     let mut tokens = Vec::new();
