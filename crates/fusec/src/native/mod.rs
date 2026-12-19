@@ -6,7 +6,6 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Component, Path};
-use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -2739,7 +2738,7 @@ fn extract_validation_fields(value: Option<&Value>) -> Vec<rt_error::ValidationF
     let Value::List(items) = value else {
         return out;
     };
-    for item in Arc::unwrap_or_clone(items) {
+    for item in items.to_vec() {
         let item = item.unboxed();
         let Value::Struct { fields, .. } = item else {
             continue;

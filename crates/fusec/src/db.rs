@@ -1,6 +1,5 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use rusqlite::types::{Value as SqlValue, ValueRef};
 use rusqlite::{Connection, Params, params_from_iter};
@@ -151,7 +150,7 @@ impl Query {
                     for item in items.iter() {
                         validate_param_value(item)?;
                     }
-                    Arc::unwrap_or_clone(items)
+                    items.to_vec()
                 }
                 _ => return Err("in expects a list value".to_string()),
             }

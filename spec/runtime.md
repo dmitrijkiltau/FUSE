@@ -651,6 +651,15 @@ See also: [Builtins and runtime subsystems](#builtins-and-runtime-subsystems), [
   `[+-]? ( [0-9]+ ('.' [0-9]*)? | '.' [0-9]+ ) ( [eE] [+-]? [0-9]+ )?` into the correctly rounded
   `Float`; `null` if `s` does not match
 - `list.len(xs: List<T>) -> Int` returns the element count in O(1)
+
+List cost notes (semantics are value semantics on both backends):
+
+- `xs + tail` and `xs = xs + tail` cost O(len(tail)) amortized, wherever `xs` is held: a local, a
+  record field (`st = St(toks=st.toks + [e])`, `st.toks = st.toks + [e]`), or a caller's argument.
+  Other holders of the old `xs` keep their elements.
+- A struct literal that holds a long `List<T>` does not re-validate the elements it has already
+  validated against `T`, so building such a record in a loop is linear.
+- `xs[i] = v` is O(1) only on the AST backend; on the native backend it copies the list.
 - `fs.read(path: String) -> String!fs.error` reads a whole file as UTF-8
 - `fs.write(path: String, contents: String) -> Unit!fs.error` creates or truncates a file
 - `process.exit(code: Int)` ends the process with `code`

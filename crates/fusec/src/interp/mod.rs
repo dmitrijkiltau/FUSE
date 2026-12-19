@@ -1,3 +1,6 @@
+mod list;
+pub use list::ListValue;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
@@ -54,7 +57,7 @@ pub enum Value {
     Html(HtmlNode),
     Null,
     /// Shared and copy-on-write: reading a variable or passing it to a function is O(1).
-    List(Arc<Vec<Value>>),
+    List(ListValue),
     Map(Arc<HashMap<String, Value>>),
     Boxed(Arc<Mutex<Value>>),
     Query(Query),
@@ -312,7 +315,7 @@ impl Value {
     }
 
     pub fn list(items: Vec<Value>) -> Self {
-        Value::List(Arc::new(items))
+        Value::List(ListValue::new(items))
     }
 
     pub fn to_string_value(&self) -> String {
@@ -566,7 +569,7 @@ fn extract_validation_fields(value: Option<&Value>) -> Vec<rt_error::ValidationF
     let Value::List(items) = value else {
         return out;
     };
-    for item in Arc::unwrap_or_clone(items) {
+    for item in items.to_vec() {
         let item = item.unboxed();
         let Value::Struct { fields, .. } = item else {
             continue;
@@ -1632,7 +1635,7 @@ impl Interpreter {
                         )));
                     }
                 };
-                for item in Arc::unwrap_or_clone(items) {
+                for item in items.to_vec() {
                     let mut bindings = HashMap::new();
                     if !self.match_pattern(&item, pat, &mut bindings)? {
                         return Err(ExecError::Runtime(
@@ -1958,7 +1961,7 @@ impl Interpreter {
                     }
                 };
                 let mut out = Vec::new();
-                for item in Arc::unwrap_or_clone(items) {
+                for item in items.to_vec() {
                     let mut bindings = HashMap::new();
                     if !self.match_pattern(&item, pat, &mut bindings)? {
                         return Err(ExecError::Runtime(
@@ -2637,7 +2640,7 @@ impl Interpreter {
                         }
                     }
                 } else {
-                    Arc::default()
+                    ListValue::default()
                 };
                 let db = self.db_mut()?;
                 db.exec_params(&sql, &params).map_err(ExecError::Runtime)?;
@@ -2700,7 +2703,7 @@ impl Interpreter {
                         }
                     }
                 } else {
-                    Arc::default()
+                    ListValue::default()
                 };
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
@@ -2731,7 +2734,7 @@ impl Interpreter {
                         }
                     }
                 } else {
-                    Arc::default()
+                    ListValue::default()
                 };
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
@@ -4742,7 +4745,7 @@ impl Interpreter {
     fn append_assign(&mut self, target: &Expr, name: &str, tail: &Expr) -> ExecResult<()> {
         let tail = self.eval_expr(tail)?.unboxed();
         if let (Some(Value::List(items)), Value::List(tail)) = (self.env.get_mut(name), &tail) {
-            Arc::make_mut(items).extend_from_slice(tail);
+            *items = items.appended(tail);
             return Ok(());
         }
         let current = self.resolve_ident(name)?.unboxed();
@@ -4873,7 +4876,7 @@ impl Interpreter {
                     if idx >= items.len() {
                         return Err(ExecError::Runtime("index out of bounds".to_string()));
                     }
-                    let items = Arc::make_mut(items);
+                    let items = items.make_mut();
                     if path.len() == 1 {
                         items[idx] = value;
                         Ok(())
@@ -4970,9 +4973,8 @@ impl Interpreter {
         let left = left.unboxed();
         let right = right.unboxed();
         match (left, right) {
-            (Value::List(mut a), Value::List(b)) => {
-                Arc::make_mut(&mut a).extend_from_slice(&b);
-                Ok(Value::List(a))
+            (Value::List(a), Value::List(b)) => {
+                Ok(Value::List(a.appended(&b)))
             }
             (Value::String(a), Value::String(b)) => Ok(Value::String(format!("{a}{b}"))),
             (Value::String(a), b) => Ok(Value::String(format!("{a}{}", b.to_string_value()))),

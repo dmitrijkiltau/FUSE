@@ -17,7 +17,7 @@ use cranelift_object::{ObjectBuilder, ObjectModule};
 
 use crate::ast::{BinaryOp, Expr, Literal, PatternKind, TypeRef, TypeRefKind};
 use crate::db::{DEFAULT_DB_POOL_SIZE, parse_db_pool_size, parse_db_pool_size_value};
-use crate::interp::{DYNAMIC_OPS, DynamicOp, HtmlNode, Interpreter, Value};
+use crate::interp::{DYNAMIC_OPS, DynamicOp, HtmlNode, Interpreter, ListValue, Value};
 use crate::ir::{CallKind, Const, Function, Instr, Program as IrProgram};
 use crate::native::value::{
     HeapValue, NativeHeap, NativeIterator, NativeList, NativeMap, NativeTag, NativeValue, TaskResultValue,
@@ -211,6 +211,7 @@ pub(crate) struct HostCalls {
     set_field: FuncId,
     make_enum: FuncId,
     match_enum: FuncId,
+    match_optional: FuncId,
     make_box: FuncId,
     write_through: FuncId,
     interp_string: FuncId,
@@ -362,6 +363,10 @@ impl JitRuntime {
         builder.symbol(
             "fuse_native_match_enum",
             fuse_native_match_enum as *const u8,
+        );
+        builder.symbol(
+            "fuse_native_match_optional",
+            fuse_native_match_optional as *const u8,
         );
         builder.symbol("fuse_native_make_box", fuse_native_make_box as *const u8);
         builder.symbol(
@@ -925,6 +930,22 @@ impl HostCalls {
             .declare_function("fuse_native_match_enum", Linkage::Import, &match_sig)
             .expect("declare match_enum hostcall");
 
+        let mut optional_sig = module.make_signature();
+        optional_sig.params.push(AbiParam::new(pointer_ty));
+        optional_sig.params.push(AbiParam::new(pointer_ty));
+        optional_sig.params.push(AbiParam::new(types::I64));
+        optional_sig.params.push(AbiParam::new(types::I64));
+        optional_sig.params.push(AbiParam::new(pointer_ty));
+        optional_sig.params.push(AbiParam::new(types::I64));
+        optional_sig.returns.push(AbiParam::new(types::I64));
+        let match_optional = module
+            .declare_function(
+                "fuse_native_match_optional",
+                Linkage::Import,
+                &optional_sig,
+            )
+            .expect("declare match_optional hostcall");
+
         let mut box_sig = module.make_signature();
         box_sig.params.push(AbiParam::new(pointer_ty));
         box_sig.params.push(AbiParam::new(pointer_ty));
@@ -1317,6 +1338,7 @@ impl HostCalls {
             set_field,
             make_enum,
             match_enum,
+            match_optional,
             make_box,
             write_through,
             interp_string,
@@ -1575,10 +1597,20 @@ fn native_value_matches(heap: &NativeHeap, value: NativeValue, ty: &TypeRef) -> 
             }
             ("List", [item_ty]) => match heap_value {
                 Some(HeapValue::List(list)) => {
-                    (0..list.len()).all(|idx| {
+                    // Skip the prefix already validated against this type (a list built by
+                    // appends is checked again by every struct literal that holds it).
+                    let memo_key = (list.len() > 32).then(|| format!("{item_ty:?}"));
+                    let start = memo_key.as_deref().map_or(0, |key| list.validated_len(key));
+                    let ok = (start..list.len()).all(|idx| {
                         list.get(idx)
                             .is_some_and(|item| native_value_matches(heap, item, item_ty))
-                    })
+                    });
+                    if ok {
+                        if let Some(key) = memo_key.as_deref() {
+                            list.mark_validated(key, list.len());
+                        }
+                    }
+                    ok
                 }
                 _ => false,
             },
@@ -2238,7 +2270,7 @@ extern "C" fn fuse_native_set_index(
                 if idx >= items.len() {
                     return builtin_runtime_error(out, heap, "index out of bounds");
                 }
-                Arc::make_mut(&mut items)[idx] = value_value;
+                items.make_mut()[idx] = value_value;
                 Value::List(items)
             }
             Value::Map(mut items) => {
@@ -2297,7 +2329,7 @@ extern "C" fn fuse_native_set_index(
             if idx >= items.len() {
                 return builtin_runtime_error(out, heap, "index out of bounds");
             }
-            Arc::make_mut(&mut items)[idx] = value_value;
+            items.make_mut()[idx] = value_value;
             Value::List(items)
         }
         Value::Map(mut items) => {
@@ -2363,6 +2395,41 @@ extern "C" fn fuse_native_set_field(
             return builtin_runtime_error(out, heap, "assignment target must be a struct field");
         }
     };
+    // Fast path: replace the field on a copy of the struct's field table without converting
+    // the new value (converting a long list is O(n), which made `st.xs = st.xs + [e]` quadratic).
+    let target = if base.tag == NativeTag::Heap {
+        match heap_ref.get(base.payload) {
+            Some(HeapValue::Boxed(inner)) => Some((true, *inner)),
+            Some(HeapValue::Struct { .. }) => Some((false, *base)),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    if let Some((boxed, struct_native)) = target {
+        let copy = if struct_native.tag == NativeTag::Heap {
+            match heap_ref.get(struct_native.payload) {
+                Some(HeapValue::Struct { name, fields }) => Some((name.clone(), fields.clone())),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some((name, mut fields)) = copy {
+            fields.insert(field_name, *value);
+            let updated = NativeValue::struct_value(name, fields, heap);
+            if boxed {
+                if let Some(HeapValue::Boxed(inner)) = heap.get_mut(base.payload) {
+                    *inner = updated;
+                }
+                *out = *base;
+            } else {
+                *out = updated;
+            }
+            return 0;
+        }
+    }
+
     let Some(value_value) = value.to_value(heap_ref) else {
         return builtin_runtime_error(out, heap, "assignment target must be a struct field");
     };
@@ -2473,6 +2540,61 @@ extern "C" fn fuse_native_make_enum(
         variant: variant.clone(),
         payload: items,
     })
+}
+
+/// `None` / `Some(p)` where a user enum also declares the variant: the value decides, as in the
+/// interpreter. A value of an enum that declares `variant` is matched as that enum's variant;
+/// anything else is an optional (`null` or a bare value). On a match, `out[0]` holds the payload
+/// (`Some(p)` binds the bare value itself when the value is not a user variant).
+#[unsafe(no_mangle)]
+extern "C" fn fuse_native_match_optional(
+    heap: *mut NativeHeap,
+    value: *const NativeValue,
+    variant_handle: u64,
+    enums_handle: u64,
+    out: *mut NativeValue,
+    nargs: u64,
+) -> u64 {
+    let Some(heap) = (unsafe { heap.as_ref() }) else {
+        return 0;
+    };
+    let Some(value) = (unsafe { value.as_ref() }) else {
+        return 0;
+    };
+    let (Some(HeapValue::String(variant)), Some(HeapValue::String(enums))) =
+        (heap.get(variant_handle), heap.get(enums_handle))
+    else {
+        return 0;
+    };
+    if value.tag == NativeTag::Heap {
+        if let Some(HeapValue::Enum {
+            name,
+            variant: actual,
+            payload,
+        }) = heap.get(value.payload)
+        {
+            if enums.split('\n').any(|declared| declared == name) {
+                if actual != variant || payload.len() != nargs as usize {
+                    return 0;
+                }
+                if let (Some(first), Some(out)) = (payload.first(), unsafe { out.as_mut() }) {
+                    *out = *first;
+                }
+                return 1;
+            }
+        }
+    }
+    let is_null = value.tag == NativeTag::Null;
+    match (variant.as_str(), nargs) {
+        ("None", 0) => u64::from(is_null),
+        ("Some", 1) if !is_null => {
+            if let Some(out) = unsafe { out.as_mut() } {
+                *out = *value;
+            }
+            1
+        }
+        _ => 0,
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -2852,7 +2974,7 @@ extern "C" fn fuse_native_iter_init(
         }
     };
     let mut native_values = Vec::with_capacity(iter_values.len());
-    for item in Arc::unwrap_or_clone(iter_values) {
+    for item in iter_values.to_vec() {
         let Some(native) = NativeValue::from_value(&item, heap) else {
             return builtin_runtime_error(out, heap, "iterator value unsupported");
         };
@@ -3166,9 +3288,8 @@ extern "C" fn fuse_native_add(
     let left = left.unboxed();
     let right = right.unboxed();
     let value = match (left, right) {
-        (Value::List(mut a), Value::List(b)) => {
-            Arc::make_mut(&mut a).extend_from_slice(&b);
-            Value::List(a)
+        (Value::List(a), Value::List(b)) => {
+            Value::List(a.appended(&b))
         }
         (Value::String(a), Value::String(b)) => Value::String(format!("{a}{b}")),
         (Value::String(a), b) => Value::String(format!("{a}{}", b.to_string_value())),
@@ -4891,12 +5012,12 @@ extern "C" fn fuse_native_html_node(
     let children = match children_value {
         Value::List(items) => {
             let mut children = Vec::with_capacity(items.len());
-            for item in Arc::unwrap_or_clone(items) {
+            for item in items.to_vec() {
                 match item {
                     Value::Html(node) => children.push(node),
                     Value::String(text) => children.push(HtmlNode::Text(text)),
                     Value::List(subitems) => {
-                        for subitem in Arc::unwrap_or_clone(subitems) {
+                        for subitem in subitems.to_vec() {
                             match subitem {
                                 Value::Html(node) => children.push(node),
                                 Value::String(text) => children.push(HtmlNode::Text(text)),
@@ -5121,7 +5242,7 @@ extern "C" fn fuse_native_db_exec(
             _ => return builtin_runtime_error(out, heap, "db.exec params must be a list"),
         }
     } else {
-        Arc::default()
+        ListValue::default()
     };
     let pool_size = match db_pool_size(heap) {
         Ok(size) => size,
@@ -5181,7 +5302,7 @@ extern "C" fn fuse_native_db_query(
             _ => return builtin_runtime_error(out, heap, "db.query params must be a list"),
         }
     } else {
-        Arc::default()
+        ListValue::default()
     };
     let pool_size = match db_pool_size(heap) {
         Ok(size) => size,
@@ -5247,7 +5368,7 @@ extern "C" fn fuse_native_db_one(
             _ => return builtin_runtime_error(out, heap, "db.one params must be a list"),
         }
     } else {
-        Arc::default()
+        ListValue::default()
     };
     let pool_size = match db_pool_size(heap) {
         Ok(size) => size,
@@ -5432,7 +5553,7 @@ extern "C" fn fuse_native_query_select(
         return builtin_runtime_error(out, heap, "query.select expects a list of strings");
     };
     let mut columns = Vec::with_capacity(items.len());
-    for item in Arc::unwrap_or_clone(items) {
+    for item in items.to_vec() {
         match item {
             Value::String(text) => columns.push(text),
             _ => {
@@ -6798,12 +6919,101 @@ fn compile_function<M: Module>(
                     }
                     .filter(|(name, args)| {
                         matches!((*name, args.len()), ("None", 0) | ("Some", 0 | 1))
-                            && !program
-                                .enums
-                                .values()
-                                .any(|decl| decl.variants.iter().any(|v| v.name == *name))
                     });
+                    // The enums that declare the name; non-empty means the value decides.
+                    let declaring: Vec<&str> = optional
+                        .map(|(name, _)| {
+                            program
+                                .enums
+                                .iter()
+                                .filter(|(_, decl)| decl.variants.iter().any(|v| v.name == name))
+                                .map(|(enum_name, _)| enum_name.as_str())
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     match &pat.kind {
+                        _ if optional.is_some() && !declaring.is_empty() => {
+                            let (name, args) = optional?;
+                            let ok_idx = *block_for_start.get(&(ip + 1))?;
+                            let fail_idx = *block_for_start.get(jump)?;
+                            let fail_args = coerce_stack_args(
+                                &mut builder,
+                                pointer_ty,
+                                &stack,
+                                entry_stacks.get(fail_idx)?,
+                            )?;
+                            let ok_args = coerce_stack_args(
+                                &mut builder,
+                                pointer_ty,
+                                &stack,
+                                entry_stacks.get(ok_idx)?,
+                            )?;
+                            let value = StackValue {
+                                value: builder.use_var(local_var),
+                                kind: local_kind,
+                            };
+                            let value_ptr = ensure_value_ptr(&mut builder, pointer_ty, value)?;
+                            let variant_handle =
+                                NativeValue::intern_string(name.to_string(), heap).payload;
+                            let enums_handle =
+                                NativeValue::intern_string(declaring.join("\n"), heap).payload;
+                            let out_slot = builder.create_sized_stack_slot(StackSlotData::new(
+                                StackSlotKind::ExplicitSlot,
+                                NATIVE_VALUE_SIZE as u32,
+                                NATIVE_VALUE_ALIGN_SHIFT,
+                            ));
+                            let out_ptr = builder.ins().stack_addr(pointer_ty, out_slot, 0);
+                            let variant_val =
+                                builder.ins().iconst(types::I64, variant_handle as i64);
+                            let enums_val = builder.ins().iconst(types::I64, enums_handle as i64);
+                            let nargs_val = builder.ins().iconst(types::I64, args.len() as i64);
+                            let func_ref = module
+                                .declare_func_in_func(hostcalls.match_optional, builder.func);
+                            let call = builder.ins().call(
+                                func_ref,
+                                &[heap_ptr, value_ptr, variant_val, enums_val, out_ptr, nargs_val],
+                            );
+                            let matched = builder.inst_results(call)[0];
+                            let is_match = builder.ins().icmp_imm(IntCC::NotEqual, matched, 0);
+                            let bind_block = builder.create_block();
+                            builder.ins().brif(
+                                is_match,
+                                bind_block,
+                                &[],
+                                blocks[fail_idx],
+                                &fail_args,
+                            );
+                            builder.switch_to_block(bind_block);
+                            if let [inner] = args {
+                                match &inner.kind {
+                                    PatternKind::Wildcard => {}
+                                    PatternKind::Ident(ident)
+                                        if binding_map.contains_key(ident.name.as_str()) =>
+                                    {
+                                        let bind_slot = *binding_map.get(ident.name.as_str())?;
+                                        if *local_types.get(bind_slot)? != JitType::Value {
+                                            jit_fail!(
+                                                func,
+                                                Some(ip),
+                                                Some(&func.code[ip]),
+                                                "match binding type mismatch"
+                                            );
+                                        }
+                                        let dst_ptr = builder.use_var(*locals.get(bind_slot)?);
+                                        copy_native_value(&mut builder, out_ptr, dst_ptr);
+                                    }
+                                    _ => jit_fail!(
+                                        func,
+                                        Some(ip),
+                                        Some(&func.code[ip]),
+                                        "unsupported match arg"
+                                    ),
+                                }
+                            }
+                            builder.ins().jump(blocks[ok_idx], &ok_args);
+                            terminated = true;
+                            break;
+                        }
                         _ if optional.is_some() => {
                             let (name, args) = optional?;
                             let ok_idx = *block_for_start.get(&(ip + 1))?;

@@ -39,6 +39,15 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- A list held in a record field no longer makes appends quadratic (F10, RFC 0017 section 8):
+  `st = St(toks=st.toks + [e])` and `st.toks = st.toks + [e]` are amortized O(1) on both backends
+  (8,000 appends: 7.3 s to 0.04 s on AST, 0.2 s to 0.03 s on native; 200,000 appends take under a
+  second). AST lists are now views over a shared append-only buffer, as native lists already were,
+  and a struct literal skips list elements it has already validated. Native field assignment no
+  longer converts the whole struct. Semantics are unchanged.
+- Native `match` on `None` / `Some` no longer fails with `match on non-enum` in a program that
+  declares a user variant of that name; the value decides, as on the AST backend.
+
 - Native backend: `+`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `-`, `*`, `and`, `or`, `!` and conditions
   on Ints, Bools and plain strings of statically unknown type are evaluated without converting the
   operands to `Value`s, and struct literals allocate their field map once. A FUSE lexer run over a

@@ -1690,6 +1690,104 @@ app "p":
     assert_parity_stdout("user_none_some", program, &[], "none\nsome 3\n");
 }
 
+/// A program that declares `None`/`Some` variants can still match them on an optional value: the
+/// value decides, on both backends (the native backend used to decide by name program-wide).
+#[test]
+fn parity_user_none_some_variants_alongside_optionals() {
+    let program = r#"
+enum Tok:
+  None
+  Some(Int)
+
+enum Plain:
+  A
+  B
+
+fn opt(x: Int?) -> String:
+  match x:
+    Some(v) -> "some ${v}"
+    None -> "none"
+
+fn opt_plain(x: Plain?) -> String:
+  match x:
+    Some(_) -> "has"
+    None -> "empty"
+
+fn tok(t: Tok) -> String:
+  match t:
+    Some(n) -> "tok some ${n}"
+    None -> "tok none"
+
+fn tok_opt(t: Tok?) -> String:
+  match t:
+    Some(_) -> "has"
+    None -> "empty"
+
+app "p":
+  print(opt(5))
+  print(opt(null))
+  print(opt_plain(Plain.A))
+  print(opt_plain(null))
+  print(tok(Tok.Some(3)))
+  print(tok(Tok.None))
+  print(tok_opt(Tok.None))
+  print(tok_opt(Tok.Some(1)))
+  print(tok_opt(null))
+"#;
+    assert_parity_stdout(
+        "user_none_some_optionals",
+        program,
+        &[],
+        "some 5\nnone\nhas\nempty\ntok some 3\ntok none\nempty\nhas\nempty\n",
+    );
+}
+
+/// Lists are values: extending one never changes another list that shares its storage, whether
+/// it is held by a variable, a record field or a caller (F10).
+#[test]
+fn parity_list_appends_keep_value_semantics() {
+    let program = r#"
+type St:
+  toks: List<Int>
+  n: Int
+
+fn extend(xs: List<Int>) -> List<Int>:
+  return xs + [99]
+
+app "p":
+  let a = [1, 2]
+  let b = a + [3]
+  let c = a + [4]
+  let d = b + [5]
+  print("${a} ${b} ${c} ${d}")
+  print("${extend(a)} ${extend(a)} ${a}")
+  var st = St(toks=[1], n=0)
+  let old = st
+  st = St(toks=st.toks + [2], n=1)
+  st.toks = st.toks + [3]
+  let again = old.toks + [7]
+  print("${old.toks} ${st.toks} ${again} ${list.len(st.toks)}")
+  var xs = [1, 2, 3]
+  let ys = xs
+  xs[0] = 9
+  xs = xs + [4]
+  print("${xs} ${ys} ${ys + xs}")
+  var big = []
+  var i = 0
+  while i < 100:
+    big = big + [i]
+    st = St(toks=st.toks + [i], n=i)
+    i = i + 1
+  print("${list.len(big)} ${list.len(st.toks)} ${st.toks[102]}")
+"#;
+    assert_parity_stdout(
+        "list_append_value_semantics",
+        program,
+        &[],
+        "[1, 2] [1, 2, 3] [1, 2, 4] [1, 2, 3, 5]\n[1, 2, 99] [1, 2, 99] [1, 2]\n[1] [1, 2, 3] [1, 7] 3\n[9, 2, 3, 4] [1, 2, 3] [1, 2, 3, 9, 2, 3, 4]\n100 103 99\n",
+    );
+}
+
 /// Reading one entry of a map or list must not copy it (finding F13); the semantics are unchanged:
 /// a missing key is `null`, `?[` tolerates `null`, and copies keep value semantics.
 #[test]

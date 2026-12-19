@@ -48,6 +48,9 @@ pub enum HeapValue {
 #[derive(Clone, Debug)]
 pub struct NativeList {
     items: Rc<RefCell<Vec<NativeValue>>>,
+    /// `(type key, n)`: the first `n` items passed runtime validation against that type.
+    /// Items never change once written, so it holds for every view of the buffer.
+    validated: Rc<RefCell<Vec<(String, usize)>>>,
     len: usize,
 }
 
@@ -56,7 +59,31 @@ impl NativeList {
         let len = items.len();
         Self {
             items: Rc::new(RefCell::new(items)),
+            validated: Rc::new(RefCell::new(Vec::new())),
             len,
+        }
+    }
+
+    /// How many leading items of this view are known to satisfy the type named `key`.
+    pub fn validated_len(&self, key: &str) -> usize {
+        self.validated
+            .borrow()
+            .iter()
+            .find(|(k, _)| k == key)
+            .map_or(0, |(_, n)| (*n).min(self.len))
+    }
+
+    /// Records that the first `n` items satisfy the type named `key`.
+    pub fn mark_validated(&self, key: &str, n: usize) {
+        let mut memo = self.validated.borrow_mut();
+        match memo.iter_mut().find(|(k, _)| k == key) {
+            Some((_, known)) => *known = (*known).max(n),
+            None => {
+                if memo.len() >= 4 {
+                    memo.remove(0);
+                }
+                memo.push((key.to_string(), n));
+            }
         }
     }
 
@@ -92,6 +119,7 @@ impl NativeList {
                 items.extend_from_slice(tail);
                 return Self {
                     items: Rc::clone(&self.items),
+                    validated: Rc::clone(&self.validated),
                     len,
                 };
             }
@@ -99,7 +127,15 @@ impl NativeList {
         let mut items = Vec::with_capacity(len);
         items.extend_from_slice(&self.items.borrow()[..self.len]);
         items.extend_from_slice(tail);
-        Self::new(items)
+        let list = Self::new(items);
+        // The copied prefix is the same items, so what was validated stays validated.
+        *list.validated.borrow_mut() = self
+            .validated
+            .borrow()
+            .iter()
+            .map(|(key, n)| (key.clone(), (*n).min(self.len)))
+            .collect();
+        list
     }
 }
 

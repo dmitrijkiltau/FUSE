@@ -23,8 +23,7 @@ These tests define language/runtime behavior expected to remain stable:
 - `bootstrap_lexer_parity.rs` - FUSE lexer (`crates/fusec/src/lexer.fuse`, driver in `bootstrap/lexer/`) equals `lexer.rs` token by token
   (RFC 0017): levels 1-2, level 3 mutants (`--ignored`), `q01`..`q15` pins of `lexer.rs` quirks;
   AOT level 1 is `crates/fuse/tests/bootstrap_lexer_aot.rs`; `scripts/bootstrap_lexer_check.sh`
-- `list_in_record_scaling.rs` - `#[ignore]`d reproducer for F10 (quadratic list append through a
-  record field)
+- `list_in_record_scaling.rs` - F10: list appends through a record field stay linear (AST, native)
 
 ## Feature-to-test matrix
 

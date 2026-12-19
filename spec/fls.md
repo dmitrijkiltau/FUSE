@@ -454,6 +454,9 @@ Reserved namespace:
 - `x?[idx]` accepts a `List` or `Map`, optional or not, and has the optional element type. It is
   `null` when `x` is `null`, when `idx` is out of range for a list, or when a map has no such key.
 - `Some` / `None` are valid match patterns.
+- If a user enum declares a variant named `Some` or `None`, the value decides: a value of an enum
+  that declares the variant is matched as that enum's variant, and any other value (`null` or a
+  bare `T` of `T?`) is matched as an optional. Both backends behave this way.
 
 ### Results (`T!` / `T!E`)
 

@@ -1,16 +1,14 @@
-//! F10 (RFC 0017 section 8): appending to a list that is stored in a record is quadratic, because
-//! the record keeps a second reference and the next `+` copies the whole list. This is an
-//! expected failure kept visible: it blocks a FUSE parser (state in records), not the lexer
-//! (which keeps its lists in locals). Run with `--ignored`; remove the `#[ignore]` when fixed.
+//! F10 (RFC 0017 section 8, fixed in 1.4.0): appending to a list that is stored in a record
+//! stays linear on both backends, for a record rebuilt each step and for a field assignment.
 
 use std::fs;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const ELEMENTS: u32 = 8000;
+const ELEMENTS: u32 = 20000;
 const BUDGET: Duration = Duration::from_secs(5);
 
-const PROGRAM: &str = r#"
+const REBUILD: &str = r#"
 type St:
   toks: List<Int>
   n: Int
@@ -18,19 +16,38 @@ type St:
 app "p":
   var st = St(toks=[], n=0)
   var i = 0
-  while i < 8000:
+  while i < 20000:
     st = St(toks=st.toks + [i], n=st.n + 1)
     i = i + 1
   print(list.len(st.toks))
 "#;
 
+const ASSIGN: &str = r#"
+type St:
+  toks: List<Int>
+  n: Int
+
+app "p":
+  var st = St(toks=[], n=0)
+  var i = 0
+  while i < 20000:
+    st.toks = st.toks + [i]
+    i = i + 1
+  print(list.len(st.toks))
+"#;
+
 #[test]
-#[ignore = "F10: quadratic list append through a record field (RFC 0017 section 8)"]
 fn list_in_record_append_scales() {
-    let dir = std::env::temp_dir().join(format!("fuse_f10_{}", std::process::id()));
+    for (name, program) in [("rebuild", REBUILD), ("assign", ASSIGN)] {
+        check(name, program);
+    }
+}
+
+fn check(name: &str, program: &str) {
+    let dir = std::env::temp_dir().join(format!("fuse_f10_{}_{name}", std::process::id()));
     fs::create_dir_all(&dir).expect("create dir");
     let entry = dir.join("main.fuse");
-    fs::write(&entry, PROGRAM).expect("write program");
+    fs::write(&entry, program).expect("write program");
     for backend in ["ast", "native"] {
         let start = Instant::now();
         let mut child = Command::new(env!("CARGO_BIN_EXE_fusec"))
@@ -55,7 +72,7 @@ fn list_in_record_append_scales() {
         let elapsed = start.elapsed();
         assert!(
             finished && elapsed <= BUDGET,
-            "{backend}: {ELEMENTS} appends through a record field took {elapsed:?} (budget {BUDGET:?})"
+            "{name} {backend}: {ELEMENTS} appends through a record field took {elapsed:?} (budget {BUDGET:?})"
         );
     }
     let _ = fs::remove_dir_all(&dir);

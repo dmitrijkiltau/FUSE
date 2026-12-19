@@ -265,7 +265,7 @@ token, tokens in a local list): this is the cost floor of the real lexer.
 | all 66 checked-in files, 76,725 chars, 36,756 tokens | 1.22 s, 132 MB | 1.05 s, 156 MB |
 | one 20,000-char string literal built by `word = word + ch` | 0.25 s, 22 MB | 0.44 s, 258 MB |
 
-**F10 (finding, not fixed here).** The same scan written with the state in a record
+**F10 (finding; fixed in 1.4.0, see the decision log).** The same scan written with the state in a record
 (`st = St(i=…, toks=st.toks + [t])`), the natural style for a parser, is quadratic on both
 backends:
 
@@ -456,8 +456,7 @@ FUSE lexer lexes its own source identically; the section 8 budget holds.
 
 1. Is Q1 (Unicode whitespace between tokens) intended, or an accident of `char::is_whitespace`?
    The port reproduces it regardless; maintainers may restrict it later in both lexers at once.
-2. F10: fix in the runtime (unique-ownership append through records) or give FUSE an explicit
-   builder type? Needed before a parser port; deliberately not decided here.
+2. ~~F10~~ Decided: fixed in the runtime, no new language surface (decision log).
 3. Which integration path for section 9 point 1? Moved to RFC 0018.
 
 ## Decision log
@@ -481,3 +480,8 @@ FUSE lexer lexes its own source identically; the section 8 budget holds.
   Remaining planned tests added (namespace collisions, LSP completion and signature help for
   `text.to_int`/`text.to_float`). Full gate green on AST, native and AOT
 - 2026-12-17: Implemented
+- 2026-12-19: F10 fixed in the runtime. AST lists are views over a shared append-only buffer (as
+  native lists already were), a struct literal skips list elements already validated against the
+  field type, and native field assignment no longer converts the whole struct. An explicit builder
+  type was rejected: the record style stays the natural one for a parser. `list_in_record_scaling`
+  is no longer `#[ignore]`d.

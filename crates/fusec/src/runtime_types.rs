@@ -227,6 +227,10 @@ pub(crate) fn parse_env_value<H: RuntimeTypeHost>(
     }
 }
 
+/// Lists up to this long are validated in full every time; longer ones remember the prefix
+/// that already passed.
+const LIST_MEMO_MIN: usize = 32;
+
 pub(crate) fn validate_value<H: RuntimeTypeHost>(
     host: &mut H,
     value: &Value,
@@ -293,9 +297,16 @@ pub(crate) fn validate_value<H: RuntimeTypeHost>(
                 }
                 match value {
                     Value::List(items) => {
-                        for (idx, item) in items.iter().enumerate() {
+                        // A list built by appends is re-validated on every struct literal that
+                        // holds it; elements already validated against this type are skipped.
+                        let memo_key = (items.len() > LIST_MEMO_MIN).then(|| format!("{:?}", args[0]));
+                        let start = memo_key.as_deref().map_or(0, |key| items.validated_len(key));
+                        for (idx, item) in items.iter().enumerate().skip(start) {
                             let item_path = format!("{path}[{idx}]");
                             validate_value(host, item, &args[0], &item_path)?;
+                        }
+                        if let Some(key) = memo_key.as_deref() {
+                            items.mark_validated(key, items.len());
                         }
                         Ok(())
                     }
