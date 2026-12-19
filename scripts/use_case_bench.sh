@@ -251,7 +251,10 @@ run_single_iteration() {
   SERVER_PID=""
   BENCH_REFERENCE_MANIFEST="$TMP_DIR/reference-service"
   mkdir -p "$BENCH_REFERENCE_MANIFEST"
-  cp -R "$REFERENCE_SERVICE_DIR/." "$BENCH_REFERENCE_MANIFEST"
+  # Copy sources only: git-ignored build state (.fuse/, build/, *.db) would make the
+  # "cold" check warm locally, while CI checkouts never have it.
+  tar -C "$REFERENCE_SERVICE_DIR" --exclude=./.fuse --exclude=./build --exclude=./reference-service.db -cf - . \
+    | tar -C "$BENCH_REFERENCE_MANIFEST" -xf -
 
   echo "Running CLI workload metrics..."
   measure_cmd_ms cli_check_ms "$ROOT/scripts/fuse" check "$ROOT/examples/project_demo.fuse"
