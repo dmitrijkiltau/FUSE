@@ -169,6 +169,24 @@ Comparison behavior is shared across AST/native backends:
 - `<`, `<=`, `>`, `>=` support numeric pairs (`Int`, `Float`) only.
 - unsupported comparison operand pairs produce runtime errors.
 
+Boolean operators short-circuit on both backends:
+
+- `a and b` evaluates `b` only when `a` is `true`; otherwise the result is `false` and `b` is not
+  evaluated.
+- `a or b` evaluates `b` only when `a` is `false`; otherwise the result is `true` and `b` is not
+  evaluated.
+- side effects and runtime errors in a skipped operand do not occur.
+
+Integer arithmetic (`Int` is a signed 64-bit integer) is identical on AST and native backends, in
+debug and release builds:
+
+- `+`, `-`, `*` and unary `-` wrap on overflow (two's complement): `9223372036854775807 + 1` is
+  `-9223372036854775808`.
+- `/` truncates toward zero and `%` takes the sign of the left operand.
+- `i64::MIN / -1` wraps to `i64::MIN`; `i64::MIN % -1` is `0`.
+- `/` or `%` with a zero divisor raises the runtime error `integer division by zero`; it is not a
+  crash. `Float` division by zero follows IEEE 754 (`inf`/`nan`) and is unchanged.
+
 ## String runtime behavior
 
 - both `"..."` and `"""..."""` literals evaluate to `String` values.
@@ -623,6 +641,54 @@ See also: [Builtins and runtime subsystems](#builtins-and-runtime-subsystems), [
 - `crypto.hmac(algo: String, key: Bytes, data: Bytes) -> Bytes` supports `sha256` / `sha512`
 - `crypto.random_bytes(n: Int) -> Bytes` returns cryptographically secure random bytes
 - `crypto.constant_time_eq(a: Bytes, b: Bytes) -> Bool` compares bytes in constant-time form
+- `text.len(s: String) -> Int` returns the number of Unicode scalar values
+- `text.byte_len(s: String) -> Int` returns the length in UTF-8 bytes
+- `text.chars(s: String) -> List<String>` returns one string per scalar value
+- `text.slice(s: String, start: Int, count: Int) -> String` returns `count` scalar values from `start`
+- `text.to_int(s: String) -> Int?` parses `[+-]?[0-9]+` into an `Int`; `null` if `s` does not match
+  or the value does not fit `i64`
+- `text.to_float(s: String) -> Float?` parses
+  `[+-]? ( [0-9]+ ('.' [0-9]*)? | '.' [0-9]+ ) ( [eE] [+-]? [0-9]+ )?` into the correctly rounded
+  `Float`; `null` if `s` does not match
+- `list.len(xs: List<T>) -> Int` returns the element count in O(1)
+
+List cost notes (semantics are value semantics on both backends):
+
+- `xs + tail` and `xs = xs + tail` cost O(len(tail)) amortized, wherever `xs` is held: a local, a
+  record field (`st = St(toks=st.toks + [e])`, `st.toks = st.toks + [e]`), or a caller's argument.
+  Other holders of the old `xs` keep their elements.
+- A struct literal that holds a long `List<T>` does not re-validate the elements it has already
+  validated against `T`, so building such a record in a loop is linear.
+- `xs[i] = v` is O(1) on both backends when `xs` is the newest version; other holders of the old
+  `xs` keep their elements (reading an old version costs one step per later assignment).
+- `fs.read(path: String) -> String!fs.error` reads a whole file as UTF-8
+- `fs.write(path: String, contents: String) -> Unit!fs.error` creates or truncates a file
+- `process.exit(code: Int)` ends the process with `code`
+
+Text notes:
+
+- positions and counts are Unicode scalar values, not bytes or grapheme clusters
+- `text.to_int` / `text.to_float` are pure (no capability) and strict: no whitespace, no
+  underscores, no empty string, no `inf`/`infinity`/`nan` (any case). Leading zeros are allowed.
+  A magnitude beyond `f64` gives `±inf` as IEEE rounding does. Failure is `null`, so
+  `text.to_int(s) ?? 0` is the usual form
+- `text.slice` requires `start >= 0`, `count >= 0`, and `start + count <= text.len(s)`; otherwise it
+  raises a runtime error (`runtime_range_error`)
+
+File system notes:
+
+- paths go to the operating system unchanged and resolve against the process working directory,
+  not the package root; there is no sandbox
+- `fs.write` requires the parent directory to exist and is not atomic
+- `fs.error` fields: `code: String`, `message: String`, `path: String`
+- codes: `not_found`, `permission_denied`, `is_directory`, `invalid_utf8`, `invalid_path`,
+  `io_error`
+
+Process exit notes:
+
+- stdout and stderr are flushed, then the process terminates; no further code runs
+- `code` must be in `0..255`; otherwise a runtime error (`runtime_range_error`) is raised instead
+- the CLI and AOT binaries pass `code` through as the process exit status
 
 `input` behavior notes:
 
@@ -714,6 +780,7 @@ fallback behavior.
 - `http.request/get/post` calls require `requires network`
 - `time.*` calls require `requires time`
 - `crypto.*` calls require `requires crypto`
+- `fs.*` calls require `requires fs`
 - `std:htmx` helpers require `requires network`
 - calls to imported module functions require the caller to declare the callee module's capabilities
 - calls to imported components require the caller to declare the callee component module's capabilities
@@ -968,6 +1035,8 @@ use boxed state.
 - `list[idx]` reads list element; `idx` must be in-bounds `Int`
 - out-of-bounds list access raises runtime error
 - `map[key]` reads map element; missing key yields `null`
+- `list?[idx]` yields `null` when `idx` is out of range (negative included), and `x?[idx]` yields
+  `null` when `x` is `null`
 
 Assignment targets allow:
 

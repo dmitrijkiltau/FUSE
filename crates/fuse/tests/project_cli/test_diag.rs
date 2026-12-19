@@ -186,9 +186,18 @@ fn unknown_command_emits_coded_cli_message_in_json_mode() {
         .expect("run fuse bad-command --diagnostics json");
     assert!(!output.status.success(), "command unexpectedly succeeded");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("\"kind\":\"cli_message\""), "stderr: {stderr}");
-    assert!(stderr.contains("\"code\":\"wrapper_unknown_command\""), "stderr: {stderr}");
-    assert!(stderr.contains("unknown command: bad-command"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("\"kind\":\"cli_message\""),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("\"code\":\"wrapper_unknown_command\""),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("unknown command: bad-command"),
+        "stderr: {stderr}"
+    );
 }
 
 #[test]
@@ -218,9 +227,18 @@ app "Demo":
         .expect("run fuse run with bogus backend");
     assert!(!output.status.success(), "command unexpectedly succeeded");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("\"kind\":\"cli_message\""), "stderr: {stderr}");
-    assert!(stderr.contains("\"code\":\"wrapper_unknown_backend\""), "stderr: {stderr}");
-    assert!(stderr.contains("unknown backend: bogus"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("\"kind\":\"cli_message\""),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("\"code\":\"wrapper_unknown_backend\""),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("unknown backend: bogus"),
+        "stderr: {stderr}"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -238,9 +256,18 @@ fn deps_missing_subcommand_emits_coded_cli_message_in_json_mode() {
         .expect("run fuse deps --diagnostics json");
     assert!(!output.status.success(), "command unexpectedly succeeded");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("\"kind\":\"cli_message\""), "stderr: {stderr}");
-    assert!(stderr.contains("\"code\":\"wrapper_missing_subcommand\""), "stderr: {stderr}");
-    assert!(stderr.contains("missing deps subcommand"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("\"kind\":\"cli_message\""),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("\"code\":\"wrapper_missing_subcommand\""),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("missing deps subcommand"),
+        "stderr: {stderr}"
+    );
 }
 
 #[test]
@@ -608,7 +635,10 @@ app "Demo":
             "backend={backend} stderr: {stderr}"
         );
         assert!(stderr.contains("index out of bounds"), "stderr: {stderr}");
-        assert!(stderr.contains("\"message\":\"failed\""), "stderr: {stderr}");
+        assert!(
+            stderr.contains("\"message\":\"failed\""),
+            "stderr: {stderr}"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

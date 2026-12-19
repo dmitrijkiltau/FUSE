@@ -8,6 +8,9 @@ on:
     branches:
       - main
   workflow_dispatch:
+  # Keeps a Rust cache on main that pull requests can restore (GitHub evicts after 7 idle days).
+  schedule:
+    - cron: "0 4 * * 1,4"
 
 permissions:
   contents: read
@@ -24,26 +27,29 @@ jobs:
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 4
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
 
       - name: Cache Rust artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       - name: Run reliability repeat gate
-        run: ./scripts/reliability_repeat.sh --iterations 2
+        run: ./scripts/reliability_repeat.sh -q --iterations 2
 
       - name: Upload benchmark trend artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: benchmark-trend-${{ github.run_id }}-${{ github.run_attempt }}
           path: |

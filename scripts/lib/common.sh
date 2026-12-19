@@ -5,8 +5,23 @@ fuse_repo_root() {
   (cd "$(dirname "$script_path")/.." && pwd)
 }
 
+# Quiet mode: FUSE_QUIET=1 or --quiet/-q. Suppresses passing cargo output (see
+# cargo_env.sh) and the blank line before each step; failures print in full.
+fuse_parse_quiet() {
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --quiet|-q) export FUSE_QUIET=1 ;;
+    esac
+  done
+}
+
 step() {
-  printf "\n[%s] %s\n" "$1" "$2"
+  if [[ "${FUSE_QUIET:-0}" == "1" ]]; then
+    printf "[%s] %s\n" "$1" "$2"
+  else
+    printf "\n[%s] %s\n" "$1" "$2"
+  fi
 }
 
 clear_fuse_cache_dirs() {

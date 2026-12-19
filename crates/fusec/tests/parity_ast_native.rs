@@ -11,9 +11,8 @@ use fuse_rt::json;
 mod support;
 use support::http::{
     DelayedHttpExchange, ScriptedHttpExchange, send_http_request_status_body_with_retry,
+    spawn_delayed_http_server, spawn_handshake_only_https_server, spawn_scripted_http_server,
     spawn_scripted_https_server,
-    spawn_delayed_http_server,
-    spawn_handshake_only_https_server, spawn_scripted_http_server,
 };
 use support::net::{find_free_port, skip_if_loopback_unavailable};
 
@@ -927,7 +926,10 @@ app "demo":
         let output = run_temp_program(
             backend,
             program,
-            &[("UPSTREAM_GET", upstream_get.as_str()), ("UPSTREAM_POST", upstream_post.as_str())],
+            &[
+                ("UPSTREAM_GET", upstream_get.as_str()),
+                ("UPSTREAM_POST", upstream_post.as_str()),
+            ],
         );
         assert!(
             output.status.success(),
@@ -995,12 +997,17 @@ app "demo":
             String::from_utf8_lossy(&output.stderr)
         );
         server.join().expect("join scripted upstream server");
-        tls_server.join().expect("join scripted upstream tls server");
+        tls_server
+            .join()
+            .expect("join scripted upstream tls server");
         outputs.push(String::from_utf8_lossy(&output.stdout).to_string());
     }
 
     assert_eq!(outputs[0], outputs[1]);
-    assert_eq!(outputs[0], "STATUS:http_status:404:missing\nTLS:tls_error\n");
+    assert_eq!(
+        outputs[0],
+        "STATUS:http_status:404:missing\nTLS:tls_error\n"
+    );
 }
 
 #[test]
@@ -1046,7 +1053,9 @@ app "demo":
             "{backend} stderr: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        tls_server.join().expect("join scripted upstream tls server");
+        tls_server
+            .join()
+            .expect("join scripted upstream tls server");
         outputs.push(String::from_utf8_lossy(&output.stdout).to_string());
     }
 
@@ -1081,7 +1090,9 @@ app "demo":
             "{backend} stderr: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        tls_server.join().expect("join scripted upstream tls server");
+        tls_server
+            .join()
+            .expect("join scripted upstream tls server");
         outputs.push(String::from_utf8_lossy(&output.stdout).to_string());
     }
 
@@ -1089,8 +1100,16 @@ app "demo":
         normalize_tls_output_port(&outputs[0]),
         normalize_tls_output_port(&outputs[1])
     );
-    assert!(outputs[0].starts_with("TLS:tls_error:get https://127.0.0.1:"), "stdout: {}", outputs[0]);
-    assert!(outputs[0].contains("TLS handshake failed:"), "stdout: {}", outputs[0]);
+    assert!(
+        outputs[0].starts_with("TLS:tls_error:get https://127.0.0.1:"),
+        "stdout: {}",
+        outputs[0]
+    );
+    assert!(
+        outputs[0].contains("TLS handshake failed:"),
+        "stdout: {}",
+        outputs[0]
+    );
 }
 
 #[test]
@@ -1109,9 +1128,20 @@ app "demo":
 
     let ast = run_temp_program("ast", program, &[]);
     let native = run_temp_program("native", program, &[]);
-    assert!(ast.status.success(), "ast stderr: {}", String::from_utf8_lossy(&ast.stderr));
-    assert!(native.status.success(), "native stderr: {}", String::from_utf8_lossy(&native.stderr));
-    assert_eq!(String::from_utf8_lossy(&ast.stdout), String::from_utf8_lossy(&native.stdout));
+    assert!(
+        ast.status.success(),
+        "ast stderr: {}",
+        String::from_utf8_lossy(&ast.stderr)
+    );
+    assert!(
+        native.status.success(),
+        "native stderr: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&ast.stdout),
+        String::from_utf8_lossy(&native.stdout)
+    );
     assert_eq!(
         String::from_utf8_lossy(&ast.stdout),
         "invalid_request:http.* manages header host automatically\n"
@@ -1120,7 +1150,8 @@ app "demo":
 
 #[test]
 fn parity_http_client_timeout_diagnostics_match_across_backends() {
-    if skip_if_loopback_unavailable("parity_http_client_timeout_diagnostics_match_across_backends") {
+    if skip_if_loopback_unavailable("parity_http_client_timeout_diagnostics_match_across_backends")
+    {
         return;
     }
     let program = r#"
@@ -1144,7 +1175,11 @@ app "demo":
             delay: Duration::from_millis(150),
         });
         let upstream_slow = format!("http://127.0.0.1:{slow_port}/slow");
-        let output = run_temp_program(backend, program, &[("UPSTREAM_SLOW", upstream_slow.as_str())]);
+        let output = run_temp_program(
+            backend,
+            program,
+            &[("UPSTREAM_SLOW", upstream_slow.as_str())],
+        );
         assert!(
             output.status.success(),
             "{backend} stderr: {}",
@@ -1158,8 +1193,16 @@ app "demo":
         normalize_http_client_loopback_port(&outputs[0]),
         normalize_http_client_loopback_port(&outputs[1])
     );
-    assert!(outputs[0].contains("TIMEOUT:timeout:"), "stdout: {}", outputs[0]);
-    assert!(outputs[0].contains("timed out during read after 50ms"), "stdout: {}", outputs[0]);
+    assert!(
+        outputs[0].contains("TIMEOUT:timeout:"),
+        "stdout: {}",
+        outputs[0]
+    );
+    assert!(
+        outputs[0].contains("timed out during read after 50ms"),
+        "stdout: {}",
+        outputs[0]
+    );
 }
 
 #[test]
@@ -1261,6 +1304,797 @@ fn parity_http_error_status_matrix() {
             expected_status,
             expected_code,
             expected_message,
+        );
+    }
+}
+
+fn assert_parity_stdout(name: &str, source: &str, envs: &[(&str, &str)], expected: &str) {
+    for backend in ["ast", "native"] {
+        let output = run_temp_program(backend, source, envs);
+        assert!(
+            output.status.success(),
+            "{name} {backend} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            expected,
+            "{name} {backend}"
+        );
+    }
+}
+
+#[test]
+fn parity_loop_control_inside_match_and_if() {
+    let program = r#"
+fn pick(x: Int) -> Int:
+  match x:
+    3:
+      return 30
+    _:
+      return x
+
+app "p":
+  var n = 0
+  while n < 5:
+    match n:
+      3:
+        break
+      _:
+        n = n + 1
+  print(n)
+  var m = 0
+  while m < 5:
+    if m == 2:
+      break
+    else:
+      m = m + 1
+  print(m)
+  var i = 0
+  var seen = 0
+  while i < 5:
+    i = i + 1
+    match i:
+      2:
+        continue
+      _:
+        seen = seen + i
+  print(seen)
+  for v in [1, 2, 3]:
+    match v:
+      2:
+        break
+      _:
+        print(v)
+  print(pick(3))
+  print(pick(1))
+"#;
+    assert_parity_stdout("loop_control", program, &[], "3\n2\n13\n1\n30\n1\n");
+}
+
+#[test]
+fn parity_bang_propagates_err_to_caller() {
+    let program = r#"
+type LexError:
+  message: String
+  pos: Int
+
+fn g(x: Int) -> Int!LexError:
+  let o: Int? = null
+  if x > 1:
+    return o ?! LexError(message="big", pos=x)
+  return x
+
+fn mid(x: Int) -> Int!LexError:
+  let v = g(x) ?!
+  return v + 1
+
+fn show(r: Int!LexError):
+  match r:
+    Ok(v) -> print("ok ${v}")
+    Err(e) -> print("err ${e.message} @${e.pos}")
+
+app "p":
+  show(g(5))
+  show(mid(5))
+  show(mid(0))
+  print(g(0))
+  print(g(5))
+"#;
+    assert_parity_stdout(
+        "bang_propagation",
+        program,
+        &[],
+        "err big @5\nerr big @5\nok 1\nOk(0)\nErr(LexError(big))\n",
+    );
+}
+
+#[test]
+fn parity_bang_inside_transaction_rolls_back_before_caller_resumes() {
+    let program = r#"
+requires db
+
+type E:
+  message: String
+
+fn fails_in_tx() -> Int!E:
+  transaction:
+    db.exec("insert into t (v) values (1)")
+    let o: Int? = null
+    o ?! E(message="boom")
+  return 1
+
+fn fails_without_tx() -> Int!E:
+  let o: Int? = null
+  return o ?! E(message="outer")
+
+fn show(r: Int!E):
+  match r:
+    Ok(v) -> print("ok ${v}")
+    Err(e) -> print("err ${e.message}")
+
+app "p":
+  db.exec("create table t (v int)")
+  show(fails_in_tx())
+  transaction:
+    db.exec("insert into t (v) values (2)")
+    show(fails_without_tx())
+  let rows = db.query("select v from t order by v")
+  for row in rows:
+    print(row["v"])
+"#;
+    assert_parity_stdout(
+        "bang_transaction",
+        program,
+        &[("FUSE_DB_URL", "sqlite::memory:")],
+        "err boom\nerr outer\n2\n",
+    );
+}
+
+/// Lists share storage between versions; no version may observe another's changes.
+#[test]
+fn parity_list_value_semantics() {
+    let program = r#"
+fn grow(xs: List<Int>) -> List<Int>:
+  var ys = xs
+  ys = ys + [0]
+  return ys
+
+app "p":
+  var a = [1]
+  a = a + [2]
+  let b = a
+  a = a + [3]
+  var c = b
+  c = c + [4]
+  print(json.encode(a))
+  print(json.encode(b))
+  print(json.encode(c))
+  print(json.encode(grow(a)))
+  print(json.encode(grow(a)))
+  print(json.encode(a))
+  a = a + a
+  print(json.encode(a))
+  var d = [[1], [2]]
+  let e = d
+  d[0] = [9]
+  d[1] = d[1] + [3]
+  print(json.encode(d))
+  print(json.encode(e))
+  var f = [1, 2]
+  for x in f:
+    f = f + [x]
+  print(json.encode(f))
+"#;
+    assert_parity_stdout(
+        "list_value_semantics",
+        program,
+        &[],
+        "[1,2,3]\n[1,2]\n[1,2,4]\n[1,2,3,0]\n[1,2,3,0]\n[1,2,3]\n[1,2,3,1,2,3]\n\
+         [[9],[2,3]]\n[[1],[2]]\n[1,2,1,2]\n",
+    );
+}
+
+#[test]
+fn parity_list_index_past_older_version_is_out_of_bounds() {
+    let program = r#"
+app "p":
+  var a = [1]
+  let b = a
+  a = a + [2]
+  print(b[1])
+"#;
+    for backend in ["ast", "native"] {
+        let output = run_temp_program(backend, program, &[]);
+        assert!(!output.status.success(), "{backend} unexpectedly succeeded");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("index out of bounds"),
+            "{backend}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn parity_boxed_local_reassignment_writes_through() {
+    let program = r#"
+fn reassign_typed(s: String, items: List<Int>):
+  var t = s
+  t = t + "!"
+  var xs = items
+  xs = xs + [9]
+  print(t)
+  print(json.encode(xs))
+
+app "p":
+  var g = box [1]
+  let h = g
+  g = g + [2]
+  print(json.encode(g))
+  print(json.encode(h))
+
+  var n = box 1
+  let m = n
+  n = n + 1
+  print(m)
+  n = 5
+  print(m)
+  n = box 7
+  print(m)
+
+  var x = 1
+  x = box 2
+  let y = x
+  x = 3
+  print(y)
+
+  var last = box 0
+  for i in [1, 2]:
+    var fresh = box i
+    if i == 1:
+      last = fresh
+    fresh = fresh + 10
+  print(last)
+
+  let s = box "a"
+  let items = box [1]
+  reassign_typed(s, items)
+  print(s)
+  print(json.encode(items))
+"#;
+    let ast = run_temp_program("ast", program, &[]);
+    let native = run_temp_program("native", program, &[]);
+    assert!(
+        ast.status.success(),
+        "ast: {}",
+        String::from_utf8_lossy(&ast.stderr)
+    );
+    assert!(
+        native.status.success(),
+        "native: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        String::from_utf8_lossy(&ast.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&ast.stdout),
+        "[1,2]\n[1,2]\n2\n5\n7\n3\n1\na!\n[1,9]\na!\n[1,9]\n"
+    );
+}
+
+/// Operands whose type native code only knows at run time: struct fields and elements.
+#[test]
+fn parity_operators_on_field_and_element_operands() {
+    let program = r#"
+type T:
+  n: Int
+  f: Float
+  b: Bool
+
+fn show(t: T, xs: List<Int>, flags: List<Bool>):
+  print("${t.n - 1} ${t.n * 2} ${t.n / 2} ${t.n % 2} ${-t.n}")
+  print("${t.n < 3} ${t.n <= 3} ${t.n > xs[0]} ${xs[0] >= t.n}")
+  print("${t.f * 2.0} ${t.f < 2.0}")
+  print("${t.b and flags[0]} ${flags[1] or t.b} ${!t.b}")
+  if flags[0]:
+    print("flag")
+  var i = 0
+  while i < xs[1]:
+    i = i + 1
+  print(i)
+
+app "p":
+  show(T(n=3, f=1.5, b=true), [1, 2], [true, false])
+"#;
+    assert_parity_stdout(
+        "dynamic_operators",
+        program,
+        &[],
+        "2 6 1 1 -3\nfalse true true false\n3 true\ntrue true false\nflag\n2\n",
+    );
+}
+
+#[test]
+fn parity_and_or_short_circuit() {
+    let program = r#"
+fn noisy(label: String, v: Bool) -> Bool:
+  print(label)
+  return v
+
+fn safe(n: Int) -> Bool:
+  return n != 0 and 10 / n > 1
+
+app "p":
+  print(noisy("a", false) and noisy("b", true))
+  print(noisy("c", true) and noisy("d", true))
+  print(noisy("e", true) or noisy("f", true))
+  print(noisy("g", false) or noisy("h", false))
+  print(safe(0))
+  print(safe(5))
+  let xs = [1, 2]
+  var i = 0
+  var hits = 0
+  while i < 4:
+    if i < 2 and xs[i] > 0:
+      hits = hits + 1
+    i = i + 1
+  print(hits)
+"#;
+    assert_parity_stdout(
+        "and_or_short_circuit",
+        program,
+        &[],
+        "a\nfalse\nc\nd\ntrue\ne\ntrue\ng\nh\nfalse\nfalse\ntrue\n2\n",
+    );
+}
+
+#[test]
+fn parity_int_arithmetic_wraps_and_division_edges() {
+    let program = r#"
+fn hi() -> Int:
+  return 9223372036854775807
+
+fn lo() -> Int:
+  return 0 - 9223372036854775807 - 1
+
+app "p":
+  let xs = [9223372036854775807, 0 - 1, 0 - 7, 2]
+  print(hi() + 1)
+  print(hi() * 2)
+  print(lo() - 1)
+  print(-lo())
+  print(lo() / (0 - 1))
+  print(lo() % (0 - 1))
+  print(xs[0] + 1)
+  print(lo() / xs[1])
+  print(lo() % xs[1])
+  print((0 - 7) / 2)
+  print((0 - 7) % 2)
+  print(xs[2] / xs[3])
+  print(xs[2] % xs[3])
+"#;
+    assert_parity_stdout(
+        "int_arithmetic_wraps_and_division_edges",
+        program,
+        &[],
+        "-9223372036854775808\n-2\n9223372036854775807\n-9223372036854775808\n\
+         -9223372036854775808\n0\n-9223372036854775808\n-9223372036854775808\n0\n\
+         -3\n-1\n-3\n-1\n",
+    );
+}
+
+#[test]
+fn parity_int_division_by_zero_is_a_runtime_error() {
+    let cases = [
+        ("static_div", "let z = 0\n  print(10 / z)"),
+        ("static_mod", "let z = 0\n  print(10 % z)"),
+        ("element_div", "let xs = [0]\n  print(10 / xs[0])"),
+        ("element_mod", "let xs = [0]\n  print(10 % xs[0])"),
+    ];
+    for (name, body) in cases {
+        let program = format!("app \"p\":\n  print(\"before\")\n  {body}\n  print(\"after\")\n");
+        for backend in ["ast", "native"] {
+            let output = run_temp_program(backend, &program, &[]);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                output.status.code(),
+                Some(1),
+                "{name} {backend}: expected a handled runtime error, got {:?}\n{stderr}",
+                output.status
+            );
+            assert_eq!(stdout, "before\n", "{name} {backend}");
+            assert!(
+                stderr.contains("integer division by zero"),
+                "{name} {backend}: {stderr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn parity_user_enum_variants_named_none_and_some() {
+    let program = r#"
+enum Tok:
+  None
+  Some(Int)
+
+fn show(t: Tok) -> String:
+  match t:
+    None -> "none"
+    Some(n) -> "some ${n}"
+
+app "p":
+  print(show(Tok.None))
+  print(show(Tok.Some(3)))
+"#;
+    assert_parity_stdout("user_none_some", program, &[], "none\nsome 3\n");
+}
+
+/// A program that declares `None`/`Some` variants can still match them on an optional value: the
+/// value decides, on both backends (the native backend used to decide by name program-wide).
+#[test]
+fn parity_user_none_some_variants_alongside_optionals() {
+    let program = r#"
+enum Tok:
+  None
+  Some(Int)
+
+enum Plain:
+  A
+  B
+
+fn opt(x: Int?) -> String:
+  match x:
+    Some(v) -> "some ${v}"
+    None -> "none"
+
+fn opt_plain(x: Plain?) -> String:
+  match x:
+    Some(_) -> "has"
+    None -> "empty"
+
+fn tok(t: Tok) -> String:
+  match t:
+    Some(n) -> "tok some ${n}"
+    None -> "tok none"
+
+fn tok_opt(t: Tok?) -> String:
+  match t:
+    Some(_) -> "has"
+    None -> "empty"
+
+app "p":
+  print(opt(5))
+  print(opt(null))
+  print(opt_plain(Plain.A))
+  print(opt_plain(null))
+  print(tok(Tok.Some(3)))
+  print(tok(Tok.None))
+  print(tok_opt(Tok.None))
+  print(tok_opt(Tok.Some(1)))
+  print(tok_opt(null))
+"#;
+    assert_parity_stdout(
+        "user_none_some_optionals",
+        program,
+        &[],
+        "some 5\nnone\nhas\nempty\ntok some 3\ntok none\nempty\nhas\nempty\n",
+    );
+}
+
+/// Lists are values: extending one never changes another list that shares its storage, whether
+/// it is held by a variable, a record field or a caller (F10).
+#[test]
+fn parity_list_appends_keep_value_semantics() {
+    let program = r#"
+type St:
+  toks: List<Int>
+  n: Int
+
+fn extend(xs: List<Int>) -> List<Int>:
+  return xs + [99]
+
+app "p":
+  let a = [1, 2]
+  let b = a + [3]
+  let c = a + [4]
+  let d = b + [5]
+  print("${a} ${b} ${c} ${d}")
+  print("${extend(a)} ${extend(a)} ${a}")
+  var st = St(toks=[1], n=0)
+  let old = st
+  st = St(toks=st.toks + [2], n=1)
+  st.toks = st.toks + [3]
+  let again = old.toks + [7]
+  print("${old.toks} ${st.toks} ${again} ${list.len(st.toks)}")
+  var xs = [1, 2, 3]
+  let ys = xs
+  xs[0] = 9
+  xs = xs + [4]
+  print("${xs} ${ys} ${ys + xs}")
+  var big = []
+  var i = 0
+  while i < 100:
+    big = big + [i]
+    st = St(toks=st.toks + [i], n=i)
+    i = i + 1
+  print("${list.len(big)} ${list.len(st.toks)} ${st.toks[102]}")
+"#;
+    assert_parity_stdout(
+        "list_append_value_semantics",
+        program,
+        &[],
+        "[1, 2] [1, 2, 3] [1, 2, 4] [1, 2, 3, 5]\n[1, 2, 99] [1, 2, 99] [1, 2]\n[1] [1, 2, 3] [1, 7] 3\n[9, 2, 3, 4] [1, 2, 3] [1, 2, 3, 9, 2, 3, 4]\n100 103 99\n",
+    );
+}
+
+/// Reading one entry of a map or list must not copy it (finding F13); the semantics are unchanged:
+/// a missing key is `null`, `?[` tolerates `null`, and copies keep value semantics.
+#[test]
+fn parity_map_and_list_element_reads() {
+    let program = r#"
+type Holder:
+  m: Map<String, Int>
+
+fn lookup(m: Map<String, Int>, k: String) -> Int:
+  return (m[k] ?? 0) - 1
+
+fn count_missing(m: Map<String, Int>) -> Int:
+  var n = 0
+  for k in ["a", "zz", "b", "yy"]:
+    if (m?[k] ?? 0) == 0:
+      n = n + 1
+  return n
+
+app "p":
+  var m: Map<String, Int> = {"a": 1, "b": 2}
+  print("${m["a"]} ${m["b"]}")
+  print("${json.encode(m["missing"])} ${json.encode(m?["missing"])}")
+  let alias = m
+  m["a"] = 10
+  print("${alias["a"]} ${m["a"]}")
+  print("${lookup(m, "b")} ${lookup(m, "none")} ${count_missing(m)}")
+  let h = Holder(m=m)
+  print("${h.m["a"]} ${json.encode(h.m?["q"])}")
+  let nested = {"outer": {"inner": 5}}
+  print("${nested["outer"]["inner"]} ${json.encode(nested["x"]?["y"])}")
+  var xs = [1, 2, 3]
+  let ys = xs
+  xs[0] = 9
+  print("${xs[0]} ${ys[0]} ${json.encode(xs?[7])} ${json.encode(xs?[0 - 1])}")
+  let key = "b"
+  print("${m[key]}")
+  var boxed = box({"k": 3})
+  print(boxed["k"])
+  var none: Map<String, Int>? = null
+  print(json.encode(none?["a"]))
+"#;
+    let expected = "1 2\nnull null\n1 10\n1 -1 2\n10 null\n5 null\n9 1 null null\n2\n3\nnull\n";
+    for backend in ["ast", "native"] {
+        let output = run_temp_program(backend, program, &[]);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            expected,
+            "{backend}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    for (name, body, message) in [
+        (
+            "null_base",
+            "var n: Map<String, Int>? = null\n  print(n[\"a\"])",
+            "null access",
+        ),
+        (
+            "list_oob",
+            "let xs = [1]\n  print(xs[3])",
+            "index out of bounds",
+        ),
+    ] {
+        let program = format!("app \"p\":\n  {body}\n");
+        for backend in ["ast", "native"] {
+            let output = run_temp_program(backend, &program, &[]);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{name} {backend}: {stderr}");
+            assert!(stderr.contains(message), "{name} {backend}: {stderr}");
+        }
+    }
+}
+
+/// A program run with CLI flags enters through `main`, not the app; configs must still be loaded
+/// (the AST backend used to fail with `unknown config`).
+#[test]
+fn parity_configs_are_loaded_when_main_is_called_with_flags() {
+    let program = r#"
+config Limits:
+  names: Map<String, Int> = {"a": 1, "b": 2}
+  label: String = "cfg"
+
+fn main(name: String = "a"):
+  print("${Limits.label} ${Limits.names[name] ?? 0}")
+
+app "p":
+  main()
+"#;
+    let path = write_temp_program("config_with_flags", program);
+    for backend in ["ast", "native"] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_fusec"))
+            .args(["--run", "--backend", backend])
+            .arg(&path)
+            .args(["--", "--name=b"])
+            .output()
+            .expect("run fusec");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "cfg 2\n",
+            "{backend}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// Building a record validates every field against its declared type. The native backend decides
+/// the common cases without converting the field to a `Value`; whatever it cannot decide that
+/// way, and every rejection, must behave as before (same error, same path).
+#[test]
+fn parity_struct_literal_validates_dynamic_fields() {
+    let head = r#"
+type H:
+  xs: List<Int>
+  m: Map<String, String>
+  o: Int?
+  name: String
+
+fn show(label: String, h: H):
+  print("${label} ${list.len(h.xs)}")
+
+app "p":
+  show("ok", H(xs=[1, 2], m={"a": "b"}, o=null, name="n"))
+  show("dynamic ok", H(xs=json.decode("[1,2,3]"), m={}, o=5, name="n"))
+"#;
+    let cases = [
+        ("none", "", None),
+        (
+            "list_item",
+            "  show(\"bad\", H(xs=json.decode(\"[1,\\\"a\\\"]\"), m={}, o=null, name=\"n\"))\n",
+            Some(("type_mismatch", "H.xs[1]", "expected Int, got String")),
+        ),
+        (
+            "map_value",
+            "  show(\"bad\", H(xs=[1], m=json.decode(\"{\\\"a\\\": 1}\"), o=null, name=\"n\"))\n",
+            Some(("type_mismatch", "H.m.a", "expected String, got Int")),
+        ),
+        (
+            "optional",
+            "  show(\"bad\", H(xs=[1], m={}, o=json.decode(\"\\\"x\\\"\"), name=\"n\"))\n",
+            Some(("type_mismatch", "H.o", "expected Int, got String")),
+        ),
+    ];
+    for (name, tail, expected) in cases {
+        let program = format!("{head}{tail}");
+        for backend in ["ast", "native"] {
+            let output = run_temp_program(backend, &program, &[]);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stdout.starts_with("ok 2\ndynamic ok 3\n"),
+                "{name} {backend}: {stdout}"
+            );
+            match expected {
+                None => assert!(output.status.success(), "{name} {backend}: {stderr}"),
+                Some((code, path, message)) => {
+                    assert!(
+                        !output.status.success(),
+                        "{name} {backend} accepted a bad field"
+                    );
+                    for part in [code, path, message] {
+                        assert!(
+                            stderr.contains(part),
+                            "{name} {backend}: {part} in {stderr}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Operators on values whose type the native backend only learns at run time (decoded JSON)
+/// are evaluated in place for Ints, Bools and plain strings; overflow wraps, string `+` joins,
+/// and division by zero still fails. Both backends must agree with each other and with this
+/// table.
+#[test]
+fn parity_dynamic_operators_on_scalars_and_strings() {
+    let program = r####"fn dyn(text: String) -> Int:
+  return json.decode(text)
+
+fn dynb(text: String) -> Bool:
+  return json.decode(text)
+
+fn dyns(text: String) -> String:
+  return json.decode(text)
+
+app "ops":
+  let big = dyn("9223372036854775807")
+  let small = dyn("-9223372036854775808")
+  let a = dyn("7")
+  let b = dyn("3")
+  print("${big + 1} ${small - 1} ${big * 2} ${a - b} ${a * b} ${a + b}")
+  let seven = dyn("7")
+  print("${a < b} ${a <= b} ${a > b} ${a >= b} ${a == b} ${a != b} ${a == seven}")
+  let t = dynb("true")
+  let f = dynb("false")
+  let t2 = dynb("true")
+  print("${t and f} ${t or f} ${!t} ${!f} ${t == f} ${t != f} ${t == t2}")
+  let s = dyns("\"ab\"")
+  let u = dyns("\"cd\"")
+  let s2 = dyns("\"ab\"")
+  let e = dyns("\"\"")
+  print("${s + u} ${s == u} ${s != u} ${s == s2} ${s + e == s} ${s + 1} ${1 + s}")
+  if a > b and !f:
+    print("cond ok")
+  let q = dyn("0")
+  print("${a % b} ${a / b}")
+  print("${a / q}")
+"####;
+    let expected = "-9223372036854775808 9223372036854775807 -2 4 21 10\nfalse false true true false true true\nfalse true false true false true true\nabcd false true true true ab1 1ab\ncond ok\n1 2\n";
+    for backend in ["ast", "native"] {
+        let output = run_temp_program(backend, program, &[]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(stdout, expected, "{backend} stdout");
+        assert!(
+            stderr.contains("integer division by zero"),
+            "{backend} stderr: {stderr}"
+        );
+        assert!(
+            !output.status.success(),
+            "{backend} should fail on division by zero"
+        );
+    }
+}
+
+#[test]
+fn native_list_element_checks_match_ast_for_id_email_and_refined() {
+    // 40 valid appends (past the validation memo threshold), then one element that must be
+    // rejected at index 40 with the same error on both backends.
+    let cases = [
+        ("Id", "\"a${i}\"", "\"\""),
+        ("Email", "\"u${i}@example.com\"", "\"nope\""),
+        ("Int(0..100)", "i", "500"),
+        (
+            "String(1..8, regex(\"^[a-z0-9]+$\"))",
+            "\"a${i}\"",
+            "\"A!\"",
+        ),
+        ("String(predicate(not_blocked))", "\"a${i}\"", "\"blocked\""),
+    ];
+    for (ty, good, bad) in cases {
+        let program = format!(
+            "fn not_blocked(value: String) -> Bool:\n  return value != \"blocked\"\n\ntype St:\n  toks: List<{ty}>\n\napp \"p\":\n  var st = St(toks=[])\n  var i = 0\n  while i < 40:\n    st = St(toks=st.toks + [{good}])\n    i = i + 1\n  print(list.len(st.toks))\n  st = St(toks=st.toks + [{bad}])\n  print(\"unreachable\")\n"
+        );
+        let mut results = Vec::new();
+        for backend in ["ast", "native"] {
+            let output = run_temp_program(backend, &program, &[]);
+            let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+            let stderr = normalize_error(&String::from_utf8_lossy(&output.stderr));
+            assert_eq!(stdout, "40\n", "{ty} {backend} stdout");
+            assert!(
+                !output.status.success(),
+                "{ty} {backend} should reject the element"
+            );
+            assert!(
+                stderr.contains("toks[40]"),
+                "{ty} {backend} stderr: {stderr}"
+            );
+            results.push(stderr);
+        }
+        assert_eq!(
+            results[0], results[1],
+            "{ty}: backends report different errors"
         );
     }
 }

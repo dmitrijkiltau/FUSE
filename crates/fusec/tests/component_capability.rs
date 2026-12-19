@@ -25,7 +25,10 @@ fn analyze_two_files(ui_src: &str, main_src: &str, tag: &str) -> Vec<Diag> {
     fs::write(&main_path, main_src).expect("write main.fuse");
     let root_src = fs::read_to_string(&main_path).expect("read main.fuse");
     let (registry, load_diags) = fusec::load_program_with_modules(&main_path, &root_src);
-    assert!(load_diags.is_empty(), "unexpected load diags: {load_diags:?}");
+    assert!(
+        load_diags.is_empty(),
+        "unexpected load diags: {load_diags:?}"
+    );
     let (_analysis, sema_diags) = fusec::sema::analyze_registry(&registry);
     let _ = fs::remove_dir_all(&dir);
     sema_diags
@@ -51,7 +54,6 @@ fn assert_no_diags(src: &str) {
     let diags = analyze_raw(src);
     assert!(diags.is_empty(), "expected no diagnostics, got {diags:?}");
 }
-
 
 // ---------------------------------------------------------------------------
 // Components that declare capabilities via `requires`

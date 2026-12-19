@@ -189,6 +189,21 @@ pub fn literal_number(expr: &Expr) -> Option<NumberLiteral> {
     literal_f64(expr).map(NumberLiteral::Float)
 }
 
+/// A predicate name as the user wrote it. Native lowering rewrites it to `m<id>::<name>` to
+/// resolve it; messages show the written name, as the AST backend does.
+pub fn predicate_display_name(name: &str) -> &str {
+    match name.split_once("::") {
+        Some((module, rest))
+            if module.len() > 1
+                && module.starts_with('m')
+                && module[1..].bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            rest
+        }
+        _ => name,
+    }
+}
+
 pub fn base_is_string_like(base: &str) -> bool {
     matches!(base, "String" | "Id" | "Email")
 }

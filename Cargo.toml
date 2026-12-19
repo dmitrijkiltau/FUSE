@@ -1,3 +1,33 @@
 [workspace]
 members = ["crates/fuse", "crates/fusec", "crates/fuse-rt"]
 resolver = "2"
+
+# The compiler JIT-compiles its own lexer on first use (RFC 0018). Cranelift at opt-level 0 makes
+# that take about 0.3 s per command in a debug build (`scripts/fuse` runs one), so the code
+# generator is optimized in the dev profile. Release builds are unaffected.
+[profile.dev.package.cranelift-assembler-x64]
+opt-level = 2
+[profile.dev.package.cranelift-bforest]
+opt-level = 2
+[profile.dev.package.cranelift-bitset]
+opt-level = 2
+[profile.dev.package.cranelift-codegen]
+opt-level = 2
+[profile.dev.package.cranelift-control]
+opt-level = 2
+[profile.dev.package.cranelift-entity]
+opt-level = 2
+[profile.dev.package.cranelift-frontend]
+opt-level = 2
+[profile.dev.package.cranelift-jit]
+opt-level = 2
+[profile.dev.package.cranelift-module]
+opt-level = 2
+[profile.dev.package.cranelift-native]
+opt-level = 2
+[profile.dev.package.regalloc2]
+opt-level = 2
+[profile.dev.package.hashbrown]
+opt-level = 2
+[profile.dev.package.smallvec]
+opt-level = 2

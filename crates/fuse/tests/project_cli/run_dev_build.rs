@@ -1027,7 +1027,9 @@ fn run_uses_the_cached_build_only_for_the_entry_it_was_built_from() {
             "{args:?} failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        String::from_utf8_lossy(&output.stdout).trim_end().to_string()
+        String::from_utf8_lossy(&output.stdout)
+            .trim_end()
+            .to_string()
     };
 
     fuse(&["build"]);

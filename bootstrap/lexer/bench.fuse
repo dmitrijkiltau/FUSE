@@ -1,0 +1,28 @@
+# Times `lex` alone (RFC 0017 gate G2): no process start, compilation or dump output.
+# Driven by `bootstrap_lexer_latency` in crates/fuse/tests/bootstrap_lexer_aot.rs.
+#
+# Reads LEXER_BENCH_PATH, lexes it LEXER_BENCH_ITERATIONS times after one warm-up call and prints
+# `<iterations> <tokens> <total milliseconds>`.
+
+requires fs
+requires time
+
+import Lexer from "../../crates/fusec/src/lexer"
+
+fn measure(src: String, iterations: Int):
+  var tokens = list.len(Lexer.lex(src).tokens)
+  let start = time.now()
+  var i = 0
+  while i < iterations:
+    tokens = list.len(Lexer.lex(src).tokens)
+    i = i + 1
+  print("${iterations} ${tokens} ${time.now() - start}")
+
+app "lexer_bench":
+  let iterations = text.to_int(env("LEXER_BENCH_ITERATIONS") ?? "") ?? 1
+  match fs.read(env("LEXER_BENCH_PATH") ?? ""):
+    Ok(src):
+      measure(src, iterations)
+    Err(e):
+      print("error: cannot read ${e.path} (${e.code})")
+      process.exit(1)

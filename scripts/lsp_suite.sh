@@ -3,6 +3,7 @@ set -euo pipefail
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
 ROOT="$(fuse_repo_root "${BASH_SOURCE[0]}")"
+fuse_parse_quiet "$@"
 
 step "1/11" "Run focused LSP contract tests"
 "$ROOT/scripts/cargo_env.sh" cargo test -p fusec --test lsp_contracts

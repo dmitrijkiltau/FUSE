@@ -240,10 +240,10 @@ fn lsp_signature_help_module_alias_member_call() {
         "[package]\nentry = \"main.fuse\"\napp = \"Demo\"\n",
     );
 
-        let util_src = r#"fn greet(name: String, times: Int) -> String:
+    let util_src = r#"fn greet(name: String, times: Int) -> String:
     return "${name} x ${times}"
 "#;
-        let main_src = r#"import util from "./util"
+    let main_src = r#"import util from "./util"
 
 fn main():
     let out = util.greet("Ada", 2)
@@ -313,7 +313,10 @@ fn main():
     lsp.open_document(&main_uri, main_src, 1);
     let _ = lsp.wait_diagnostics(&main_uri);
 
-    let (line, col) = line_col_of(main_src, "http.post(\"http://127.0.0.1:8080/submit\", \"payload\", {}, 1000)");
+    let (line, col) = line_col_of(
+        main_src,
+        "http.post(\"http://127.0.0.1:8080/submit\", \"payload\", {}, 1000)",
+    );
     let help = lsp.request(
         "textDocument/signatureHelp",
         signature_help_params(
@@ -343,6 +346,61 @@ fn main():
     let _ = fs::remove_dir_all(dir);
 }
 
+#[test]
+fn lsp_signature_help_tooling_builtin_member_call() {
+    let dir = temp_project_dir("fuse_lsp_signature_help_tooling");
+    fs::create_dir_all(&dir).expect("create temp dir");
+    write_project_file(
+        &dir.join("fuse.toml"),
+        "[package]\nentry = \"main.fuse\"\napp = \"Demo\"\n",
+    );
+
+    let main_src = r#"fn main():
+  let _ = text.slice("lexer", 1, 2)
+  let _ = text.to_int("12")
+  let _ = text.to_float("1.5")
+"#;
+    let main_path = dir.join("main.fuse");
+    write_project_file(&main_path, main_src);
+
+    let root_uri = path_to_uri(&dir);
+    let main_uri = path_to_uri(&main_path);
+
+    let mut lsp = LspClient::spawn_with_root(&root_uri);
+    lsp.open_document(&main_uri, main_src, 1);
+    let _ = lsp.wait_diagnostics(&main_uri);
+
+    let (line, col) = line_col_of(main_src, "text.slice(");
+    let help = lsp.request(
+        "textDocument/signatureHelp",
+        signature_help_params(&main_uri, line, col + "text.slice(\"lexer\", ".len()),
+    );
+    let (label, params, active) = signature_summary(&help);
+    assert_eq!(
+        label,
+        "fn text.slice(s: String, start: Int, count: Int) -> String"
+    );
+    assert_eq!(active, 1, "text.slice active parameter should be start");
+    assert_eq!(params, vec!["s: String", "start: Int", "count: Int"]);
+
+    for (call, signature) in [
+        ("text.to_int(", "fn text.to_int(s: String) -> Int?"),
+        ("text.to_float(", "fn text.to_float(s: String) -> Float?"),
+    ] {
+        let (line, col) = line_col_of(main_src, call);
+        let help = lsp.request(
+            "textDocument/signatureHelp",
+            signature_help_params(&main_uri, line, col + call.len()),
+        );
+        let (label, params, active) = signature_summary(&help);
+        assert_eq!(label, signature);
+        assert_eq!(active, 0, "{call}");
+        assert_eq!(params, vec!["s: String"], "{call}");
+    }
+
+    lsp.shutdown();
+    let _ = fs::remove_dir_all(dir);
+}
 
 #[test]
 fn lsp_signature_help_prefers_concrete_impl_methods() {
@@ -401,7 +459,10 @@ fn main():
         instance_label.contains("fn encode(format: String) -> String"),
         "unexpected impl instance signature label: {instance_label}"
     );
-    assert_eq!(instance_active, 0, "instance impl call should use first parameter");
+    assert_eq!(
+        instance_active, 0,
+        "instance impl call should use first parameter"
+    );
     assert_eq!(
         instance_params,
         vec!["format: String".to_string()],
@@ -415,11 +476,7 @@ fn main():
     let (assoc_line, assoc_col) = line_col_of(main_src, "Note.from_text(\"hello\")");
     let assoc_help = lsp.request(
         "textDocument/signatureHelp",
-        signature_help_params(
-            &main_uri,
-            assoc_line,
-            assoc_col + "Note.from_text(\"".len(),
-        ),
+        signature_help_params(&main_uri, assoc_line, assoc_col + "Note.from_text(\"".len()),
     );
     let (assoc_label, assoc_params, assoc_active) = signature_summary(&assoc_help);
     let assoc_text = json::encode(&assoc_help);
@@ -427,7 +484,10 @@ fn main():
         assoc_label.contains("fn from_text(text: String) -> Self"),
         "unexpected impl associated signature label: {assoc_label}"
     );
-    assert_eq!(assoc_active, 0, "associated impl call should use first parameter");
+    assert_eq!(
+        assoc_active, 0,
+        "associated impl call should use first parameter"
+    );
     assert_eq!(
         assoc_params,
         vec!["text: String".to_string()],

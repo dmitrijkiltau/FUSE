@@ -122,9 +122,7 @@ fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a s
 }
 
 fn get(port: u16, path: &str) -> String {
-    format!(
-        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-    )
+    format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
 }
 
 fn get_with_header(port: u16, path: &str, header_name: &str, header_value: &str) -> String {
@@ -275,9 +273,8 @@ fn inspect_target_present() {
     if skip_if_loopback_unavailable("inspect_target_present") {
         return;
     }
-    let (status, _, body) = run_inspect_example(|port| {
-        get_with_header(port, "/inspect/target", "HX-Target", "#main")
-    });
+    let (status, _, body) =
+        run_inspect_example(|port| get_with_header(port, "/inspect/target", "HX-Target", "#main"));
     assert_eq!(status, 200);
     assert_eq!(body, "\"#main\"");
 }
@@ -320,7 +317,12 @@ fn inspect_trigger_name_present() {
         return;
     }
     let (status, _, body) = run_inspect_example(|port| {
-        get_with_header(port, "/inspect/trigger_name", "HX-Trigger-Name", "submit-btn")
+        get_with_header(
+            port,
+            "/inspect/trigger_name",
+            "HX-Trigger-Name",
+            "submit-btn",
+        )
     });
     assert_eq!(status, 200);
     assert_eq!(body, r#""submit-btn""#);
@@ -350,8 +352,7 @@ fn directive_trigger_emits_hx_trigger_header() {
     if skip_if_loopback_unavailable("directive_trigger_emits_hx_trigger_header") {
         return;
     }
-    let (status, headers, _) =
-        run_directives_example(|port| get(port, "/directives/trigger"));
+    let (status, headers, _) = run_directives_example(|port| get(port, "/directives/trigger"));
     assert_eq!(status, 200);
     assert_eq!(header_value(&headers, "hx-trigger"), Some("note:created"));
 }
@@ -396,8 +397,7 @@ fn directive_redirect_emits_hx_redirect_header() {
     if skip_if_loopback_unavailable("directive_redirect_emits_hx_redirect_header") {
         return;
     }
-    let (status, headers, _) =
-        run_directives_example(|port| get(port, "/directives/redirect"));
+    let (status, headers, _) = run_directives_example(|port| get(port, "/directives/redirect"));
     assert_eq!(status, 200);
     assert_eq!(header_value(&headers, "hx-redirect"), Some("/home"));
 }
@@ -407,8 +407,7 @@ fn directive_push_url_emits_hx_push_url_header() {
     if skip_if_loopback_unavailable("directive_push_url_emits_hx_push_url_header") {
         return;
     }
-    let (status, headers, _) =
-        run_directives_example(|port| get(port, "/directives/push_url"));
+    let (status, headers, _) = run_directives_example(|port| get(port, "/directives/push_url"));
     assert_eq!(status, 200);
     assert_eq!(header_value(&headers, "hx-push-url"), Some("/notes/1"));
 }
@@ -418,8 +417,7 @@ fn directive_replace_url_emits_hx_replace_url_header() {
     if skip_if_loopback_unavailable("directive_replace_url_emits_hx_replace_url_header") {
         return;
     }
-    let (status, headers, _) =
-        run_directives_example(|port| get(port, "/directives/replace_url"));
+    let (status, headers, _) = run_directives_example(|port| get(port, "/directives/replace_url"));
     assert_eq!(status, 200);
     assert_eq!(header_value(&headers, "hx-replace-url"), Some("/notes/1"));
 }
@@ -429,8 +427,7 @@ fn directive_refresh_emits_hx_refresh_header() {
     if skip_if_loopback_unavailable("directive_refresh_emits_hx_refresh_header") {
         return;
     }
-    let (status, headers, _) =
-        run_directives_example(|port| get(port, "/directives/refresh"));
+    let (status, headers, _) = run_directives_example(|port| get(port, "/directives/refresh"));
     assert_eq!(status, 200);
     assert_eq!(header_value(&headers, "hx-refresh"), Some("true"));
 }
@@ -440,13 +437,9 @@ fn directive_retarget_emits_hx_retarget_header() {
     if skip_if_loopback_unavailable("directive_retarget_emits_hx_retarget_header") {
         return;
     }
-    let (status, headers, _) =
-        run_directives_example(|port| get(port, "/directives/retarget"));
+    let (status, headers, _) = run_directives_example(|port| get(port, "/directives/retarget"));
     assert_eq!(status, 200);
-    assert_eq!(
-        header_value(&headers, "hx-retarget"),
-        Some("#main-content")
-    );
+    assert_eq!(header_value(&headers, "hx-retarget"), Some("#main-content"));
 }
 
 #[test]
@@ -454,8 +447,7 @@ fn directive_reswap_emits_hx_reswap_header() {
     if skip_if_loopback_unavailable("directive_reswap_emits_hx_reswap_header") {
         return;
     }
-    let (status, headers, _) =
-        run_directives_example(|port| get(port, "/directives/reswap"));
+    let (status, headers, _) = run_directives_example(|port| get(port, "/directives/reswap"));
     assert_eq!(status, 200);
     assert_eq!(header_value(&headers, "hx-reswap"), Some("outerHTML"));
 }

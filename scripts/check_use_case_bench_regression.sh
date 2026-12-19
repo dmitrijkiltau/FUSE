@@ -158,8 +158,10 @@ function profileMetricLimitFloors(profile) {
     // benchmarks ~2x slower than the WSL2 baseline hardware (AMD Ryzen 5 5600X).
     // The baseline_ms values for check_* metrics were captured on WSL2 (~85ms);
     // GHA observes ~168ms. Apply a floor so CI noise does not trip the gate.
+    // check_cold_ms lexes every module with the FUSE lexer (no cache on a fresh checkout),
+    // which costs far more on the 2-core runners than on the baseline hardware: floor 500.
     Object.assign(floors, {
-      "reference_service.check_cold_ms": 200.0,
+      "reference_service.check_cold_ms": 500.0,
       "reference_service.check_warm_ms": 200.0,
       "reference_service.check_incremental_edit_ms": 200.0
     });

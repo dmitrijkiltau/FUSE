@@ -20,7 +20,7 @@ use crate::ir::{
     Config, EnumInfo, Function, Program as IrProgram, Service, ServiceRoute, TypeInfo,
 };
 use crate::loader::ModuleRegistry;
-use crate::native::value::NativeHeap;
+use crate::native::value::{NativeHeap, NativeValue};
 use crate::observability;
 use crate::refinement::{
     NumberLiteral, RefinementConstraint, base_is_string_like, parse_constraints,
@@ -296,6 +296,9 @@ pub struct NativeVm<'a> {
     jit: JitRuntime,
     heap: NativeHeap,
     configs_loaded: bool,
+    /// Configs take their declared defaults only: no `config.toml`, `FUSE_CONFIG` or environment
+    /// overrides. For VMs the compiler runs on its own behalf (RFC 0018).
+    isolated_configs: bool,
     regex_cache: HashMap<String, regex::Regex>,
     current_http_request: Option<HttpRequestContext>,
     current_http_response: Option<HttpResponseMeta>,
@@ -361,6 +364,19 @@ impl<'a> crate::runtime_types::RuntimeTypeHost for NativeVm<'a> {
 
 impl<'a> NativeVm<'a> {
     pub fn new(program: &'a NativeProgram) -> Self {
+        Self::with_options(program, false)
+    }
+
+    /// A VM for a program the compiler runs on its own behalf (RFC 0018): its configs ignore
+    /// `config.toml`, `FUSE_CONFIG` and the environment, and its code is compiled for start-up
+    /// speed rather than run speed.
+    pub(crate) fn for_compiler(program: &'a NativeProgram) -> Self {
+        let mut vm = Self::with_options(program, true);
+        vm.isolated_configs = true;
+        vm
+    }
+
+    fn with_options(program: &'a NativeProgram, fast_compile: bool) -> Self {
         let mut heap = NativeHeap::new();
         heap.set_types(program.ir.types.clone());
         // Pre-compute route segment splits once so match_route doesn't need to
@@ -378,9 +394,10 @@ impl<'a> NativeVm<'a> {
         }
         Self {
             program,
-            jit: JitRuntime::build(),
+            jit: JitRuntime::build(fast_compile),
             heap,
             configs_loaded: false,
+            isolated_configs: false,
             regex_cache: HashMap::new(),
             current_http_request: None,
             current_http_response: None,
@@ -412,6 +429,41 @@ impl<'a> NativeVm<'a> {
         self.ensure_configs_loaded()?;
         let resolved = resolve_public_function_name(self.program, name)?;
         self.call_function_native_only_inner(&resolved, args)
+    }
+
+    /// Calls `name` and lets `read` walk the result on the native heap instead of converting it
+    /// to a `Value` first (RFC 0018). The result is only valid inside `read`: the heap is
+    /// collected right after.
+    pub(crate) fn call_function_read<R>(
+        &mut self,
+        name: &str,
+        args: Vec<Value>,
+        read: impl FnOnce(&NativeHeap, NativeValue) -> R,
+    ) -> Result<R, String> {
+        self.ensure_configs_loaded()?;
+        let resolved = resolve_public_function_name(self.program, name)?;
+        let vm_ptr = self as *mut NativeVm<'_> as *mut NativeVm<'static>;
+        let _guard = jit::VmGuard::enter(vm_ptr);
+        let program = self.program;
+        let heap = &mut self.heap;
+        heap.enter_call();
+        let outcome = match self.jit.try_call_raw(&program.ir, &resolved, &args, heap) {
+            Some(Ok((0, out))) => Ok(read(heap, out)),
+            Some(Ok((_, out))) => Err(out
+                .to_value(heap)
+                .map(|value| format_error_value(&value))
+                .unwrap_or_else(|| "native call failed".to_string())),
+            Some(Err(JitCallError::Error(value))) => Err(format_error_value(&value)),
+            Some(Err(JitCallError::Runtime(message) | JitCallError::Compile(message))) => {
+                Err(message)
+            }
+            None => Err(format!(
+                "native backend could not compile function {resolved}"
+            )),
+        };
+        heap.collect_garbage();
+        heap.leave_call();
+        outcome
     }
 
     pub fn has_jit_function(&self, name: &str) -> bool {
@@ -450,10 +502,14 @@ impl<'a> NativeVm<'a> {
     }
 
     fn eval_configs_native(&mut self) -> NativeResult<()> {
-        let config_path =
-            std::env::var("FUSE_CONFIG").unwrap_or_else(|_| "config.toml".to_string());
-        let file_values =
-            rt_config::load_config_file(&config_path).map_err(NativeError::Runtime)?;
+        let isolated = self.isolated_configs;
+        let file_values = if isolated {
+            Default::default()
+        } else {
+            let config_path =
+                std::env::var("FUSE_CONFIG").unwrap_or_else(|_| "config.toml".to_string());
+            rt_config::load_config_file(&config_path).map_err(NativeError::Runtime)?
+        };
         let mut configs: Vec<Config> = self.program.ir.configs.values().cloned().collect();
         configs.sort_by(|a, b| a.name.cmp(&b.name));
         for config in configs {
@@ -462,13 +518,19 @@ impl<'a> NativeVm<'a> {
                 .iter()
                 .map(|field| field.name.clone())
                 .collect();
-            crate::runtime_types::emit_config_env_name_hints(&config.name, &field_names);
+            if !isolated {
+                crate::runtime_types::emit_config_env_name_hints(&config.name, &field_names);
+            }
             self.heap.ensure_config(&config.name);
             let section = file_values.get(&config.name);
             for field in &config.fields {
                 let key = rt_config::env_key(&config.name, &field.name);
                 let path = format!("{}.{}", config.name, field.name);
-                let value = match std::env::var(&key) {
+                let value = match if isolated {
+                    Err(std::env::VarError::NotPresent)
+                } else {
+                    std::env::var(&key)
+                } {
                     Ok(raw) => {
                         let value = self
                             .parse_env_value(&field.ty, &raw)
@@ -587,6 +649,17 @@ impl<'a> NativeVm<'a> {
                         return Err(format!("invalid local {slot}"));
                     }
                     locals[*slot] = value;
+                }
+                crate::ir::Instr::WriteThrough => {
+                    let current = stack.pop().ok_or_else(|| "stack underflow".to_string())?;
+                    let value = stack.pop().ok_or_else(|| "stack underflow".to_string())?;
+                    stack.push(match current {
+                        Value::Boxed(cell) => {
+                            *cell.lock().expect("box lock") = value.unboxed();
+                            Value::Boxed(cell)
+                        }
+                        _ => value,
+                    });
                 }
                 crate::ir::Instr::Pop => {
                     stack.pop().ok_or_else(|| "stack underflow".to_string())?;
@@ -1555,7 +1628,10 @@ impl<'a> NativeVm<'a> {
                         return Err(NativeError::Error(self.validation_error_value(
                             path,
                             "invalid_value",
-                            format!("predicate {name} rejected value"),
+                            format!(
+                                "predicate {} rejected value",
+                                crate::refinement::predicate_display_name(&name)
+                            ),
                         )));
                     }
                 }
@@ -1698,7 +1774,8 @@ impl<'a> NativeVm<'a> {
         match result.unboxed() {
             Value::Bool(ok) => Ok(ok),
             _ => Err(NativeError::Runtime(format!(
-                "predicate {fn_name} must return Bool"
+                "predicate {} must return Bool",
+                crate::refinement::predicate_display_name(fn_name)
             ))),
         }
     }
@@ -1937,6 +2014,19 @@ fn call_function_native_only_with(
     name: &str,
     args: Vec<Value>,
 ) -> Result<Value, String> {
+    heap.enter_call();
+    let result = call_function_native_only_body(program, jit, heap, name, args);
+    heap.leave_call();
+    result
+}
+
+fn call_function_native_only_body(
+    program: &NativeProgram,
+    jit: &mut JitRuntime,
+    heap: &mut NativeHeap,
+    name: &str,
+    args: Vec<Value>,
+) -> Result<Value, String> {
     if !heap.has_types() {
         heap.set_types(program.ir.types.clone());
     }
@@ -2035,7 +2125,7 @@ fn wrap_function_result(func: &Function, value: Value) -> Value {
     }
 }
 
-fn is_result_type(ty: Option<&crate::ast::TypeRef>) -> bool {
+pub(super) fn is_result_type(ty: Option<&crate::ast::TypeRef>) -> bool {
     match ty {
         Some(ty) => match &ty.kind {
             crate::ast::TypeRefKind::Result { .. } => true,
@@ -2402,7 +2492,10 @@ where
                         return Err(NativeError::Error(self.validation_error_value(
                             path,
                             "invalid_value",
-                            format!("predicate {name} rejected value"),
+                            format!(
+                                "predicate {} rejected value",
+                                crate::refinement::predicate_display_name(&name)
+                            ),
                         )));
                     }
                 }
@@ -2548,7 +2641,8 @@ where
         match result.unboxed() {
             Value::Bool(ok) => Ok(ok),
             _ => Err(NativeError::Runtime(format!(
-                "predicate {fn_name} must return Bool"
+                "predicate {} must return Bool",
+                crate::refinement::predicate_display_name(fn_name)
             ))),
         }
     }
@@ -2654,7 +2748,7 @@ fn extract_validation_fields(value: Option<&Value>) -> Vec<rt_error::ValidationF
     let Value::List(items) = value else {
         return out;
     };
-    for item in items {
+    for item in items.to_vec() {
         let item = item.unboxed();
         let Value::Struct { fields, .. } = item else {
             continue;
@@ -2680,11 +2774,7 @@ fn extract_validation_fields(value: Option<&Value>) -> Vec<rt_error::ValidationF
 /// Coerce a raw form string into the expected scalar type, returning a
 /// validation-error `Value` (not a runtime error) on failure so that
 /// coercion failures produce HTTP 400, not HTTP 500.
-fn coerce_form_field(
-    field_path: &str,
-    ty: &TypeRef,
-    raw: &str,
-) -> Result<Value, Value> {
+fn coerce_form_field(field_path: &str, ty: &TypeRef, raw: &str) -> Result<Value, Value> {
     use crate::ast::TypeRefKind;
     use crate::runtime_types::{parse_simple_env, split_type_name, validation_error_value};
 
@@ -2699,15 +2789,13 @@ fn coerce_form_field(
             }
             TypeRefKind::Refined { base, .. } => {
                 let (_, simple_name) = split_type_name(&base.name);
-                parse_simple_env(simple_name, raw).map_err(|msg| {
-                    validation_error_value(field_path, "coercion_failed", msg)
-                })
+                parse_simple_env(simple_name, raw)
+                    .map_err(|msg| validation_error_value(field_path, "coercion_failed", msg))
             }
             TypeRefKind::Simple(ident) => {
                 let (_, simple_name) = split_type_name(&ident.name);
-                parse_simple_env(simple_name, raw).map_err(|msg| {
-                    validation_error_value(field_path, "coercion_failed", msg)
-                })
+                parse_simple_env(simple_name, raw)
+                    .map_err(|msg| validation_error_value(field_path, "coercion_failed", msg))
             }
             _ => Err(validation_error_value(
                 field_path,

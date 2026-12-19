@@ -58,7 +58,9 @@ pub struct TableSchema {
 
 impl TableSchema {
     pub fn column(&self, name: &str) -> Option<&ColumnSchema> {
-        self.columns.iter().find(|c| c.name.eq_ignore_ascii_case(name))
+        self.columns
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case(name))
     }
 }
 
@@ -80,18 +82,30 @@ impl DbSchema {
     fn collect_program(&mut self, program: &crate::ast::Program) {
         use crate::ast::{ExprKind, Item, Literal, StmtKind};
         for item in &program.items {
-            let Item::Migration(decl) = item else { continue };
+            let Item::Migration(decl) = item else {
+                continue;
+            };
             for stmt in &decl.body.stmts {
-                let StmtKind::Expr(expr) = &stmt.kind else { continue };
-                let ExprKind::Call { callee, args, .. } = &expr.kind else { continue };
-                let ExprKind::Member { base, name } = &callee.kind else { continue };
-                let ExprKind::Ident(base_ident) = &base.kind else { continue };
+                let StmtKind::Expr(expr) = &stmt.kind else {
+                    continue;
+                };
+                let ExprKind::Call { callee, args, .. } = &expr.kind else {
+                    continue;
+                };
+                let ExprKind::Member { base, name } = &callee.kind else {
+                    continue;
+                };
+                let ExprKind::Ident(base_ident) = &base.kind else {
+                    continue;
+                };
                 if base_ident.name != "db" || (name.name != "exec" && name.name != "query") {
                     continue;
                 }
-                let Some(first_arg) = args.first() else { continue };
+                let Some(first_arg) = args.first() else {
+                    continue;
+                };
                 let ExprKind::Literal(Literal::String(sql)) = &first_arg.value.kind else {
-                    continue
+                    continue;
                 };
                 self.parse_create_table_sql(sql);
             }
@@ -128,7 +142,10 @@ impl DbSchema {
             let columns = Self::parse_column_defs(&col_body);
             self.tables.insert(
                 table_name_original.to_ascii_lowercase(),
-                TableSchema { name: table_name_original, columns },
+                TableSchema {
+                    name: table_name_original,
+                    columns,
+                },
             );
         }
     }
@@ -184,7 +201,9 @@ impl DbSchema {
             }
             // Column definition: first token is name, second is type.
             let mut tokens = part.split_whitespace();
-            let Some(col_name) = tokens.next() else { continue };
+            let Some(col_name) = tokens.next() else {
+                continue;
+            };
             // Strip leading backtick/quote if present.
             let col_name = col_name.trim_matches(|c| c == '`' || c == '"' || c == '\'');
             if col_name.is_empty() {
@@ -226,6 +245,8 @@ impl DbSchema {
 
     /// All columns for a table, or empty slice.
     pub fn columns_for_table(&self, table: &str) -> &[ColumnSchema] {
-        self.table(table).map(|t| t.columns.as_slice()).unwrap_or(&[])
+        self.table(table)
+            .map(|t| t.columns.as_slice())
+            .unwrap_or(&[])
     }
 }

@@ -68,7 +68,7 @@ FUSE is currently scoped as a strict, typed language with integrated boundary/ru
   without opening a generalized loader/plugin system
 - backend execution across AST/native with semantic parity gates (including operator semantics such as `Bool` equality/inequality); VM removed per RFC 0007
 - integrated runtime boundary handling (validation, JSON/config/CLI/HTTP binding, error mapping)
-- compile-time module capability declarations (`requires db|crypto|network|time`) with
+- compile-time module capability declarations (`requires db|crypto|network|time|fs`) with
   boundary-call and cross-module leakage checks
 - typed error-domain boundaries on function/service returns (explicit `T!Domain`, no implicit `T!`)
 - structured-concurrency lifetime checks for `spawn`/`await` (no detached/orphaned task bindings)
@@ -88,7 +88,7 @@ FUSE is currently scoped as a strict, typed language with integrated boundary/ru
 Detailed behavior is intentionally kept out of this doc and lives in `../spec/fls.md` and `../spec/runtime.md`.
 Identity guardrails are defined in `IDENTITY_CHARTER.md`.
 
-See also: [Formal language specification](../spec/fls.md), [Runtime semantics](../spec/runtime.md#runtime-surface-and-ownership).
+See also: [Formal language specification](../spec/fls.md), [Runtime semantics](../spec/runtime.md#document-contract).
 
 ---
 
@@ -136,6 +136,8 @@ Next priorities (post-`1.3.0`):
 3. Refine LSP relevance and indexing UX beyond current latency/scalability gates.
 4. Expand DB/runtime ergonomics without crossing into full ORM territory.
 5. Strengthen release artifact integrity/provenance automation in CI.
+6. Tooling surface for `1.4.0` (RFC 0015): `text`, `list`, `fs`, and `process` builtins and the
+   `fs` capability.
 
 Likely future candidates (not committed MVP scope):
 
@@ -149,7 +151,7 @@ See also: [Backends](../spec/runtime.md#backends), [Builtins and runtime subsyst
 
 ## Non-goals (explicit)
 
-Identity-level non-goals (no generics, no macros, no reflection, no operator overloading,
+Identity-level non-goals (no generic types, no macros, no reflection, no operator overloading,
 no inheritance model, no backend dialects) are defined authoritatively in
 [IDENTITY_CHARTER.md](IDENTITY_CHARTER.md#explicit-will-not-do-list).
 

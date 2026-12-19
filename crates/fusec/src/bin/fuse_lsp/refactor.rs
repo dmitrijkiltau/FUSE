@@ -602,28 +602,18 @@ pub(crate) fn handle_code_action(
                     ) {
                         let form_remove_span =
                             Span::new(form_span.start, skip_trailing_ws(&text, form_ty.span.end));
-                        let edit = workspace_edit_with_single_span(
-                            &uri,
-                            &text,
-                            form_remove_span,
-                            "",
-                        );
+                        let edit =
+                            workspace_edit_with_single_span(&uri, &text, form_remove_span, "");
                         let title = "Remove `form` clause";
                         let key = format!("quickfix:{title}:{}:{}", span.start, span.end);
                         if seen.insert(key) {
                             actions.push(code_action_json(title, "quickfix", edit));
                         }
 
-                        let body_remove_span = Span::new(
-                            body_span.start,
-                            skip_trailing_ws(&text, body_ty.span.end),
-                        );
-                        let edit = workspace_edit_with_single_span(
-                            &uri,
-                            &text,
-                            body_remove_span,
-                            "",
-                        );
+                        let body_remove_span =
+                            Span::new(body_span.start, skip_trailing_ws(&text, body_ty.span.end));
+                        let edit =
+                            workspace_edit_with_single_span(&uri, &text, body_remove_span, "");
                         let title = "Remove `body` clause";
                         let key = format!("quickfix:{title}:{}:{}", span.start, span.end);
                         if seen.insert(key) {
@@ -751,8 +741,16 @@ fn interface_impl_skeleton_actions(
                 new_text.push('\n');
             }
             new_text.push_str(&skeleton);
-            let edit = workspace_edit_with_single_span(uri, text, Span::new(text.len(), text.len()), &new_text);
-            let title = format!("Generate impl {} for {}", interface.decl.name.name, type_name);
+            let edit = workspace_edit_with_single_span(
+                uri,
+                text,
+                Span::new(text.len(), text.len()),
+                &new_text,
+            );
+            let title = format!(
+                "Generate impl {} for {}",
+                interface.decl.name.name, type_name
+            );
             out.push((title, edit));
         }
     }
@@ -760,9 +758,7 @@ fn interface_impl_skeleton_actions(
     out
 }
 
-fn extract_code_action_start_position(
-    obj: &BTreeMap<String, JsonValue>,
-) -> Option<(usize, usize)> {
+fn extract_code_action_start_position(obj: &BTreeMap<String, JsonValue>) -> Option<(usize, usize)> {
     let params = obj.get("params")?;
     let JsonValue::Object(params) = params else {
         return None;
@@ -933,7 +929,7 @@ fn find_call_args_in_expr<'a>(expr: &'a Expr, target: Span) -> Option<&'a [CallA
         | ExprKind::Await { expr: inner }
         | ExprKind::Box { expr: inner } => return find_call_args_in_expr(inner, target),
         ExprKind::Member { base, .. } | ExprKind::OptionalMember { base, .. } => {
-            return find_call_args_in_expr(base, target)
+            return find_call_args_in_expr(base, target);
         }
         ExprKind::Index { base, index } | ExprKind::OptionalIndex { base, index } => {
             if let Some(f) = find_call_args_in_expr(base, target) {
@@ -957,7 +953,9 @@ fn find_call_args_in_expr<'a>(expr: &'a Expr, target: Span) -> Option<&'a [CallA
         }
         ExprKind::MapLit(pairs) => {
             for (k, v) in pairs {
-                if let Some(f) = find_call_args_in_expr(k, target).or_else(|| find_call_args_in_expr(v, target)) {
+                if let Some(f) =
+                    find_call_args_in_expr(k, target).or_else(|| find_call_args_in_expr(v, target))
+                {
                     return Some(f);
                 }
             }
@@ -1046,11 +1044,18 @@ fn find_call_args_in_stmt<'a>(stmt: &'a Stmt, target: Span) -> Option<&'a [CallA
         }
         StmtKind::Return { expr: Some(expr) } => find_call_args_in_expr(expr, target),
         StmtKind::Return { expr: None } => None,
-        StmtKind::While { cond, block } => find_call_args_in_expr(cond, target)
-            .or_else(|| find_call_args_in_block(block, target)),
-        StmtKind::For { iter, block, .. } => find_call_args_in_expr(iter, target)
-            .or_else(|| find_call_args_in_block(block, target)),
-        StmtKind::If { cond, then_block, else_if, else_block } => {
+        StmtKind::While { cond, block } => {
+            find_call_args_in_expr(cond, target).or_else(|| find_call_args_in_block(block, target))
+        }
+        StmtKind::For { iter, block, .. } => {
+            find_call_args_in_expr(iter, target).or_else(|| find_call_args_in_block(block, target))
+        }
+        StmtKind::If {
+            cond,
+            then_block,
+            else_if,
+            else_block,
+        } => {
             if let Some(f) = find_call_args_in_expr(cond, target) {
                 return Some(f);
             }
@@ -1081,8 +1086,9 @@ fn find_call_args_in_stmt<'a>(stmt: &'a Stmt, target: Span) -> Option<&'a [CallA
             None
         }
         StmtKind::Transaction { block } => find_call_args_in_block(block, target),
-        StmtKind::Assign { target: tgt, expr } => find_call_args_in_expr(expr, target)
-            .or_else(|| find_call_args_in_expr(tgt, target)),
+        StmtKind::Assign { target: tgt, expr } => {
+            find_call_args_in_expr(expr, target).or_else(|| find_call_args_in_expr(tgt, target))
+        }
         StmtKind::Break | StmtKind::Continue => None,
     }
 }
@@ -1599,6 +1605,7 @@ fn capability_sort_rank(capability: Capability) -> u8 {
         Capability::Network => 1,
         Capability::Time => 2,
         Capability::Crypto => 3,
+        Capability::Fs => 4,
     }
 }
 
@@ -2006,10 +2013,7 @@ fn render_import_path(path: &str) -> String {
 }
 
 /// Returns a reference to the route whose span contains `span`, if any.
-fn find_route_containing_span<'a>(
-    program: &'a Program,
-    span: Span,
-) -> Option<&'a RouteDecl> {
+fn find_route_containing_span<'a>(program: &'a Program, span: Span) -> Option<&'a RouteDecl> {
     for item in &program.items {
         if let Item::Service(svc) = item {
             for route in &svc.routes {

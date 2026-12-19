@@ -1,9 +1,101 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use crate::db::Db;
 use crate::interp::{HtmlNode, IteratorValue, Task, TaskResult, Value};
 use crate::ir::TypeInfo;
+
+/// The fields of a struct value, in declaration order of the literal. Records are built once per
+/// token by the FUSE lexer and similar code, so construction is the hot path: a short vector of
+/// shared (`Arc<str>`) names replaces a hash map that cloned every name into a new `String`.
+/// Structs have few fields, so a linear scan beats hashing.
+#[derive(Clone, Debug, Default)]
+pub struct NativeFields(Vec<(Arc<str>, NativeValue)>);
+
+impl NativeFields {
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self(Vec::with_capacity(capacity))
+    }
+
+    pub fn from_map(map: HashMap<String, NativeValue>) -> Self {
+        Self(
+            map.into_iter()
+                .map(|(key, value)| (Arc::from(key), value))
+                .collect(),
+        )
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn get(&self, key: &str) -> Option<&NativeValue> {
+        self.0
+            .iter()
+            .find(|(name, _)| &**name == key)
+            .map(|(_, value)| value)
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &NativeValue> {
+        self.0.iter().map(|(_, value)| value)
+    }
+
+    /// Sets `key`, replacing an existing field of that name.
+    pub fn insert(&mut self, key: Arc<str>, value: NativeValue) {
+        match self.0.iter_mut().find(|(name, _)| **name == *key) {
+            Some(slot) => slot.1 = value,
+            None => self.0.push((key, value)),
+        }
+    }
+
+    /// `insert` for a name that is not already shared.
+    pub fn set(&mut self, key: &str, value: NativeValue) {
+        match self.0.iter_mut().find(|(name, _)| &**name == key) {
+            Some(slot) => slot.1 = value,
+            None => self.0.push((Arc::from(key), value)),
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a NativeFields {
+    type Item = (&'a Arc<str>, &'a NativeValue);
+    type IntoIter = std::iter::Map<
+        std::slice::Iter<'a, (Arc<str>, NativeValue)>,
+        fn(&'a (Arc<str>, NativeValue)) -> (&'a Arc<str>, &'a NativeValue),
+    >;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter().map(|(key, value)| (key, value))
+    }
+}
+
+/// Hashes a `u64` handle to itself: the keys are already distinct small integers.
+#[derive(Default)]
+pub struct HandleHasher(u64);
+
+impl std::hash::Hasher for HandleHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = self.0.rotate_left(8) ^ u64::from(*byte);
+        }
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.0 = value.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type HandleMap<V> = HashMap<u64, V, std::hash::BuildHasherDefault<HandleHasher>>;
 
 #[repr(u64)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -21,12 +113,12 @@ pub enum HeapValue {
     String(String),
     Bytes(Vec<u8>),
     Html(HtmlNode),
-    List(Vec<NativeValue>),
-    Map(std::collections::HashMap<String, NativeValue>),
+    List(NativeList),
+    Map(NativeMap),
     Iterator(NativeIterator),
     Struct {
-        name: String,
-        fields: std::collections::HashMap<String, NativeValue>,
+        name: Arc<str>,
+        fields: NativeFields,
     },
     Enum {
         name: String,
@@ -38,6 +130,288 @@ pub enum HeapValue {
     ResultErr(NativeValue),
     Boxed(NativeValue),
     Task(TaskValue),
+}
+
+/// An immutable list: a view of the first `len` items of a shared buffer. Appending to
+/// the longest view extends the buffer in place, so `xs = xs + [e]` is amortized O(1);
+/// shorter views keep their own length and never observe the new items.
+///
+/// `set` works like `NativeMap::set`: the buffer moves to the new version and the old one
+/// becomes a one-entry diff against it, so `xs[i] = v` on the newest version is O(1) and
+/// older versions still read their own items.
+#[derive(Clone, Debug)]
+pub struct NativeList {
+    node: Rc<RefCell<ListNode>>,
+    /// `(type key, n)`: the first `n` items passed runtime validation against that type.
+    /// It is shared by the views of one buffer (items are only appended there); `set`
+    /// starts a new one for the new version.
+    validated: Rc<RefCell<Vec<(String, usize)>>>,
+    len: usize,
+}
+
+#[derive(Debug)]
+enum ListNode {
+    Root(Vec<NativeValue>),
+    /// This version is `next` with `items[index]` equal to `value`.
+    Diff {
+        index: usize,
+        value: NativeValue,
+        next: Rc<RefCell<ListNode>>,
+    },
+}
+
+impl NativeList {
+    pub fn new(items: Vec<NativeValue>) -> Self {
+        let len = items.len();
+        Self {
+            node: Rc::new(RefCell::new(ListNode::Root(items))),
+            validated: Rc::new(RefCell::new(Vec::new())),
+            len,
+        }
+    }
+
+    /// How many leading items of this view are known to satisfy the type named `key`.
+    pub fn validated_len(&self, key: &str) -> usize {
+        self.validated
+            .borrow()
+            .iter()
+            .find(|(k, _)| k == key)
+            .map_or(0, |(_, n)| (*n).min(self.len))
+    }
+
+    /// Records that the first `n` items satisfy the type named `key`.
+    pub fn mark_validated(&self, key: &str, n: usize) {
+        let mut memo = self.validated.borrow_mut();
+        match memo.iter_mut().find(|(k, _)| k == key) {
+            Some((_, known)) => *known = (*known).max(n),
+            None => {
+                if memo.len() >= 4 {
+                    memo.remove(0);
+                }
+                memo.push((key.to_string(), n));
+            }
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn get(&self, index: usize) -> Option<NativeValue> {
+        if index >= self.len {
+            return None;
+        }
+        let mut node = Rc::clone(&self.node);
+        loop {
+            let next = match &*node.borrow() {
+                ListNode::Root(items) => return items.get(index).copied(),
+                ListNode::Diff {
+                    index: i,
+                    value,
+                    next,
+                } => {
+                    if *i == index {
+                        return Some(*value);
+                    }
+                    Rc::clone(next)
+                }
+            };
+            node = next;
+        }
+    }
+
+    pub fn to_vec(&self) -> Vec<NativeValue> {
+        let mut diffs: Vec<(usize, NativeValue)> = Vec::new();
+        let mut node = Rc::clone(&self.node);
+        let mut out = loop {
+            let next = match &*node.borrow() {
+                ListNode::Root(items) => break items[..self.len].to_vec(),
+                ListNode::Diff { index, value, next } => {
+                    diffs.push((*index, *value));
+                    Rc::clone(next)
+                }
+            };
+            node = next;
+        };
+        // Diffs nearest this version apply last.
+        for (index, value) in diffs.into_iter().rev() {
+            if index < out.len() {
+                out[index] = value;
+            }
+        }
+        out
+    }
+
+    /// `self` with `items[index]` set to `value` (`index < len`). O(1) when `self` is the
+    /// newest version of its buffer.
+    pub fn set(&self, index: usize, value: NativeValue) -> Self {
+        debug_assert!(index < self.len);
+        let mut node = self.node.borrow_mut();
+        if let ListNode::Root(items) = &mut *node {
+            let old = std::mem::replace(&mut items[index], value);
+            let table = std::mem::take(items);
+            let fresh = Rc::new(RefCell::new(ListNode::Root(table)));
+            *node = ListNode::Diff {
+                index,
+                value: old,
+                next: Rc::clone(&fresh),
+            };
+            // Items before `index` are unchanged, so what was validated there stays valid.
+            let validated = self
+                .validated
+                .borrow()
+                .iter()
+                .map(|(key, n)| (key.clone(), (*n).min(index)))
+                .collect();
+            return Self {
+                node: fresh,
+                validated: Rc::new(RefCell::new(validated)),
+                len: self.len,
+            };
+        }
+        drop(node);
+        let mut items = self.to_vec();
+        items[index] = value;
+        Self::new(items)
+    }
+
+    /// `self + other` without copying `other` first.
+    pub fn appended_list(&self, other: &NativeList) -> Self {
+        if Rc::ptr_eq(&self.node, &other.node) {
+            return self.appended(&other.to_vec());
+        }
+        if let ListNode::Root(tail) = &*other.node.borrow() {
+            return self.appended(&tail[..other.len]);
+        }
+        self.appended(&other.to_vec())
+    }
+
+    pub fn appended(&self, tail: &[NativeValue]) -> Self {
+        let len = self.len + tail.len();
+        {
+            let mut node = self.node.borrow_mut();
+            if let ListNode::Root(items) = &mut *node {
+                if items.len() == self.len {
+                    items.extend_from_slice(tail);
+                    return Self {
+                        node: Rc::clone(&self.node),
+                        validated: Rc::clone(&self.validated),
+                        len,
+                    };
+                }
+            }
+        }
+        let mut items = Vec::with_capacity(len);
+        items.extend_from_slice(&self.to_vec());
+        items.extend_from_slice(tail);
+        let list = Self::new(items);
+        // The copied prefix is the same items, so what was validated stays validated.
+        *list.validated.borrow_mut() = self
+            .validated
+            .borrow()
+            .iter()
+            .map(|(key, n)| (key.clone(), (*n).min(self.len)))
+            .collect();
+        list
+    }
+}
+
+/// An immutable map. A version is either the root (it owns the table) or a diff against a
+/// newer version. `set` moves the table to the new version and turns the old one into a
+/// diff, so `m[k] = v` on the latest version is O(1) and older versions stay readable.
+#[derive(Clone, Debug)]
+pub struct NativeMap {
+    node: Rc<RefCell<MapNode>>,
+}
+
+#[derive(Debug)]
+enum MapNode {
+    Root(std::collections::HashMap<String, NativeValue>),
+    /// This version is `next` with `key` set to `value` (removed when `None`).
+    Diff {
+        key: String,
+        value: Option<NativeValue>,
+        next: Rc<RefCell<MapNode>>,
+    },
+}
+
+impl NativeMap {
+    pub fn new(items: std::collections::HashMap<String, NativeValue>) -> Self {
+        Self {
+            node: Rc::new(RefCell::new(MapNode::Root(items))),
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<NativeValue> {
+        let mut node = Rc::clone(&self.node);
+        loop {
+            let next = match &*node.borrow() {
+                MapNode::Root(items) => return items.get(key).copied(),
+                MapNode::Diff {
+                    key: k,
+                    value,
+                    next,
+                } => {
+                    if k == key {
+                        return *value;
+                    }
+                    Rc::clone(next)
+                }
+            };
+            node = next;
+        }
+    }
+
+    /// The entries of this version (O(size)).
+    pub fn to_hash_map(&self) -> std::collections::HashMap<String, NativeValue> {
+        let mut diffs: Vec<(String, Option<NativeValue>)> = Vec::new();
+        let mut node = Rc::clone(&self.node);
+        let mut out = loop {
+            let next = match &*node.borrow() {
+                MapNode::Root(items) => break items.clone(),
+                MapNode::Diff { key, value, next } => {
+                    diffs.push((key.clone(), *value));
+                    Rc::clone(next)
+                }
+            };
+            node = next;
+        };
+        // Diffs nearest this version apply last.
+        for (key, value) in diffs.into_iter().rev() {
+            match value {
+                Some(value) => out.insert(key, value),
+                None => out.remove(&key),
+            };
+        }
+        out
+    }
+
+    pub fn values(&self) -> Vec<NativeValue> {
+        if let MapNode::Root(items) = &*self.node.borrow() {
+            return items.values().copied().collect();
+        }
+        self.to_hash_map().into_values().collect()
+    }
+
+    /// `self` with `key` set to `value`. O(1) when `self` is the newest version.
+    pub fn set(&self, key: String, value: NativeValue) -> Self {
+        let mut node = self.node.borrow_mut();
+        if let MapNode::Root(items) = &mut *node {
+            let old = items.insert(key.clone(), value);
+            let table = std::mem::take(items);
+            let fresh = Rc::new(RefCell::new(MapNode::Root(table)));
+            *node = MapNode::Diff {
+                key,
+                value: old,
+                next: Rc::clone(&fresh),
+            };
+            return Self { node: fresh };
+        }
+        drop(node);
+        let mut items = self.to_hash_map();
+        items.insert(key, value);
+        Self::new(items)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -78,6 +452,9 @@ pub struct NativeHeap {
     free_list: Vec<usize>,
     pinned: std::collections::HashSet<u64>,
     interned: std::collections::HashMap<String, u64>,
+    /// `Arc<str>` copies of pinned (interned) strings by handle: struct names and field names,
+    /// shared by every struct built from them instead of cloned per struct.
+    shared_strs: HandleMap<Arc<str>>,
     db: Option<Db>,
     configs: std::collections::HashMap<String, std::collections::HashMap<String, Value>>,
     types: HashMap<String, TypeInfo>,
@@ -85,6 +462,10 @@ pub struct NativeHeap {
     /// When this is zero, `collect_garbage` skips the mark-and-sweep entirely
     /// because nothing new has been allocated that could become garbage.
     alloc_count: u32,
+    /// Nesting depth of native function calls. Collection only runs at the
+    /// outermost call: nested calls (e.g. refinement predicates invoked from
+    /// JIT code) run while the caller's locals are unrooted.
+    call_depth: u32,
 }
 
 impl NativeHeap {
@@ -121,6 +502,22 @@ impl NativeHeap {
         handle
     }
 
+    /// The text of the string at `handle` as a shared `Arc<str>`. Only pinned (interned) strings
+    /// are remembered: their handles never change meaning.
+    pub fn shared_str(&mut self, handle: u64) -> Option<Arc<str>> {
+        if let Some(shared) = self.shared_strs.get(&handle) {
+            return Some(Arc::clone(shared));
+        }
+        let HeapValue::String(text) = self.values.get(handle as usize)?.as_ref()? else {
+            return None;
+        };
+        let shared: Arc<str> = Arc::from(text.as_str());
+        if self.pinned.contains(&handle) {
+            self.shared_strs.insert(handle, Arc::clone(&shared));
+        }
+        Some(shared)
+    }
+
     pub fn interned_strings_in_order(&self) -> Vec<String> {
         let mut entries: Vec<(u64, &String)> = self
             .interned
@@ -152,6 +549,10 @@ impl NativeHeap {
             return Err("db transaction not active".to_string());
         };
         db.commit_transaction()
+    }
+
+    pub fn db_transaction_active(&self) -> bool {
+        self.db.as_ref().is_some_and(Db::in_transaction)
     }
 
     pub fn rollback_db_transaction(&mut self) -> Result<(), String> {
@@ -210,7 +611,18 @@ impl NativeHeap {
         self.configs.clone()
     }
 
+    pub fn enter_call(&mut self) {
+        self.call_depth += 1;
+    }
+
+    pub fn leave_call(&mut self) {
+        self.call_depth = self.call_depth.saturating_sub(1);
+    }
+
     pub fn collect_garbage(&mut self) {
+        if self.call_depth > 1 {
+            return;
+        }
         // Skip the mark-and-sweep entirely when nothing has been allocated
         // since the last collection.  Pure functions (integer arithmetic,
         // boolean logic) and many builtin calls produce no heap values, so
@@ -247,13 +659,13 @@ impl NativeHeap {
     fn mark_children(&self, value: &HeapValue, marks: &mut [bool], stack: &mut Vec<u64>) {
         match value {
             HeapValue::String(_) | HeapValue::Bytes(_) | HeapValue::Html(_) => {}
-            HeapValue::List(items) => {
-                for item in items {
+            HeapValue::List(list) => {
+                for item in list.to_vec().iter() {
                     self.mark_native_value(item, marks, stack);
                 }
             }
             HeapValue::Map(items) => {
-                for value in items.values() {
+                for value in items.values().iter() {
                     self.mark_native_value(value, marks, stack);
                 }
             }
@@ -367,7 +779,7 @@ impl NativeValue {
     }
 
     pub fn list(values: Vec<NativeValue>, heap: &mut NativeHeap) -> Self {
-        let handle = heap.insert(HeapValue::List(values));
+        let handle = heap.insert(HeapValue::List(NativeList::new(values)));
         Self {
             tag: NativeTag::Heap,
             payload: handle,
@@ -378,7 +790,7 @@ impl NativeValue {
         values: std::collections::HashMap<String, NativeValue>,
         heap: &mut NativeHeap,
     ) -> Self {
-        let handle = heap.insert(HeapValue::Map(values));
+        let handle = heap.insert(HeapValue::Map(NativeMap::new(values)));
         Self {
             tag: NativeTag::Heap,
             payload: handle,
@@ -388,6 +800,14 @@ impl NativeValue {
     pub fn struct_value(
         name: String,
         fields: std::collections::HashMap<String, NativeValue>,
+        heap: &mut NativeHeap,
+    ) -> Self {
+        Self::struct_value_shared(Arc::from(name), NativeFields::from_map(fields), heap)
+    }
+
+    pub fn struct_value_shared(
+        name: Arc<str>,
+        fields: NativeFields,
         heap: &mut NativeHeap,
     ) -> Self {
         let handle = heap.insert(HeapValue::Struct { name, fields });
@@ -464,14 +884,14 @@ impl NativeValue {
             }
             Value::List(values) => {
                 let mut out = Vec::with_capacity(values.len());
-                for value in values {
+                for value in values.iter() {
                     out.push(Self::from_value(value, heap)?);
                 }
                 Some(Self::list(out, heap))
             }
             Value::Map(values) => {
                 let mut out = std::collections::HashMap::new();
-                for (key, value) in values {
+                for (key, value) in values.iter() {
                     out.insert(key.clone(), Self::from_value(value, heap)?);
                 }
                 Some(Self::map(out, heap))
@@ -560,19 +980,19 @@ impl NativeValue {
                 HeapValue::String(value) => Some(Value::String(value.clone())),
                 HeapValue::Bytes(value) => Some(Value::Bytes(value.clone())),
                 HeapValue::Html(node) => Some(Value::Html(node.clone())),
-                HeapValue::List(values) => {
-                    let mut out = Vec::with_capacity(values.len());
-                    for value in values {
+                HeapValue::List(list) => {
+                    let mut out = Vec::with_capacity(list.len);
+                    for value in list.to_vec().iter() {
                         out.push(value.to_value(heap)?);
                     }
-                    Some(Value::List(out))
+                    Some(Value::list(out))
                 }
                 HeapValue::Map(values) => {
                     let mut out = std::collections::HashMap::new();
-                    for (key, value) in values {
-                        out.insert(key.clone(), value.to_value(heap)?);
+                    for (key, value) in values.to_hash_map() {
+                        out.insert(key, value.to_value(heap)?);
                     }
-                    Some(Value::Map(out))
+                    Some(Value::map(out))
                 }
                 HeapValue::Iterator(iter) => {
                     let mut out = Vec::with_capacity(iter.values.len());
@@ -587,10 +1007,10 @@ impl NativeValue {
                 HeapValue::Struct { name, fields } => {
                     let mut out = std::collections::HashMap::new();
                     for (key, value) in fields {
-                        out.insert(key.clone(), value.to_value(heap)?);
+                        out.insert(key.to_string(), value.to_value(heap)?);
                     }
                     Some(Value::Struct {
-                        name: name.clone(),
+                        name: name.to_string(),
                         fields: out,
                     })
                 }

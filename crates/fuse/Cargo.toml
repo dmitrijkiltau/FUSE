@@ -7,6 +7,9 @@ repository = "https://github.com/dmitrijkiltau/fuse"
 license = "Apache-2.0"
 build = "build.rs"
 
+[features]
+seed-lexer = ["fusec/seed-lexer"]
+
 [dependencies]
 bincode = "1.3"
 fuse-rt = { path = "../fuse-rt" }

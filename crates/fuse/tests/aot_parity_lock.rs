@@ -345,3 +345,90 @@ app "ParityLock":
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// RFC 0015: the tooling builtins and the acceptance example behave the same under AOT.
+#[test]
+fn aot_parity_lock_tooling_surface() {
+    let dir = temp_project_dir();
+    fs::create_dir_all(dir.join("examples")).expect("create temp dir");
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    fs::write(
+        dir.join("fuse.toml"),
+        "[package]\nentry = \"main.fuse\"\napp = \"lexer_sketch\"\n",
+    )
+    .expect("write fuse.toml");
+    fs::copy(
+        examples.join("lexer_sketch.txt"),
+        dir.join("examples/lexer_sketch.txt"),
+    )
+    .expect("copy lexer input");
+    let lexer = fs::read_to_string(examples.join("lexer_sketch.fuse")).expect("read lexer");
+    // Extra checks run after the lexer, then the program picks its exit code.
+    let program = lexer.replace(
+        "app \"lexer_sketch\":\n  main()\n",
+        r#"fn extras():
+  let s = "aé€😀"
+  print("${text.len(s)} ${text.byte_len(s)} ${text.slice(s, 1, 2)}")
+  let xs = text.chars(s)
+  print("${list.len(xs)} ${xs?[9] ?? "none"}")
+  print("${text.to_int("-42") ?? 0} ${text.to_int("9223372036854775808") ?? 0} ${json.encode(text.to_float("2.5e1"))} ${json.encode(text.to_float("inf"))}")
+  match fs.write("out.txt", s):
+    Ok(_):
+      print("wrote")
+    Err(e):
+      print(e.code)
+  match fs.read("out.txt"):
+    Ok(contents):
+      print(contents)
+    Err(e):
+      print(e.code)
+  match fs.read("missing"):
+    Ok(contents):
+      print(contents)
+    Err(e):
+      print("${e.code} ${e.path}")
+  process.exit(3)
+
+app "lexer_sketch":
+  main()
+  extras()
+"#,
+    );
+    fs::write(dir.join("main.fuse"), program).expect("write main.fuse");
+    build_release_aot(&dir);
+
+    let outputs: Vec<(RuntimeKind, String)> = [RuntimeKind::Ast, RuntimeKind::Native]
+        .into_iter()
+        .map(|kind| {
+            let output = Command::new(env!("CARGO_BIN_EXE_fuse"))
+                .args(["run", "--backend", kind.label(), "--manifest-path"])
+                .arg(&dir)
+                .current_dir(&dir)
+                .output()
+                .expect("run fuse backend");
+            (kind, output)
+        })
+        .chain(std::iter::once((
+            RuntimeKind::Aot,
+            run_mode(&dir, RuntimeKind::Aot, "tooling", None),
+        )))
+        .map(|(kind, output)| {
+            let stdout = normalize_text(&output.stdout);
+            assert_eq!(
+                output.status.code(),
+                Some(3),
+                "{}: {stdout} {}",
+                kind.label(),
+                normalize_text(&output.stderr)
+            );
+            (kind, stdout)
+        })
+        .collect();
+    assert_all_equal("tooling", &outputs);
+    let stdout = &outputs[0].1;
+    assert!(
+        stdout.ends_with("4 10 é€\n4 none\n-42 0 25 null\nwrote\naé€😀\nnot_found missing\n"),
+        "{stdout}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}

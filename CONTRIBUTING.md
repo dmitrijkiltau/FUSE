@@ -1,63 +1,59 @@
 # Contributing to FUSE
 
-This document defines contribution standards for language, runtime, tooling, and docs changes.
+This document defines the pull request process. Project layout, invariants, commands, and tests
+are in [AGENTS.md](AGENTS.md).
 
-## Project priorities
+## 1. Before you start
 
-Contributions must preserve:
+- Check whether the change needs an RFC (see [RFC process](#rfc-process)). If it does, the RFC must
+  be accepted before the implementation PR lands.
+- Keep each PR focused and small enough to review. Do not mix unrelated refactors with semantic
+  changes.
 
-- semantic authority: parser/frontend canonicalization define behavior
-- backend parity: AST/native must stay equivalent for observable semantics
-- boundary determinism: typed contracts and runtime mapping remain explicit
+## 2. Update specs, docs, and tests
 
-See:
-
-- `governance/IDENTITY_CHARTER.md`
-- `governance/EXTENSIBILITY_BOUNDARIES.md`
-- `governance/VERSIONING_POLICY.md`
-- `ops/FLAKE_TRIAGE.md`
-- `GOVERNANCE.md`
-- `CODE_OF_CONDUCT.md`
-
-## Development setup
-
-Required commands and conventions:
-
-- run cargo commands via `scripts/cargo_env.sh`
-- use `scripts/fuse` for CLI/package workflows
-- default compiler test command:
-  - `scripts/cargo_env.sh cargo test -p fusec`
-
-Recommended baseline before opening a PR (see [Quality gates](README.md#quality-gates) for the full table):
-
-1. `scripts/semantic_suite.sh`
-2. `scripts/authority_parity.sh`
-3. `scripts/release_smoke.sh`
-4. `scripts/reliability_repeat.sh --iterations 1` (recommended for CI-sensitive changes)
-5. `scripts/packaging_verifier_regression.sh` (recommended when touching release/package scripts)
-
-## Change types and required updates
-
-| Change type | Required updates |
+| Change type | Required in the same PR |
 | --- | --- |
-| Syntax, type rules, canonicalization, parser/sema behavior | update `spec/fls.md`; add/adjust semantic tests |
-| Runtime behavior, boundary mapping, builtins, status/error semantics | update `spec/runtime.md`; add/adjust runtime/parity tests |
-| Scope or non-goal boundaries | update `governance/scope.md` and/or `governance/IDENTITY_CHARTER.md` |
-| Versioning/deprecation behavior | update `governance/VERSIONING_POLICY.md` and `CHANGELOG.md` |
-| Guide docs (`guides/onboarding.md`, `guides/boundary-contracts.md`, `guides/reference.md`) | update the relevant file directly; all guide docs are hand-maintained |
+| Syntax, type rules, canonicalization, parser/sema behavior | `spec/fls.md`; semantic tests |
+| Runtime behavior, boundary mapping, builtins, status/error semantics | `spec/runtime.md`; runtime/parity tests |
+| Scope or non-goal boundaries | `governance/scope.md` and/or `governance/IDENTITY_CHARTER.md` |
+| Versioning/deprecation behavior | `governance/VERSIONING_POLICY.md` and `CHANGELOG.md` |
+| Behavior described in a guide | the relevant file in `guides/` (all hand-maintained) |
+| User-visible change | entry in the unreleased section of `CHANGELOG.md` |
 
-If semantics change and docs are not updated in the same PR, the PR is incomplete.
+A PR that changes semantics without the matching spec update is incomplete.
 
-## Pull request standards
+Include generated artifacts when they are part of the checked-in workflow.
 
-PRs must include:
+## 3. Run the checks
 
-1. Clear problem statement and proposed behavior.
-2. Test evidence (commands run and outcomes).
+- Run the gates that match your change: see [Tests](AGENTS.md#tests) in `AGENTS.md`. The full list
+  is in [Quality gates](README.md#quality-gates).
+- Contract-facing changes (language semantics, runtime boundary behavior, compatibility policy)
+  must pass at least:
+  1. `scripts/semantic_suite.sh`
+  2. `scripts/authority_parity.sh`
+  3. `scripts/release_smoke.sh`
+- Also recommended:
+  - `scripts/reliability_repeat.sh --iterations 1` for CI-sensitive changes
+  - `scripts/packaging_verifier_regression.sh` for release/package script changes
+
+## 4. Open the pull request
+
+Open the PR against `main` and fill in the
+[pull request template](.github/pull_request_template.md). A PR must include:
+
+1. A clear problem statement and the proposed behavior.
+2. Test evidence: commands run and their outcomes.
 3. Spec/doc updates when behavior changed.
-4. Backward-compatibility note:
-   - compatible, deprecated, or breaking.
-5. RFC link when required (see next section).
+4. A compatibility note: compatible, deprecated, or breaking. Add migration notes for the last two.
+5. The RFC link when one is required.
+
+CI runs `scripts/release_smoke.sh` on every PR to `main`
+(`.github/workflows/pre-release-gate.yml`). For suspected flaky failures, follow
+`ops/FLAKE_TRIAGE.md`.
+
+## 5. Review and merge
 
 Reviewers should reject PRs that:
 
@@ -66,7 +62,15 @@ Reviewers should reject PRs that:
 - change contract-facing behavior without spec changes
 - mix unrelated refactors with semantic changes
 
-## RFC process for language/runtime decisions
+During review:
+
+- Do not force-push over reviewed history unless requested.
+- Do not merge with failing required checks.
+- Contract-facing changes require explicit maintainer approval on the PR.
+
+Merge authority and escalation are defined in [GOVERNANCE.md](GOVERNANCE.md).
+
+## RFC process
 
 An RFC is required for:
 
@@ -82,33 +86,11 @@ An RFC is not required for:
 - test-only and docs-only clarifications
 - bug fixes that restore already documented behavior
 
-RFC workflow:
+Workflow:
 
-1. Copy `rfcs/0000-template.md` to `rfcs/NNNN-short-title.md`.
-2. Open RFC PR with status `Proposed`.
-3. Gather review and update the decision section.
-4. Mark status `Accepted` or `Rejected`.
-5. Land implementation PR(s) that reference the accepted RFC.
-6. Update RFC status to `Implemented` when complete.
-
-## Issue intake
-
-Use the issue templates to keep reports actionable:
-
-- `.github/ISSUE_TEMPLATE/bug_report.md`
-- `.github/ISSUE_TEMPLATE/language_change_rfc.md`
-
-Security vulnerabilities should not be reported through public issues. Use the private reporting
-path documented in `SECURITY.md`.
-
-## Commit and review hygiene
-
-- Keep PRs focused and small enough to review.
-- Include generated artifacts when they are part of the checked-in workflow.
-- Do not force-push over reviewed history unless requested.
-- Do not merge with failing required checks.
-
-## Decision authority
-
-Merge authority and escalation policy are defined in `GOVERNANCE.md`. Contract-facing changes
-remain maintainer-gated and require explicit approval on the PR.
+1. Copy `rfcs/0000-template.md` to `rfcs/NNNN-short-title.md` and add it to `rfcs/README.md`.
+2. Open an RFC PR with status `Proposed`.
+3. Gather review and update the decision log.
+4. Mark the status `Accepted` or `Rejected`.
+5. Land implementation PRs that reference the accepted RFC.
+6. Set the status to `Implemented` when complete, in the RFC and in `rfcs/README.md`.

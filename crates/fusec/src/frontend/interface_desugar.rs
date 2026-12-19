@@ -34,10 +34,7 @@ struct SyntheticIndex {
 }
 
 impl SyntheticIndex {
-    fn build(
-        registry: &ModuleRegistry,
-        symbols_by_id: &HashMap<ModuleId, ModuleSymbols>,
-    ) -> Self {
+    fn build(registry: &ModuleRegistry, symbols_by_id: &HashMap<ModuleId, ModuleSymbols>) -> Self {
         let mut index = Self::default();
         let mut ids: Vec<_> = registry.modules.keys().copied().collect();
         ids.sort_unstable();
@@ -75,7 +72,8 @@ impl SyntheticIndex {
                         &method.name.name,
                         kind,
                     );
-                    let sig = synth_method_sig(module_id, method, &target_ty, kind, unit, symbols_by_id);
+                    let sig =
+                        synth_method_sig(module_id, method, &target_ty, kind, unit, symbols_by_id);
                     let synth = SyntheticMethod {
                         owner_module: module_id,
                         target: target_name.clone(),
@@ -155,7 +153,10 @@ impl GlobalSymbols {
                 continue;
             };
             for (name, info) in &symbols.types {
-                global.types.entry(name.clone()).or_insert_with(|| info.clone());
+                global
+                    .types
+                    .entry(name.clone())
+                    .or_insert_with(|| info.clone());
             }
             for (name, info) in &symbols.configs {
                 global
@@ -164,7 +165,10 @@ impl GlobalSymbols {
                     .or_insert_with(|| info.clone());
             }
             for (name, info) in &symbols.enums {
-                global.enums.entry(name.clone()).or_insert_with(|| info.clone());
+                global
+                    .enums
+                    .entry(name.clone())
+                    .or_insert_with(|| info.clone());
             }
         }
         global
@@ -326,10 +330,7 @@ impl<'a> InterfaceRewriter<'a> {
 
     fn rewrite_component_decl(&mut self, decl: &mut ComponentDecl) {
         self.scopes.push(HashMap::new());
-        self.bind_local(
-            "attrs",
-            Ty::Map(Box::new(Ty::String), Box::new(Ty::String)),
-        );
+        self.bind_local("attrs", Ty::Map(Box::new(Ty::String), Box::new(Ty::String)));
         self.bind_local("children", Ty::List(Box::new(Ty::Html)));
         for param in &mut decl.params {
             if let Some(default) = &mut param.default {
@@ -521,11 +522,7 @@ impl<'a> InterfaceRewriter<'a> {
                 self.rewrite_expr(expr);
                 self.rewrite_expr(error);
             }
-            ExprKind::Call {
-                callee,
-                args,
-                ..
-            } => {
+            ExprKind::Call { callee, args, .. } => {
                 self.rewrite_expr(callee);
                 for arg in args {
                     self.rewrite_expr(&mut arg.value);
@@ -635,7 +632,9 @@ impl<'a> InterfaceRewriter<'a> {
         };
         let resolution = self.resolve_member(base, name, false);
         let synth = resolution.synthetic?;
-        let mut new_args = Vec::with_capacity(args.len() + usize::from(matches!(synth.kind, InterfaceMethodKind::Instance)));
+        let mut new_args = Vec::with_capacity(
+            args.len() + usize::from(matches!(synth.kind, InterfaceMethodKind::Instance)),
+        );
         if matches!(synth.kind, InterfaceMethodKind::Instance) {
             new_args.push(CallArg {
                 name: None,
@@ -681,15 +680,20 @@ impl<'a> InterfaceRewriter<'a> {
         match &expr.kind {
             ExprKind::Literal(lit) => self.ty_from_literal(lit),
             ExprKind::Ident(ident) => self.resolve_ident_ty(&ident.name),
-            ExprKind::Binary { op, left, right } => self.binary_ty(op, &self.expr_ty(left), &self.expr_ty(right)),
+            ExprKind::Binary { op, left, right } => {
+                self.binary_ty(op, &self.expr_ty(left), &self.expr_ty(right))
+            }
             ExprKind::Unary { expr, .. } => self.expr_ty(expr),
-            ExprKind::Call {
-                callee,
-                ..
-            } => match self.expr_ty(callee) {
+            ExprKind::Call { callee, .. } => match self.expr_ty(callee) {
                 Ty::Fn(sig) => *sig.ret,
-                Ty::External(name) if name == "query.one" => Ty::Option(Box::new(Ty::Map(Box::new(Ty::String), Box::new(Ty::Unknown)))),
-                Ty::External(name) if name == "query.all" => Ty::List(Box::new(Ty::Map(Box::new(Ty::String), Box::new(Ty::Unknown)))),
+                Ty::External(name) if name == "query.one" => Ty::Option(Box::new(Ty::Map(
+                    Box::new(Ty::String),
+                    Box::new(Ty::Unknown),
+                ))),
+                Ty::External(name) if name == "query.all" => Ty::List(Box::new(Ty::Map(
+                    Box::new(Ty::String),
+                    Box::new(Ty::Unknown),
+                ))),
                 _ => Ty::Unknown,
             },
             ExprKind::Member { base, name } => self.resolve_member(base, name, false).ty,
@@ -709,7 +713,10 @@ impl<'a> InterfaceRewriter<'a> {
             },
             ExprKind::StructLit { name, .. } => self.resolve_struct_lit_ty(&name.name),
             ExprKind::ListLit(items) => {
-                let inner = items.first().map(|item| self.expr_ty(item)).unwrap_or(Ty::Unknown);
+                let inner = items
+                    .first()
+                    .map(|item| self.expr_ty(item))
+                    .unwrap_or(Ty::Unknown);
                 Ty::List(Box::new(inner))
             }
             ExprKind::MapLit(items) => {
@@ -750,7 +757,10 @@ impl<'a> InterfaceRewriter<'a> {
     fn stmt_ty(&self, stmt: &Stmt) -> Ty {
         match &stmt.kind {
             StmtKind::Expr(expr) => self.expr_ty(expr),
-            StmtKind::Return { expr } => expr.as_ref().map(|expr| self.expr_ty(expr)).unwrap_or(Ty::Unit),
+            StmtKind::Return { expr } => expr
+                .as_ref()
+                .map(|expr| self.expr_ty(expr))
+                .unwrap_or(Ty::Unit),
             _ => Ty::Unit,
         }
     }
@@ -775,7 +785,8 @@ impl<'a> InterfaceRewriter<'a> {
                 return Ty::Config(name.to_string());
             }
         }
-        if self.local_symbols
+        if self
+            .local_symbols
             .is_some_and(|symbols| symbols.configs.contains_key(name))
         {
             return Ty::Config(name.to_string());
@@ -784,9 +795,9 @@ impl<'a> InterfaceRewriter<'a> {
             return Ty::Module(name.to_string());
         }
         match name {
-            "db" | "json" | "html" | "svg" | "request" | "response" | "http" | "time" | "crypto" => {
-                Ty::External(name.to_string())
-            }
+            "db" | "json" | "html" | "svg" | "request" | "response" | "http" | "time"
+            | "crypto" => Ty::External(name.to_string()),
+            _ if crate::runtime_tooling::is_namespace(name) => Ty::External(name.to_string()),
             _ => Ty::Unknown,
         }
     }
@@ -814,10 +825,11 @@ impl<'a> InterfaceRewriter<'a> {
         let ty = match &inner {
             Ty::Struct(type_name) => {
                 if associated_receiver {
-                    if let Some(synth) =
-                        self.synth_index
-                            .resolve(type_name, &name.name, InterfaceMethodKind::Associated)
-                    {
+                    if let Some(synth) = self.synth_index.resolve(
+                        type_name,
+                        &name.name,
+                        InterfaceMethodKind::Associated,
+                    ) {
                         Ty::Fn(synth.sig.clone())
                     } else {
                         Ty::Unknown
@@ -837,10 +849,11 @@ impl<'a> InterfaceRewriter<'a> {
                 if associated_receiver {
                     if let Some(variant) = self.lookup_enum_variant(enum_name, &name.name) {
                         Ty::Fn(enum_variant_sig(enum_name, &variant))
-                    } else if let Some(synth) =
-                        self.synth_index
-                            .resolve(enum_name, &name.name, InterfaceMethodKind::Associated)
-                    {
+                    } else if let Some(synth) = self.synth_index.resolve(
+                        enum_name,
+                        &name.name,
+                        InterfaceMethodKind::Associated,
+                    ) {
                         Ty::Fn(synth.sig.clone())
                     } else {
                         Ty::Unknown
@@ -984,11 +997,14 @@ impl<'a> InterfaceRewriter<'a> {
                         | "upsert"
                         | "update"
                         | "delete"
-                ) => Ty::Fn(FnSig {
-                type_params: Vec::new(),
-                params: Vec::new(),
-                ret: Box::new(Ty::External("query".to_string())),
-            }),
+                ) =>
+            {
+                Ty::Fn(FnSig {
+                    type_params: Vec::new(),
+                    params: Vec::new(),
+                    ret: Box::new(Ty::External("query".to_string())),
+                })
+            }
             ("query", "count") => Ty::Fn(FnSig {
                 type_params: Vec::new(),
                 params: Vec::new(),
@@ -1201,7 +1217,11 @@ impl<'a> InterfaceRewriter<'a> {
         })
     }
 
-    fn lookup_enum_variant(&self, enum_name: &str, variant: &str) -> Option<symbols::EnumVariantInfo> {
+    fn lookup_enum_variant(
+        &self,
+        enum_name: &str,
+        variant: &str,
+    ) -> Option<symbols::EnumVariantInfo> {
         self.global.enums.get(enum_name).and_then(|info| {
             info.variants
                 .iter()
@@ -1214,8 +1234,10 @@ impl<'a> InterfaceRewriter<'a> {
         if name == "Self" {
             return self.current_self_type.clone().unwrap_or(Ty::Unknown);
         }
-        if self.global.types.contains_key(name) {
-            Ty::Struct(name.to_string())
+        // `alias.Type` is known here by its bare name.
+        let type_name = name.split_once('.').map_or(name, |(_, item)| item);
+        if self.global.types.contains_key(type_name) {
+            Ty::Struct(type_name.to_string())
         } else if self.global.configs.contains_key(name) {
             Ty::Config(name.to_string())
         } else {
@@ -1230,7 +1252,10 @@ impl<'a> InterfaceRewriter<'a> {
             }
             PatternKind::EnumVariant { args, .. } => {
                 if let Ty::Enum(enum_name) = ty {
-                    if let Some(variant) = self.lookup_enum_variant(enum_name, pattern_enum_name(pattern).unwrap_or_default()) {
+                    if let Some(variant) = self.lookup_enum_variant(
+                        enum_name,
+                        pattern_enum_name(pattern).unwrap_or_default(),
+                    ) {
                         for (arg, payload_ty) in args.iter().zip(variant.payload.iter()) {
                             let payload_ty = self.resolve_type_ref(payload_ty);
                             self.bind_pattern(arg, &payload_ty);
@@ -1267,6 +1292,14 @@ impl<'a> InterfaceRewriter<'a> {
     fn binary_ty(&self, op: &crate::ast::BinaryOp, left: &Ty, right: &Ty) -> Ty {
         match op {
             crate::ast::BinaryOp::Add => match (left, right) {
+                (Ty::List(left_elem), Ty::List(right_elem)) => {
+                    let elem = if matches!(**left_elem, Ty::Unknown) {
+                        right_elem
+                    } else {
+                        left_elem
+                    };
+                    Ty::List(elem.clone())
+                }
                 (Ty::String, _) | (_, Ty::String) => Ty::String,
                 (Ty::Float, _) | (_, Ty::Float) => Ty::Float,
                 (Ty::Int, Ty::Int) => Ty::Int,
@@ -1509,7 +1542,9 @@ fn rewrite_self_in_block(block: &mut Block, target: &Ident) {
 
 fn rewrite_self_in_stmt(stmt: &mut Stmt, target: &Ident) {
     match &mut stmt.kind {
-        StmtKind::Let { expr, .. } | StmtKind::Var { expr, .. } => rewrite_self_in_expr(expr, target),
+        StmtKind::Let { expr, .. } | StmtKind::Var { expr, .. } => {
+            rewrite_self_in_expr(expr, target)
+        }
         StmtKind::Assign { target: lhs, expr } => {
             rewrite_self_in_expr(lhs, target);
             rewrite_self_in_expr(expr, target);
@@ -1594,11 +1629,7 @@ fn rewrite_self_in_expr(expr: &mut Expr, target: &Ident) {
             rewrite_self_in_expr(expr, target);
             rewrite_self_in_expr(error, target);
         }
-        ExprKind::Call {
-            callee,
-            args,
-            ..
-        } => {
+        ExprKind::Call { callee, args, .. } => {
             rewrite_self_in_expr(callee, target);
             for arg in args {
                 rewrite_self_in_expr(&mut arg.value, target);
@@ -1684,13 +1715,9 @@ fn resolve_type_ref_with_self(
         TypeRefKind::Simple(ident) if ident.name == "Self" => {
             current_self.cloned().unwrap_or(Ty::Unknown)
         }
-        TypeRefKind::Simple(ident) => resolve_simple_type_name(
-            module_id,
-            &ident.name,
-            modules,
-            import_items,
-            symbols_by_id,
-        ),
+        TypeRefKind::Simple(ident) => {
+            resolve_simple_type_name(module_id, &ident.name, modules, import_items, symbols_by_id)
+        }
         TypeRefKind::Generic { base, args } => match base.name.as_str() {
             "List" => args
                 .first()
@@ -1816,7 +1843,9 @@ fn resolve_simple_type_name(
     import_items: &HashMap<String, ModuleLink>,
     symbols_by_id: &HashMap<ModuleId, ModuleSymbols>,
 ) -> Ty {
-    if let Some(ty) = resolve_nominal_type_in_scope(module_id, name, modules, import_items, symbols_by_id) {
+    if let Some(ty) =
+        resolve_nominal_type_in_scope(module_id, name, modules, import_items, symbols_by_id)
+    {
         return ty;
     }
     match name {

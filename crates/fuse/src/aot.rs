@@ -352,16 +352,13 @@ fn link_native_binary(
             .ok_or_else(|| "runner path missing parent".to_string())?,
     )?;
     let (target_dir, rustc_tmpdir, cargo_incremental) = prepare_toolchain_env(&repo_root)?;
-    let profile = if release { "release" } else { "debug" };
-    let deps_dir = target_dir.join(profile).join("deps");
     super::emit_aot_build_progress(5, "build link dependencies");
     let (fusec_rlib, bincode_rlib, native_link_searches) = ensure_link_dependencies(
+        &repo_root,
         &target_dir,
         &rustc_tmpdir,
         &cargo_incremental,
-        profile,
         release,
-        &deps_dir,
     )?;
     let selected_deps_dirs = dependency_dirs_for(&fusec_rlib)?;
     super::emit_aot_build_progress(6, "link final binary");
@@ -406,114 +403,50 @@ fn link_native_binary(
     Ok(())
 }
 
+/// Always runs `cargo build` first, which is a no-op for current libraries, so that
+/// a link never picks up an outdated `libfusec`.
 fn ensure_link_dependencies(
+    repo_root: &Path,
     target_dir: &Path,
     rustc_tmpdir: &Path,
     cargo_incremental: &str,
-    profile: &str,
     release: bool,
-    deps_dir: &Path,
 ) -> Result<(PathBuf, PathBuf, Vec<String>), String> {
-    if let Some(existing) = resolve_usable_link_dependencies(
-        target_dir,
-        profile,
-        deps_dir,
-        rustc_tmpdir,
-        cargo_incremental,
-    ) {
-        return Ok(existing);
-    }
-
-    // If stale release artifacts exist but are not linkable, prefer a known-good
-    // debug dependency set before attempting a fresh release dependency build.
-    // This keeps AOT release linking robust on hosts that cannot reliably
-    // produce release metadata artifacts.
-    if release && resolve_link_dependencies(target_dir, profile, deps_dir).is_some() {
-        let fallback_deps = target_dir.join("debug").join("deps");
-        if let Some(existing) = resolve_usable_link_dependencies(
+    let build = |release: bool| {
+        build_link_dependencies_for_profile(
+            repo_root,
             target_dir,
-            "debug",
-            &fallback_deps,
             rustc_tmpdir,
             cargo_incremental,
-        ) {
-            return Ok(existing);
-        }
-    }
-
-    let primary_build_err =
-        build_link_dependencies_for_profile(target_dir, rustc_tmpdir, cargo_incremental, release)
-            .err();
-
-    if let Some(existing) = resolve_usable_link_dependencies(
-        target_dir,
-        profile,
-        deps_dir,
-        rustc_tmpdir,
-        cargo_incremental,
-    ) {
-        return Ok(existing);
-    }
-
-    if release {
-        let fallback_deps = target_dir.join("debug").join("deps");
-        if let Some(existing) = resolve_usable_link_dependencies(
+            release,
+        )?;
+        let profile = if release { "release" } else { "debug" };
+        let deps_dir = target_dir.join(profile).join("deps");
+        resolve_usable_link_dependencies(
             target_dir,
-            "debug",
-            &fallback_deps,
+            profile,
+            &deps_dir,
             rustc_tmpdir,
             cargo_incremental,
-        ) {
-            return Ok(existing);
-        }
-        let fallback_build_err =
-            build_link_dependencies_for_profile(target_dir, rustc_tmpdir, cargo_incremental, false)
-                .err();
-        if let Some(existing) = resolve_usable_link_dependencies(
-            target_dir,
-            "debug",
-            &fallback_deps,
-            rustc_tmpdir,
-            cargo_incremental,
-        ) {
-            return Ok(existing);
-        }
-        let mut reasons = Vec::new();
-        if let Some(err) = primary_build_err {
-            reasons.push(format!("release deps build failed: {err}"));
-        } else {
-            reasons.push("release deps unusable after build".to_string());
-        }
-        if let Some(err) = fallback_build_err {
-            reasons.push(format!("debug fallback build failed: {err}"));
-        } else {
-            reasons.push("debug fallback deps unusable".to_string());
-        }
-        return Err(format!("native link: {}", reasons.join("; ")));
-    }
-
-    if let Some(err) = primary_build_err {
-        return Err(format!(
-            "native link: failed to build link dependencies\n{err}"
-        ));
-    }
-
-    resolve_usable_link_dependencies(
-        target_dir,
-        profile,
-        deps_dir,
-        rustc_tmpdir,
-        cargo_incremental,
-    )
-    .ok_or_else(|| {
-        format!(
-            "native link: missing link dependencies in {} after successful cargo build",
-            deps_dir.display()
         )
-    })
+        .ok_or_else(|| format!("unusable link dependencies in {}", deps_dir.display()))
+    };
+    match build(release) {
+        Ok(resolved) => Ok(resolved),
+        // Some hosts cannot produce linkable release libraries.
+        Err(err) if release => build(false).map_err(|fallback_err| {
+            format!(
+                "native link: release deps failed: {err}; debug fallback failed: {fallback_err}"
+            )
+        }),
+        Err(err) => Err(format!(
+            "native link: failed to build link dependencies\n{err}"
+        )),
+    }
 }
 
 fn build_link_dependencies_for_profile(
+    repo_root: &Path,
     target_dir: &Path,
     rustc_tmpdir: &Path,
     cargo_incremental: &str,
@@ -521,7 +454,11 @@ fn build_link_dependencies_for_profile(
 ) -> Result<(), String> {
     let mut build_cmd = ProcessCommand::new("cargo");
     apply_toolchain_env(&mut build_cmd, target_dir, rustc_tmpdir, cargo_incremental);
-    build_cmd.arg("build").arg("-p").arg("fusec");
+    build_cmd
+        .current_dir(repo_root)
+        .arg("build")
+        .arg("-p")
+        .arg("fusec");
     if release {
         build_cmd.arg("--release");
     }
@@ -1204,6 +1141,8 @@ fn classify_runtime_error_code(message: &str) -> &'static str {
         return "runtime_task_expected";
     }
     if message.starts_with("range expects")
+        || message.starts_with("text.slice out of range")
+        || message.starts_with("process.exit code out of range")
         || message == "range start must be <= end"
         || message == "invalid range bounds"
     {

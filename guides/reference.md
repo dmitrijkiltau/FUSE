@@ -224,9 +224,9 @@ enum Status:
 match user.status:
   Active -> serve_request()
   Suspended(reason = r):
-    return Err(std.Error.Forbidden(message = "suspended: ${r}"))
+    return null ?! std.Error.Forbidden(message = "suspended: ${r}")
   Banned(reason = r, since = _):
-    return Err(std.Error.Forbidden(message = "banned: ${r}"))
+    return null ?! std.Error.Forbidden(message = "banned: ${r}")
 ```
 
 Enums encode to JSON as a tagged object:
@@ -387,6 +387,18 @@ items[0]  = "updated"        # bounds-checked assignment
 map["k"]  = "v"              # insert or overwrite
 
 let safe = items?[0]         # null if out of bounds (optional index)
+let count = list.len(items)
+```
+
+### List concatenation
+
+`a + b` on two lists of the same element type returns a new list. There is no `push`; append with a
+one-element list.
+
+```fuse
+var names: List<String> = []
+names = names + ["ada"]      # amortized O(1) when assigned back to the same `var`
+let all = names + ["grace"]  # `names` is unchanged
 ```
 
 ---
@@ -455,6 +467,7 @@ requires db
 requires network
 requires time
 requires crypto
+requires fs
 ```
 
 | Capability | Gates access to |
@@ -463,6 +476,7 @@ requires crypto
 | `network` | `serve(...)`, `http.*` |
 | `time` | `time.*` |
 | `crypto` | `crypto.*` |
+| `fs` | `fs.*` |
 
 Calling an imported function that requires a capability you haven't declared is a
 compile-time error. Capabilities do not leak across module boundaries silently.
@@ -893,12 +907,16 @@ fn create(input: Input) -> Output!ValidationError!DbError: ...
 
 ```fuse
 match db.from("users").where("id", "=", id).one<User>():
-  None    -> return Err(NotFound(message = "not found"))
-  Some(u) -> return Ok(u)
+  None:
+    return null ?! NotFound(message = "not found")   # returns Err
+  Some(u):
+    return u                                        # returns Ok
 
 match http.get(url):
-  Ok(resp)  -> return json.decode(resp.body)
-  Err(e)    -> log("error", "fetch failed", e.code)
+  Ok(resp):
+    return json.decode(resp.body)
+  Err(e):
+    log("error", "fetch failed", e.code)
 ```
 
 ### Error types
@@ -914,7 +932,8 @@ type AuthError:
   message: String
 ```
 
-Use `std.Error.*` for automatic HTTP status mapping (see Services section).
+Use `std.Error.*` for automatic HTTP status mapping (see Services section). `fs.error` is a builtin
+error type (see Builtins Reference).
 
 ---
 
@@ -1218,6 +1237,58 @@ supported for asset files (no named or aliased asset imports).
 | `crypto.hmac` | `(algo: String, key: Bytes, data: Bytes) -> Bytes` | HMAC |
 | `crypto.random_bytes` | `(n: Int) -> Bytes` | Cryptographically secure random |
 | `crypto.constant_time_eq` | `(a: Bytes, b: Bytes) -> Bool` | Timing-safe compare |
+
+### Text and lists
+
+| Builtin | Signature | Description |
+|---|---|---|
+| `text.len` | `(s: String) -> Int` | Count of Unicode scalar values |
+| `text.byte_len` | `(s: String) -> Int` | Length in UTF-8 bytes |
+| `text.chars` | `(s: String) -> List<String>` | One string per scalar value |
+| `text.slice` | `(s: String, start: Int, count: Int) -> String` | Runtime error if out of range |
+| `text.to_int` | `(s: String) -> Int?` | `[+-]?[0-9]+` that fits `Int`, else `null` |
+| `text.to_float` | `(s: String) -> Float?` | Decimal float (no `inf`/`nan`), else `null` |
+| `list.len` | `(xs: List<T>) -> Int` | Element count |
+
+`text.to_int` and `text.to_float` turn input into numbers; they do not trim, so `" 1"` is `null`.
+Use `??` for a default, or compare with `null` to report bad input:
+
+```fuse
+let port = text.to_int(input("port: ")) ?? 3000
+```
+
+Strings cannot be indexed; use `text.chars`. A declaration of your own named `text`, `list`, `fs`,
+or `process` takes precedence over the builtin namespace.
+
+### File system (`requires fs`)
+
+| Builtin | Signature | Description |
+|---|---|---|
+| `fs.read` | `(path: String) -> String!fs.error` | Read a whole file as UTF-8 |
+| `fs.write` | `(path: String, contents: String) -> Unit!fs.error` | Create or truncate a file |
+
+`fs.error` has `code`, `message`, and `path`. Codes: `not_found`, `permission_denied`,
+`is_directory`, `invalid_utf8`, `invalid_path`, `io_error`. Relative paths resolve against the
+process working directory. There is no sandbox.
+
+```fuse
+requires fs
+
+fn load(path: String) -> String:
+  match fs.read(path):
+    Ok(contents):
+      return contents
+    Err(e):
+      return "cannot read ${e.path}: ${e.code}"
+```
+
+### Process
+
+| Builtin | Signature | Description |
+|---|---|---|
+| `process.exit` | `(code: Int)` | Flush output and exit; `code` is `0..255` |
+
+Not allowed in route bodies, `spawn` blocks, `transaction:` blocks, or `test` blocks.
 
 ### Database (`requires db`)
 

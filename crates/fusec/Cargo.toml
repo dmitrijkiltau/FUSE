@@ -14,6 +14,12 @@ path = "src/lib.rs"
 name = "fusec"
 path = "src/main.rs"
 
+[features]
+# The compiler lexes with the FUSE lexer (`src/lexer.fuse`) running on the native backend (RFC 0018).
+# This feature builds the Rust lexer `lexer.rs` in its place: the seed that compiles `lexer.fuse`
+# and the reference it is tested against, for recovery and for comparison.
+seed-lexer = []
+
 [dependencies]
 bincode = "1.3"
 fuse-rt = { path = "../fuse-rt" }

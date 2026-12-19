@@ -76,8 +76,9 @@ pub(crate) const COMPLETION_KEYWORDS: [&str; 36] = [
     "without",
     "spawn",
 ];
-pub(crate) const COMPLETION_BUILTIN_RECEIVERS: [&str; 9] = [
-    "db", "json", "html", "svg", "request", "response", "http", "time", "crypto",
+pub(crate) const COMPLETION_BUILTIN_RECEIVERS: [&str; 13] = [
+    "db", "json", "html", "svg", "request", "response", "http", "time", "crypto", "text", "list",
+    "fs", "process",
 ];
 pub(crate) const COMPLETION_BUILTIN_FUNCTIONS: [&str; 9] = [
     "print",

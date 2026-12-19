@@ -7,15 +7,17 @@ Describe what changed and why.
 - [ ] Language/static semantics
 - [ ] Runtime semantics/boundary behavior
 - [ ] Tooling/CLI/LSP
-- [ ] Docs/site only
+- [ ] Docs only
 - [ ] Test only
 
 ## Required checks run
 
 - [ ] `scripts/semantic_suite.sh` (when semantics changed)
 - [ ] `scripts/authority_parity.sh` (when semantics/runtime/backends changed)
-- [ ] `scripts/release_smoke.sh` (for release-critical changes)
-- [ ] `scripts/fuse check --manifest-path docs` (when docs site changed)
+- [ ] `scripts/lsp_suite.sh` (when the LSP or VS Code extension changed)
+- [ ] `scripts/bootstrap_lexer_check.sh` (when `lexer.fuse` or `lexer.rs` changed)
+- [ ] `scripts/list_scaling_gate.sh` (when list/map performance could change)
+- [ ] `scripts/release_smoke.sh` (for contract-facing, release, or packaging changes)
 
 Paste key command results:
 

@@ -16,6 +16,8 @@ mod http_client;
 pub mod interp;
 pub mod ir;
 pub mod lexer;
+#[cfg(not(feature = "seed-lexer"))]
+mod lexer_fuse;
 pub mod loader;
 pub mod manifest;
 pub mod native;
@@ -27,6 +29,7 @@ mod runtime_assets;
 mod runtime_capabilities;
 mod runtime_io;
 mod runtime_svg;
+mod runtime_tooling;
 pub mod runtime_types;
 pub mod sema;
 pub mod span;

@@ -297,7 +297,10 @@ fn main() -> String:
     assert!(
         load_diags.is_empty(),
         "unexpected loader diagnostics: {:?}",
-        load_diags.iter().map(|diag| &diag.message).collect::<Vec<_>>()
+        load_diags
+            .iter()
+            .map(|diag| &diag.message)
+            .collect::<Vec<_>>()
     );
     let (_analysis, diags) = sema::analyze_registry(&registry);
     assert!(
@@ -325,12 +328,17 @@ fn main() -> String:
     assert!(
         load_diags.is_empty(),
         "unexpected loader diagnostics: {:?}",
-        load_diags.iter().map(|diag| &diag.message).collect::<Vec<_>>()
+        load_diags
+            .iter()
+            .map(|diag| &diag.message)
+            .collect::<Vec<_>>()
     );
     let (_analysis, diags) = sema::analyze_registry(&registry);
     let messages: Vec<String> = diags.into_iter().map(|diag| diag.message).collect();
     assert!(
-        messages.iter().any(|message| message == "duplicate symbol: Docs"),
+        messages
+            .iter()
+            .any(|message| message == "duplicate symbol: Docs"),
         "expected duplicate asset import diagnostic, got {messages:?}"
     );
     let _ = fs::remove_dir_all(&dir);
@@ -1124,10 +1132,7 @@ fn main():
 "#;
     // Join query is not avoidable; no diagnostic expected.
     let codes = analyze_codes(src);
-    assert!(
-        codes.is_empty(),
-        "expected no diagnostics, got: {codes:?}"
-    );
+    assert!(codes.is_empty(), "expected no diagnostics, got: {codes:?}");
 }
 
 #[test]
@@ -1173,5 +1178,63 @@ fn foo():
     assert!(
         !codes.contains(&"FUSE_RAW_QUERY_UNANNOTATED".to_string()),
         "expected annotation inside transaction to suppress warning, got: {codes:?}"
+    );
+}
+
+#[test]
+fn list_concatenation_type_checks() {
+    let src = r#"
+type Token:
+  text: String
+
+fn push(tokens: List<Token>, token: Token) -> List<Token>:
+  return tokens + [token]
+
+fn optional(xs: List<Int>) -> List<Int?>:
+  return xs + [null]
+
+fn build() -> List<String>:
+  var cs: List<String> = []
+  cs = cs + ["a"]
+  cs = [] + cs + []
+  return cs
+"#;
+    assert_diags(src, &[]);
+}
+
+#[test]
+fn list_concatenation_rejects_incompatible_element_types() {
+    let src = r#"
+fn main():
+  let xs = [1] + ["a"]
+"#;
+    assert_diags(src, &["Error: incompatible types"]);
+}
+
+#[test]
+fn list_concatenation_result_keeps_its_element_type() {
+    let src = r#"
+fn bad(xs: List<Int>) -> List<String>:
+  return xs + [1]
+"#;
+    assert_diags(
+        src,
+        &["Error: type mismatch: expected List<String>, found List<Int>"],
+    );
+}
+
+#[test]
+fn list_arithmetic_other_than_concatenation_is_rejected() {
+    let src = r#"
+fn main():
+  let xs = [1] - [1]
+  let ys = [1] + 1
+"#;
+    assert_diags(
+        src,
+        &[
+            "Error: binary operator requires numeric types",
+            "Error: binary operator requires numeric types",
+        ],
     );
 }

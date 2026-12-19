@@ -161,7 +161,7 @@ fn count_grouped_by_status() {
 
     // Build a map of status -> count from the result rows.
     let mut counts: HashMap<String, i64> = HashMap::new();
-    for row in &rows {
+    for row in rows.iter() {
         let Value::Map(map) = row else {
             panic!("expected row to be a map, got {row:?}");
         };
@@ -201,7 +201,7 @@ fn sum_grouped_by_status() {
     assert_eq!(rows.len(), 2, "expected 2 groups (open, closed)");
 
     let mut sums: HashMap<String, i64> = HashMap::new();
-    for row in &rows {
+    for row in rows.iter() {
         let Value::Map(map) = row else {
             panic!("expected row to be a map, got {row:?}");
         };
@@ -241,7 +241,7 @@ fn avg_grouped_by_status() {
     assert_eq!(rows.len(), 2, "expected 2 groups (open, closed)");
 
     let mut avgs: HashMap<String, f64> = HashMap::new();
-    for row in &rows {
+    for row in rows.iter() {
         let Value::Map(map) = row else {
             panic!("expected row to be a map, got {row:?}");
         };
@@ -321,7 +321,7 @@ fn count_by_status() -> List<StatusCount>:
     assert_eq!(rows.len(), 2, "expected 2 groups");
 
     let mut counts: HashMap<String, i64> = HashMap::new();
-    for row in &rows {
+    for row in rows.iter() {
         let Value::Struct { fields, .. } = row else {
             panic!("expected Struct row, got {row:?}");
         };
