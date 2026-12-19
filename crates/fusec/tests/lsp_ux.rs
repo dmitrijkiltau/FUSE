@@ -711,8 +711,14 @@ fn main():
     assert_eq!(type_decl_ty, type_ref_ty, "custom type ref token mismatch");
     assert_eq!(fn_decl_ty, fn_call_ty, "function token mismatch");
     assert_ne!(param_ty, local_ty, "parameter and local should differ");
-    assert_ne!(param_ty, type_ref_ty, "parameter should not look like a type");
-    assert_ne!(fn_decl_ty, param_ty, "function should not look like a parameter");
+    assert_ne!(
+        param_ty, type_ref_ty,
+        "parameter should not look like a type"
+    );
+    assert_ne!(
+        fn_decl_ty, param_ty,
+        "function should not look like a parameter"
+    );
 
     send_request(
         &mut stdin,
@@ -826,15 +832,27 @@ app "Demo":
         token_type_at(&rows, interp_name_line, interp_name_col).expect("token for ${name}");
     let interp_app_ty =
         token_type_at(&rows, interp_app_line, interp_app_col).expect("token for App in string");
-    let interp_port_ty = token_type_at(&rows, interp_app_line, interp_port_col)
-        .expect("token for port in string");
-    let string_text_ty = token_type_at(&rows, string_text_line, string_text_col)
-        .expect("token for raw string text");
+    let interp_port_ty =
+        token_type_at(&rows, interp_app_line, interp_port_col).expect("token for port in string");
+    let string_text_ty =
+        token_type_at(&rows, string_text_line, string_text_col).expect("token for raw string text");
 
-    assert_eq!(param_decl_ty, interp_name_ty, "interpolated name token mismatch");
-    assert_eq!(config_decl_ty, interp_app_ty, "interpolated App token mismatch");
-    assert_eq!(field_decl_ty, interp_port_ty, "interpolated port token mismatch");
-    assert_ne!(string_text_ty, interp_name_ty, "string text should differ from name");
+    assert_eq!(
+        param_decl_ty, interp_name_ty,
+        "interpolated name token mismatch"
+    );
+    assert_eq!(
+        config_decl_ty, interp_app_ty,
+        "interpolated App token mismatch"
+    );
+    assert_eq!(
+        field_decl_ty, interp_port_ty,
+        "interpolated port token mismatch"
+    );
+    assert_ne!(
+        string_text_ty, interp_name_ty,
+        "string text should differ from name"
+    );
     assert_ne!(interp_app_ty, interp_port_ty, "App and port should differ");
 
     send_request(
@@ -861,7 +879,7 @@ fn lsp_multi_package_definition_and_references_smoke() {
     )
     .expect("write fuse.toml");
 
-        let main_src = r#"import Core from "root:lib/core"
+    let main_src = r#"import Core from "root:lib/core"
 import Auth from "dep:Auth/lib"
 
 type CoreThing:
@@ -1124,8 +1142,7 @@ fn main():
     let prepare = wait_response(&mut stdout, 6);
     let prepare_text = json::encode(&prepare);
     assert!(
-        prepare_text.contains("\"placeholder\":\"Core\"")
-            && prepare_text.contains("\"range\""),
+        prepare_text.contains("\"placeholder\":\"Core\"") && prepare_text.contains("\"range\""),
         "prepareRename on root module alias receiver should expose the alias range: {prepare_text}"
     );
 
@@ -1165,7 +1182,10 @@ fn main():
     let mut alias_refs_ctx = BTreeMap::new();
     alias_refs_ctx.insert("includeDeclaration".to_string(), JsonValue::Bool(true));
     let mut alias_refs_params = BTreeMap::new();
-    alias_refs_params.insert("textDocument".to_string(), JsonValue::Object(alias_refs_doc));
+    alias_refs_params.insert(
+        "textDocument".to_string(),
+        JsonValue::Object(alias_refs_doc),
+    );
     alias_refs_params.insert("position".to_string(), JsonValue::Object(alias_refs_pos));
     alias_refs_params.insert("context".to_string(), JsonValue::Object(alias_refs_ctx));
     send_request(
@@ -1217,7 +1237,10 @@ fn main():
         JsonValue::Number((dep_call_col + 1) as f64),
     );
     let mut dep_prepare_params = BTreeMap::new();
-    dep_prepare_params.insert("textDocument".to_string(), JsonValue::Object(dep_prepare_doc));
+    dep_prepare_params.insert(
+        "textDocument".to_string(),
+        JsonValue::Object(dep_prepare_doc),
+    );
     dep_prepare_params.insert("position".to_string(), JsonValue::Object(dep_prepare_pos));
     send_request(
         &mut stdin,
@@ -1494,7 +1517,10 @@ fn main():
     let mut format_req_doc = BTreeMap::new();
     format_req_doc.insert("uri".to_string(), JsonValue::String(format_uri.clone()));
     let mut format_params = BTreeMap::new();
-    format_params.insert("textDocument".to_string(), JsonValue::Object(format_req_doc));
+    format_params.insert(
+        "textDocument".to_string(),
+        JsonValue::Object(format_req_doc),
+    );
     send_request(
         &mut stdin,
         4,

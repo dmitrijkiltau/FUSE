@@ -156,14 +156,18 @@ fn main():
         "references from callsite should include local callsite entries: {refs_from_call_text}"
     );
 
-    let mut alias_refs_params = match position_params(&main_uri, main_greet_line, main_greet_col + 1) {
-        JsonValue::Object(params) => params,
-        _ => unreachable!(),
-    };
+    let mut alias_refs_params =
+        match position_params(&main_uri, main_greet_line, main_greet_col + 1) {
+            JsonValue::Object(params) => params,
+            _ => unreachable!(),
+        };
     let mut alias_refs_context = BTreeMap::new();
     alias_refs_context.insert("includeDeclaration".to_string(), JsonValue::Bool(true));
     alias_refs_params.insert("context".to_string(), JsonValue::Object(alias_refs_context));
-    let alias_refs = lsp.request("textDocument/references", JsonValue::Object(alias_refs_params));
+    let alias_refs = lsp.request(
+        "textDocument/references",
+        JsonValue::Object(alias_refs_params),
+    );
     let alias_refs_text = json::encode(&alias_refs);
     assert!(
         alias_refs_text.contains(&main_uri),
@@ -223,7 +227,10 @@ fn main():
         let Some(JsonValue::String(new_text)) = edit_obj.get("newText") else {
             continue;
         };
-        assert_eq!(new_text, "helpers", "module alias rename should use requested name");
+        assert_eq!(
+            new_text, "helpers",
+            "module alias rename should use requested name"
+        );
         let Some(JsonValue::Object(range_obj)) = edit_obj.get("range") else {
             continue;
         };
@@ -244,11 +251,11 @@ fn main():
     );
 
     let (endpoint_call_line, endpoint_call_col) = line_col_of(main_src, "endpoint(\"B\")");
-    let mut rename_endpoint = match position_params(&main_uri, endpoint_call_line, endpoint_call_col + 1)
-    {
-        JsonValue::Object(params) => params,
-        _ => unreachable!(),
-    };
+    let mut rename_endpoint =
+        match position_params(&main_uri, endpoint_call_line, endpoint_call_col + 1) {
+            JsonValue::Object(params) => params,
+            _ => unreachable!(),
+        };
     rename_endpoint.insert(
         "newName".to_string(),
         JsonValue::String("dispatch".to_string()),
@@ -544,7 +551,10 @@ fn lsp_definition_navigates_asset_import_paths() {
         "fn unused() -> Int:\n  return 0\n",
     );
     write_project_file(
-        &dir.join("deps").join("fixtures").join("auth").join("login.json"),
+        &dir.join("deps")
+            .join("fixtures")
+            .join("auth")
+            .join("login.json"),
         "{\"token\":\"abc123\"}",
     );
 
@@ -564,7 +574,12 @@ fn main():
     let main_uri = path_to_uri(&main_path);
     let docs_uri = path_to_uri(&dir.join("README.md"));
     let policy_uri = path_to_uri(&dir.join("content").join("policy.md"));
-    let auth_uri = path_to_uri(&dir.join("deps").join("fixtures").join("auth").join("login.json"));
+    let auth_uri = path_to_uri(
+        &dir.join("deps")
+            .join("fixtures")
+            .join("auth")
+            .join("login.json"),
+    );
     let mut lsp = LspClient::spawn_with_root(&root_uri);
 
     lsp.open_document(&main_uri, main_src, 1);

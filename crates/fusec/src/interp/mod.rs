@@ -16,17 +16,17 @@ use fuse_rt::{
     validate as rt_validate,
 };
 
-use crate::frontend::component::component_fn_decl;
 use crate::ast::{
-    AppDecl, BinaryOp, Block, ConfigDecl, EnumDecl, Expr, ExprKind, FnDecl,
-    HttpVerb, Ident, InterpPart, Item, Literal, MigrationDecl, Pattern, PatternField,
-    PatternKind, Program, RouteDecl, ServiceDecl, Stmt, StmtKind, StructField, TestDecl, TypeDecl,
-    TypeRef, TypeRefKind, UnaryOp,
+    AppDecl, BinaryOp, Block, ConfigDecl, EnumDecl, Expr, ExprKind, FnDecl, HttpVerb, Ident,
+    InterpPart, Item, Literal, MigrationDecl, Pattern, PatternField, PatternKind, Program,
+    RouteDecl, ServiceDecl, Stmt, StmtKind, StructField, TestDecl, TypeDecl, TypeRef, TypeRefKind,
+    UnaryOp,
 };
 use crate::callbind::{
     CallArgSpec, CallBindError, ParamBinding, ParamSpec, bind_call_args, bind_positional_args,
 };
 use crate::db::{DEFAULT_DB_POOL_SIZE, Db, Query, parse_db_pool_size, parse_db_pool_size_value};
+use crate::frontend::component::component_fn_decl;
 use crate::frontend::html_shorthand::{CanonicalizationPhase, validate_named_args_for_phase};
 use crate::frontend::html_tag_builtin::should_use_html_tag_builtin;
 use crate::html_tags::{self, HtmlTagKind};
@@ -1627,7 +1627,10 @@ impl Interpreter {
                 let iter_value = iter_value.unboxed();
                 let items = match iter_value {
                     Value::List(items) => items,
-                    Value::Map(items) => Arc::unwrap_or_clone(items).into_values().collect::<Vec<_>>().into(),
+                    Value::Map(items) => Arc::unwrap_or_clone(items)
+                        .into_values()
+                        .collect::<Vec<_>>()
+                        .into(),
                     other => {
                         return Err(ExecError::Runtime(format!(
                             "cannot iterate over {}",
@@ -1952,7 +1955,10 @@ impl Interpreter {
                 let iter_value = self.eval_expr(iter)?.unboxed();
                 let items = match iter_value {
                     Value::List(items) => items,
-                    Value::Map(items) => Arc::unwrap_or_clone(items).into_values().collect::<Vec<_>>().into(),
+                    Value::Map(items) => Arc::unwrap_or_clone(items)
+                        .into_values()
+                        .collect::<Vec<_>>()
+                        .into(),
                     other => {
                         return Err(ExecError::Runtime(format!(
                             "cannot iterate over {}",
@@ -3158,7 +3164,7 @@ impl Interpreter {
                     _ => {
                         return Err(ExecError::Runtime(
                             "query.join expects a table name string".to_string(),
-                        ))
+                        ));
                     }
                 };
                 let left_col = match args.get(2) {
@@ -3166,7 +3172,7 @@ impl Interpreter {
                     _ => {
                         return Err(ExecError::Runtime(
                             "query.join expects a left column string".to_string(),
-                        ))
+                        ));
                     }
                 };
                 let right_col = match args.get(3) {
@@ -3174,10 +3180,12 @@ impl Interpreter {
                     _ => {
                         return Err(ExecError::Runtime(
                             "query.join expects a right column string".to_string(),
-                        ))
+                        ));
                     }
                 };
-                let next = query.join(table, left_col, right_col).map_err(ExecError::Runtime)?;
+                let next = query
+                    .join(table, left_col, right_col)
+                    .map_err(ExecError::Runtime)?;
                 Ok(Value::Query(next))
             }
             "query.left_join" => {
@@ -3191,7 +3199,7 @@ impl Interpreter {
                     _ => {
                         return Err(ExecError::Runtime(
                             "query.left_join expects a Query".to_string(),
-                        ))
+                        ));
                     }
                 };
                 let table = match args.get(1) {
@@ -3199,7 +3207,7 @@ impl Interpreter {
                     _ => {
                         return Err(ExecError::Runtime(
                             "query.left_join expects a table name string".to_string(),
-                        ))
+                        ));
                     }
                 };
                 let left_col = match args.get(2) {
@@ -3207,7 +3215,7 @@ impl Interpreter {
                     _ => {
                         return Err(ExecError::Runtime(
                             "query.left_join expects a left column string".to_string(),
-                        ))
+                        ));
                     }
                 };
                 let right_col = match args.get(3) {
@@ -3215,7 +3223,7 @@ impl Interpreter {
                     _ => {
                         return Err(ExecError::Runtime(
                             "query.left_join expects a right column string".to_string(),
-                        ))
+                        ));
                     }
                 };
                 let next = query
@@ -3234,7 +3242,7 @@ impl Interpreter {
                     _ => {
                         return Err(ExecError::Runtime(
                             "query.group_by expects a Query".to_string(),
-                        ))
+                        ));
                     }
                 };
                 let fields = match args.get(1) {
@@ -3246,7 +3254,7 @@ impl Interpreter {
                                 _ => {
                                     return Err(ExecError::Runtime(
                                         "query.group_by expects a list of strings".to_string(),
-                                    ))
+                                    ));
                                 }
                             }
                         }
@@ -3255,7 +3263,7 @@ impl Interpreter {
                     _ => {
                         return Err(ExecError::Runtime(
                             "query.group_by expects a list of strings".to_string(),
-                        ))
+                        ));
                     }
                 };
                 let next = query.group_by(fields).map_err(ExecError::Runtime)?;
@@ -3276,7 +3284,7 @@ impl Interpreter {
                     _ => {
                         return Err(ExecError::Runtime(
                             "query.sum expects a field name string".to_string(),
-                        ))
+                        ));
                     }
                 };
                 let has_group_by = !query.group_by_fields().is_empty();
@@ -3310,7 +3318,7 @@ impl Interpreter {
                     _ => {
                         return Err(ExecError::Runtime(
                             "query.avg expects a field name string".to_string(),
-                        ))
+                        ));
                     }
                 };
                 let has_group_by = !query.group_by_fields().is_empty();
@@ -4470,10 +4478,7 @@ impl Interpreter {
                 .get(field)
                 .cloned()
                 .ok_or_else(|| ExecError::Runtime(format!("unknown field {field}"))),
-            Value::Map(map) => Ok(map
-                .get(field)
-                .cloned()
-                .unwrap_or(Value::Null)),
+            Value::Map(map) => Ok(map.get(field).cloned().unwrap_or(Value::Null)),
             _ => Err(ExecError::Runtime(
                 "member access not supported on this value".to_string(),
             )),
@@ -4973,9 +4978,7 @@ impl Interpreter {
         let left = left.unboxed();
         let right = right.unboxed();
         match (left, right) {
-            (Value::List(a), Value::List(b)) => {
-                Ok(Value::List(a.appended(&b)))
-            }
+            (Value::List(a), Value::List(b)) => Ok(Value::List(a.appended(&b))),
             (Value::String(a), Value::String(b)) => Ok(Value::String(format!("{a}{b}"))),
             (Value::String(a), b) => Ok(Value::String(format!("{a}{}", b.to_string_value()))),
             (a, Value::String(b)) => Ok(Value::String(format!("{}{}", a.to_string_value(), b))),

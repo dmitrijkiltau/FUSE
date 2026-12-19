@@ -10,8 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod support;
 use support::http::{
     DelayedHttpExchange, HttpResponse, ScriptedHttpExchange, send_http_request_with_retry,
-    spawn_delayed_http_server,
-    spawn_handshake_only_https_server, spawn_scripted_http_server, spawn_scripted_https_server,
+    spawn_delayed_http_server, spawn_handshake_only_https_server, spawn_scripted_http_server,
+    spawn_scripted_https_server,
 };
 use support::net::{find_free_port, skip_if_loopback_unavailable};
 
@@ -226,7 +226,10 @@ app "demo":
             },
         ]);
         let env = vec![
-            ("UPSTREAM_GET".to_string(), format!("http://127.0.0.1:{port}/ok")),
+            (
+                "UPSTREAM_GET".to_string(),
+                format!("http://127.0.0.1:{port}/ok"),
+            ),
             (
                 "UPSTREAM_POST".to_string(),
                 format!("http://127.0.0.1:{port}/submit"),
@@ -301,7 +304,9 @@ app "demo":
             String::from_utf8_lossy(&output.stderr)
         );
         server.join().expect("join scripted upstream server");
-        tls_server.join().expect("join scripted upstream tls server");
+        tls_server
+            .join()
+            .expect("join scripted upstream tls server");
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
             "STATUS:http_status:404:missing\nTLS:tls_error\n",
@@ -356,14 +361,18 @@ app "demo":
             "{backend} stderr: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        tls_server.join().expect("join scripted upstream tls server");
+        tls_server
+            .join()
+            .expect("join scripted upstream tls server");
         assert_eq!(String::from_utf8_lossy(&output.stdout), "HTTPS:200:ok:hi\n");
     }
 }
 
 #[test]
 fn http_client_timeout_and_outbound_observability_across_backends() {
-    if skip_if_loopback_unavailable("http_client_timeout_and_outbound_observability_across_backends") {
+    if skip_if_loopback_unavailable(
+        "http_client_timeout_and_outbound_observability_across_backends",
+    ) {
         return;
     }
     let program = r#"
@@ -401,7 +410,10 @@ app "demo":
             backend,
             program,
             &[
-                ("UPSTREAM_OK".to_string(), format!("http://127.0.0.1:{ok_port}/ok")),
+                (
+                    "UPSTREAM_OK".to_string(),
+                    format!("http://127.0.0.1:{ok_port}/ok"),
+                ),
                 (
                     "UPSTREAM_SLOW".to_string(),
                     format!("http://127.0.0.1:{slow_port}/slow"),
@@ -425,12 +437,30 @@ app "demo":
             "{backend} stdout: {stdout}"
         );
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("\"event\":\"http.client.request\""), "{backend} stderr: {stderr}");
-        assert!(stderr.contains("\"metric\":\"http.client.request\""), "{backend} stderr: {stderr}");
-        assert!(stderr.contains(&format!("\"runtime\":\"{backend}\"")), "{backend} stderr: {stderr}");
-        assert!(stderr.contains("\"outcome\":\"success\""), "{backend} stderr: {stderr}");
-        assert!(stderr.contains("\"outcome\":\"error\""), "{backend} stderr: {stderr}");
-        assert!(stderr.contains("\"error_code\":\"timeout\""), "{backend} stderr: {stderr}");
+        assert!(
+            stderr.contains("\"event\":\"http.client.request\""),
+            "{backend} stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("\"metric\":\"http.client.request\""),
+            "{backend} stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("\"runtime\":\"{backend}\"")),
+            "{backend} stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("\"outcome\":\"success\""),
+            "{backend} stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("\"outcome\":\"error\""),
+            "{backend} stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("\"error_code\":\"timeout\""),
+            "{backend} stderr: {stderr}"
+        );
     }
 }
 

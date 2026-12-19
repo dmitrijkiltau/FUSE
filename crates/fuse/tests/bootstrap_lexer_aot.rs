@@ -30,7 +30,13 @@ fn repo_root() -> PathBuf {
 
 fn repo_fuse_files(root: &Path) -> Vec<String> {
     let output = Command::new("git")
-        .args(["ls-files", "--cached", "--others", "--exclude-standard", "*.fuse"])
+        .args([
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "*.fuse",
+        ])
         .current_dir(root)
         .output()
         .expect("run git ls-files");
@@ -56,7 +62,8 @@ fn build_aot_lexer(root: &Path, entry: &str, app: &str) -> (PathBuf, PathBuf) {
     // The entry imports the lexer by its repository path; the project directory holds both side
     // by side.
     fs::copy(root.join(LEXER_SOURCE), dir.join("lexer.fuse")).expect("copy lexer");
-    let entry_src = fs::read_to_string(root.join("bootstrap/lexer").join(entry)).expect("read entry");
+    let entry_src =
+        fs::read_to_string(root.join("bootstrap/lexer").join(entry)).expect("read entry");
     let entry_src = entry_src.replace("\"../../crates/fusec/src/lexer\"", "\"./lexer\"");
     fs::write(dir.join(entry), entry_src).expect("write entry");
     fs::write(
@@ -75,10 +82,11 @@ fn build_aot_lexer(root: &Path, entry: &str, app: &str) -> (PathBuf, PathBuf) {
         "build stderr: {}",
         String::from_utf8_lossy(&build.stderr)
     );
-    let binary = dir
-        .join(".fuse")
-        .join("build")
-        .join(if cfg!(windows) { "program.aot.exe" } else { "program.aot" });
+    let binary = dir.join(".fuse").join("build").join(if cfg!(windows) {
+        "program.aot.exe"
+    } else {
+        "program.aot"
+    });
     assert!(binary.exists(), "expected {}", binary.display());
     (dir, binary)
 }
@@ -91,16 +99,29 @@ fn aot_lexer_matches_lexer_rs() {
     let mut paths = repo_fuse_files(&root);
     let mut corpus: Vec<String> = fs::read_dir(root.join("bootstrap/lexer/corpus"))
         .expect("corpus directory")
-        .map(|entry| format!("bootstrap/lexer/corpus/{}", entry.expect("entry").file_name().to_string_lossy()))
+        .map(|entry| {
+            format!(
+                "bootstrap/lexer/corpus/{}",
+                entry.expect("entry").file_name().to_string_lossy()
+            )
+        })
         .collect();
     corpus.sort();
     paths.extend(corpus);
     paths.dedup();
-    assert!(paths.len() >= 80, "expected files and corpus, got {}", paths.len());
+    assert!(
+        paths.len() >= 80,
+        "expected files and corpus, got {}",
+        paths.len()
+    );
 
     // One process covers every input; a built binary reads its inputs from the environment.
     let list = dir.join("files.txt");
-    fs::write(&list, paths.iter().map(|p| format!("{p}\n")).collect::<String>()).expect("write list");
+    fs::write(
+        &list,
+        paths.iter().map(|p| format!("{p}\n")).collect::<String>(),
+    )
+    .expect("write list");
     let output = Command::new(&binary)
         .env("LEXER_DUMP_LIST", &list)
         .current_dir(&root)
@@ -124,7 +145,11 @@ fn aot_lexer_matches_lexer_rs() {
             .zip(expected.lines())
             .position(|(a, e)| a != e)
             .unwrap_or_else(|| aot.lines().count().min(expected.lines().count()));
-        let case = expected.lines().take(at + 1).filter(|l| l.starts_with("=== ")).last();
+        let case = expected
+            .lines()
+            .take(at + 1)
+            .filter(|l| l.starts_with("=== "))
+            .last();
         panic!(
             "aot differs from lexer.rs at line {at} ({case:?}): aot={:?} rust={:?}",
             aot.lines().nth(at),
@@ -207,7 +232,10 @@ fn bootstrap_lexer_latency() {
     let mut ast = Interpreter::with_registry(&registry);
     let (dir, binary) = build_aot_lexer(&root, "bench.fuse", "lexer_bench");
 
-    println!("native load + compile + first call: {:.0} ms", native_ready.as_secs_f64() * 1000.0);
+    println!(
+        "native load + compile + first call: {:.0} ms",
+        native_ready.as_secs_f64() * 1000.0
+    );
     println!("| Input | Bytes | Tokens | Rust ms | lex() ms | AST ms | Native ms | AOT ms |");
     println!("|---|---|---|---|---|---|---|---|");
     for (name, src) in latency_inputs(&root) {
@@ -225,7 +253,9 @@ fn bootstrap_lexer_latency() {
         });
         let ast_ms = median_ms(|| {
             let args = HashMap::from([("src".to_string(), Value::String(src.clone()))]);
-            let result = ast.call_function_with_named_args("lex", &args).expect("ast lex");
+            let result = ast
+                .call_function_with_named_args("lex", &args)
+                .expect("ast lex");
             assert_eq!(token_count(&result), tokens, "ast {name}");
         });
         let native_ms = median_ms(|| {
@@ -248,9 +278,14 @@ fn bootstrap_lexer_latency() {
                     .output()
                     .expect("run aot bench");
                 let stdout = String::from_utf8_lossy(&output.stdout);
-                let fields: Vec<usize> =
-                    stdout.split_whitespace().filter_map(|f| f.parse().ok()).collect();
-                assert!(output.status.success() && fields.len() == 3, "aot bench: {stdout}");
+                let fields: Vec<usize> = stdout
+                    .split_whitespace()
+                    .filter_map(|f| f.parse().ok())
+                    .collect();
+                assert!(
+                    output.status.success() && fields.len() == 3,
+                    "aot bench: {stdout}"
+                );
                 assert_eq!(fields[1], tokens, "aot {name}");
                 fields[2]
             })

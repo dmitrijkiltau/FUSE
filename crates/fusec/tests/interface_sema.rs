@@ -207,7 +207,10 @@ impl Encodable for User:
     deps.insert("Model".to_string(), model_root.clone());
 
     let (registry, load_diags) = load_program_with_modules_and_deps(&entry, main_src, &deps);
-    assert!(load_diags.is_empty(), "unexpected load diagnostics: {load_diags:?}");
+    assert!(
+        load_diags.is_empty(),
+        "unexpected load diagnostics: {load_diags:?}"
+    );
 
     let (_analysis, diags) = sema::analyze_registry(&registry);
     let codes: Vec<String> = diags.into_iter().filter_map(|diag| diag.code).collect();

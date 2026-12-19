@@ -43,7 +43,11 @@ const CHECKED_ELEMENTS: [(&str, &str, &str); 5] = [
     ("email", "Email", "\"u${i}@example.com\""),
     ("range", "Int(0..100000)", "i"),
     ("predicate", "String(predicate(not_blocked))", "\"a${i}\""),
-    ("regex", "String(1..40, regex(\"^[a-z0-9]+$\"))", "\"a${i}\""),
+    (
+        "regex",
+        "String(1..40, regex(\"^[a-z0-9]+$\"))",
+        "\"a${i}\"",
+    ),
 ];
 
 #[test]

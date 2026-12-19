@@ -121,7 +121,7 @@ Gates, by what changed:
 
 ## Conventions
 
-- Do not run `cargo fmt` on the whole crate: `fusec` is not rustfmt-clean, so it rewrites unrelated files.
+- The workspace is rustfmt-clean (default config). Run `scripts/cargo_env.sh cargo fmt --all` before finishing; `-- --check` must pass (CI enforces it).
 - A new builtin touches `sema/check.rs`, both backends, LSP completion (`fuse_lsp/completion.rs`), `spec/runtime.md`, and `guides/reference.md`.
 - User-visible changes get an entry in the unreleased section of `CHANGELOG.md`. RFC status changes also go in `rfcs/README.md`.
 - Bump versions only with `scripts/bump_version.sh <version>`.

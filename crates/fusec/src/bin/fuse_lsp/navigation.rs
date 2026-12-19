@@ -349,12 +349,19 @@ fn db_query_method_hover(
     // Only show hover if preceded by `.` (i.e., it's a method call).
     let before = text.get(..start)?;
     let before_trimmed = before.trim_end();
-    if !before_trimmed.ends_with(')') && !before_trimmed.ends_with(']') && !before_trimmed.ends_with('"') && !before_trimmed.ends_with('.') {
+    if !before_trimmed.ends_with(')')
+        && !before_trimmed.ends_with(']')
+        && !before_trimmed.ends_with('"')
+        && !before_trimmed.ends_with('.')
+    {
         return None;
     }
     let value = format!("**DB query builder**\n\n```fuse\n{label}\n```\n\n{doc}");
     let mut contents = BTreeMap::new();
-    contents.insert("kind".to_string(), JsonValue::String("markdown".to_string()));
+    contents.insert(
+        "kind".to_string(),
+        JsonValue::String("markdown".to_string()),
+    );
     contents.insert("value".to_string(), JsonValue::String(value));
     let mut out = BTreeMap::new();
     out.insert("contents".to_string(), JsonValue::Object(contents));

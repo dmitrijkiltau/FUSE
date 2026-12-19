@@ -47,6 +47,9 @@ jobs:
         with:
           cache-on-failure: true
 
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
       - name: Run pre-release gate
         run: ./scripts/release_smoke.sh
 

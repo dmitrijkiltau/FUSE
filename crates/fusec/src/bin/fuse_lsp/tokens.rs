@@ -218,7 +218,10 @@ fn collect_interp_string_semantic_rows(
         if ch == '\\' {
             cursor += ch.len_utf8();
             if cursor < content_end {
-                let Some(escaped) = text.get(cursor..content_end).and_then(|rest| rest.chars().next()) else {
+                let Some(escaped) = text
+                    .get(cursor..content_end)
+                    .and_then(|rest| rest.chars().next())
+                else {
                     break;
                 };
                 cursor += escaped.len_utf8();
@@ -235,7 +238,8 @@ fn collect_interp_string_semantic_rows(
             {
                 push_semantic_row(rows, Span::new(chunk_start, cursor), SEM_STRING, range);
                 let expr_start = expr_open + 1;
-                let Some(expr_end) = find_interpolation_expr_end(text, expr_start, content_end) else {
+                let Some(expr_end) = find_interpolation_expr_end(text, expr_start, content_end)
+                else {
                     return;
                 };
                 collect_embedded_expr_semantic_rows(
@@ -331,7 +335,8 @@ fn collect_embedded_expr_semantic_rows(
         token.span.end += expr_start;
     }
     for (idx, token) in expr_tokens.iter().enumerate() {
-        let Some(token_type) = semantic_token_type_for_token(&expr_tokens, idx, symbol_types) else {
+        let Some(token_type) = semantic_token_type_for_token(&expr_tokens, idx, symbol_types)
+        else {
             continue;
         };
         push_semantic_row(rows, token.span, token_type, range);

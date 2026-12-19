@@ -150,7 +150,11 @@ pub fn emit_http_client_observability(
     error_code: Option<&str>,
 ) {
     let duration_ms = duration.as_millis() as f64;
-    let outcome = if error_code.is_some() { "error" } else { "success" };
+    let outcome = if error_code.is_some() {
+        "error"
+    } else {
+        "success"
+    };
 
     if structured_request_logging_enabled() {
         let mut obj = BTreeMap::new();

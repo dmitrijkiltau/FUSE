@@ -299,8 +299,11 @@ pub(crate) fn validate_value<H: RuntimeTypeHost>(
                     Value::List(items) => {
                         // A list built by appends is re-validated on every struct literal that
                         // holds it; elements already validated against this type are skipped.
-                        let memo_key = (items.len() > LIST_MEMO_MIN).then(|| format!("{:?}", args[0]));
-                        let start = memo_key.as_deref().map_or(0, |key| items.validated_len(key));
+                        let memo_key =
+                            (items.len() > LIST_MEMO_MIN).then(|| format!("{:?}", args[0]));
+                        let start = memo_key
+                            .as_deref()
+                            .map_or(0, |key| items.validated_len(key));
                         for (idx, item) in items.iter().enumerate().skip(start) {
                             let item_path = format!("{path}[{idx}]");
                             validate_value(host, item, &args[0], &item_path)?;

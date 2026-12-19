@@ -35,8 +35,12 @@ enum QueryKind {
     Select,
     Count,
     GroupCount,
-    Sum { field: String },
-    Avg { field: String },
+    Sum {
+        field: String,
+    },
+    Avg {
+        field: String,
+    },
     Insert {
         columns: Vec<String>,
         values: Vec<Value>,
@@ -342,9 +346,7 @@ impl Query {
             return Err("count is only supported on select queries".to_string());
         }
         if self.group_by.is_empty() {
-            return Err(
-                "count after group_by requires at least one group_by field".to_string(),
-            );
+            return Err("count after group_by requires at least one group_by field".to_string());
         }
         let mut next = self.clone();
         next.kind = QueryKind::GroupCount;
@@ -437,10 +439,7 @@ impl Query {
             }
             QueryKind::GroupCount => {
                 let fields = self.group_by.join(", ");
-                let mut sql = format!(
-                    "select {fields}, count(*) as count from {}",
-                    self.table
-                );
+                let mut sql = format!("select {fields}, count(*) as count from {}", self.table);
                 append_join_sql(&mut sql, &self.joins);
                 let mut params = Vec::new();
                 append_where_sql(&mut sql, &self.wheres, &mut params);
@@ -453,8 +452,10 @@ impl Query {
                 } else {
                     format!("{}, ", self.group_by.join(", "))
                 };
-                let mut sql =
-                    format!("select {group_prefix}sum({field}) as _sum from {}", self.table);
+                let mut sql = format!(
+                    "select {group_prefix}sum({field}) as _sum from {}",
+                    self.table
+                );
                 append_join_sql(&mut sql, &self.joins);
                 let mut params = Vec::new();
                 append_where_sql(&mut sql, &self.wheres, &mut params);
@@ -469,8 +470,10 @@ impl Query {
                 } else {
                     format!("{}, ", self.group_by.join(", "))
                 };
-                let mut sql =
-                    format!("select {group_prefix}avg({field}) as _avg from {}", self.table);
+                let mut sql = format!(
+                    "select {group_prefix}avg({field}) as _avg from {}",
+                    self.table
+                );
                 append_join_sql(&mut sql, &self.joins);
                 let mut params = Vec::new();
                 append_where_sql(&mut sql, &self.wheres, &mut params);

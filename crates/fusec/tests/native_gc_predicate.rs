@@ -23,7 +23,10 @@ fn native_gc_keeps_live_locals_across_predicate() {
     assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
     let native = fusec::native::compile_registry(&registry).expect("native compile failed");
     let mut vm = NativeVm::new(&native);
-    match vm.call_function("run", vec![Value::Int(7)]).expect("run failed") {
+    match vm
+        .call_function("run", vec![Value::Int(7)])
+        .expect("run failed")
+    {
         Value::String(text) => assert_eq!(text, "keep-7"),
         other => panic!("unexpected value: {other:?}"),
     }

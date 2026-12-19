@@ -37,7 +37,10 @@ fn build() -> Result<Engine, String> {
     let path = Path::new("<fuse-lexer>/lexer.fuse");
     let (registry, diags) = crate::load_program_with_modules(&path, LEXER_SOURCE);
     if let Some(diag) = diags.first() {
-        return Err(format!("{} at {}..{}", diag.message, diag.span.start, diag.span.end));
+        return Err(format!(
+            "{} at {}..{}",
+            diag.message, diag.span.start, diag.span.end
+        ));
     }
     let program = Box::new(compile_registry(&registry).map_err(|errors| errors.join("; "))?);
     // SAFETY: the box is never moved out of `Engine` and outlives `vm` (field order).
@@ -55,8 +58,8 @@ pub(crate) fn lex(src: &str, diags: &mut Diagnostics) -> Option<Vec<Token>> {
     ENGINE.with(|cell| {
         let mut slot = cell.try_borrow_mut().ok()?;
         if slot.is_none() {
-            let engine = build()
-                .unwrap_or_else(|err| panic!("internal compiler error: FUSE lexer: {err}"));
+            let engine =
+                build().unwrap_or_else(|err| panic!("internal compiler error: FUSE lexer: {err}"));
             *slot = Some(engine);
         }
         let engine = slot.as_mut()?;
@@ -79,9 +82,11 @@ fn run(
 ) -> Result<(Vec<Token>, Vec<(Span, String)>), String> {
     engine
         .vm
-        .call_function_read(function, vec![Value::String(src.to_string())], |heap, out| {
-            read_result(heap, out)
-        })
+        .call_function_read(
+            function,
+            vec![Value::String(src.to_string())],
+            |heap, out| read_result(heap, out),
+        )
         .and_then(|read| read)
 }
 
@@ -125,7 +130,9 @@ mod tests {
             std::env::remove_var("FUSE_LEXER_TABLES_KEYWORDS");
         }
         let _ = std::fs::remove_dir_all(&dir);
-        let (tokens, _) = lexed.expect("build").expect("lex with user overrides present");
+        let (tokens, _) = lexed
+            .expect("build")
+            .expect("lex with user overrides present");
         assert!(!tokens.is_empty());
     }
 
@@ -141,7 +148,10 @@ mod tests {
         // `build` lexes lexer.fuse itself; that must reach the seed, not recurse.
         let mut diags = Diagnostics::default();
         let tokens = crate::lexer::lex("let a = 1\n", &mut diags);
-        assert_eq!(tokens, crate::lexer::lex_seed("let a = 1\n", &mut Diagnostics::default()));
+        assert_eq!(
+            tokens,
+            crate::lexer::lex_seed("let a = 1\n", &mut Diagnostics::default())
+        );
         assert!(diags.into_vec().is_empty());
     }
 }
@@ -160,19 +170,28 @@ fn unbox(heap: &NativeHeap, mut value: NativeValue) -> NativeValue {
 
 fn record<'h>(heap: &'h NativeHeap, value: NativeValue) -> Result<&'h Fields, String> {
     let value = unbox(heap, value);
-    match (value.tag == NativeTag::Heap).then(|| heap.get(value.payload)).flatten() {
+    match (value.tag == NativeTag::Heap)
+        .then(|| heap.get(value.payload))
+        .flatten()
+    {
         Some(HeapValue::Struct { fields, .. }) => Ok(fields),
         _ => Err("expected a record".to_string()),
     }
 }
 
 fn field(fields: &Fields, name: &str) -> Result<NativeValue, String> {
-    fields.get(name).copied().ok_or_else(|| format!("missing field {name}"))
+    fields
+        .get(name)
+        .copied()
+        .ok_or_else(|| format!("missing field {name}"))
 }
 
 fn text<'h>(heap: &'h NativeHeap, value: NativeValue) -> Result<&'h str, String> {
     let value = unbox(heap, value);
-    match (value.tag == NativeTag::Heap).then(|| heap.get(value.payload)).flatten() {
+    match (value.tag == NativeTag::Heap)
+        .then(|| heap.get(value.payload))
+        .flatten()
+    {
         Some(HeapValue::String(text)) => Ok(text),
         _ => Err("expected a string".to_string()),
     }
@@ -191,7 +210,10 @@ fn offset(heap: &NativeHeap, value: NativeValue) -> Result<usize, String> {
 
 fn items(heap: &NativeHeap, value: NativeValue) -> Result<Vec<NativeValue>, String> {
     let value = unbox(heap, value);
-    match (value.tag == NativeTag::Heap).then(|| heap.get(value.payload)).flatten() {
+    match (value.tag == NativeTag::Heap)
+        .then(|| heap.get(value.payload))
+        .flatten()
+    {
         Some(HeapValue::List(list)) => Ok(list.to_vec()),
         _ => Err("expected a list".to_string()),
     }
@@ -211,7 +233,10 @@ fn read_result(
     for diag in items(heap, field(result, "diags")?)? {
         let diag = record(heap, diag)?;
         found.push((
-            Span::new(offset(heap, field(diag, "start")?)?, offset(heap, field(diag, "end")?)?),
+            Span::new(
+                offset(heap, field(diag, "start")?)?,
+                offset(heap, field(diag, "end")?)?,
+            ),
             text(heap, field(diag, "message")?)?.to_string(),
         ));
     }
@@ -219,9 +244,13 @@ fn read_result(
 }
 
 fn read_token(heap: &NativeHeap, token: &Fields) -> Result<Token, String> {
-    let span = Span::new(offset(heap, field(token, "start")?)?, offset(heap, field(token, "end")?)?);
+    let span = Span::new(
+        offset(heap, field(token, "start")?)?,
+        offset(heap, field(token, "end")?)?,
+    );
     let kind = text(heap, field(token, "kind")?)?;
-    let payload = || -> Result<String, String> { Ok(text(heap, field(token, "text")?)?.to_string()) };
+    let payload =
+        || -> Result<String, String> { Ok(text(heap, field(token, "text")?)?.to_string()) };
     let kind = match kind {
         "Indent" => TokenKind::Indent,
         "Dedent" => TokenKind::Dedent,
@@ -240,8 +269,16 @@ fn read_token(heap: &NativeHeap, token: &Fields) -> Result<Token, String> {
             TokenKind::Punct(Punct::from_text(&word).ok_or(format!("unknown punctuation {word}"))?)
         }
         "Bool" => TokenKind::Bool(payload()? == "true"),
-        "Int" => TokenKind::Int(payload()?.parse().map_err(|_| "bad Int token".to_string())?),
-        "Float" => TokenKind::Float(payload()?.parse().map_err(|_| "bad Float token".to_string())?),
+        "Int" => TokenKind::Int(
+            payload()?
+                .parse()
+                .map_err(|_| "bad Int token".to_string())?,
+        ),
+        "Float" => TokenKind::Float(
+            payload()?
+                .parse()
+                .map_err(|_| "bad Float token".to_string())?,
+        ),
         "InterpString" => {
             let mut segments = Vec::new();
             for segment in items(heap, field(token, "segments")?)? {
@@ -249,7 +286,10 @@ fn read_token(heap: &NativeHeap, token: &Fields) -> Result<Token, String> {
                 let body = text(heap, field(segment, "text")?)?.to_string();
                 let is_expr = unbox(heap, field(segment, "is_expr")?).payload != 0;
                 segments.push(if is_expr {
-                    InterpSegment::Expr { src: body, offset: offset(heap, field(segment, "offset")?)? }
+                    InterpSegment::Expr {
+                        src: body,
+                        offset: offset(heap, field(segment, "offset")?)?,
+                    }
                 } else {
                     InterpSegment::Text(body)
                 });

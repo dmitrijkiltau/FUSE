@@ -70,7 +70,13 @@ fn corpus_files(root: &Path) -> Vec<PathBuf> {
 
 fn run_dump(root: &Path, backend: &str, arg: String) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_fusec"))
-        .args(["--run", "--backend", backend, "bootstrap/lexer/dump.fuse", "--"])
+        .args([
+            "--run",
+            "--backend",
+            backend,
+            "bootstrap/lexer/dump.fuse",
+            "--",
+        ])
         .arg(arg)
         .current_dir(root)
         .output()
@@ -174,7 +180,9 @@ fn level1_repository_files() {
     let cases = read_cases(&root, &repo_fuse_files(&root));
     assert!(cases.len() >= 66, "expected the repository's .fuse files");
     assert!(
-        cases.iter().any(|(path, _)| path == "crates/fusec/src/lexer.fuse"),
+        cases
+            .iter()
+            .any(|(path, _)| path == "crates/fusec/src/lexer.fuse"),
         "the lexer must lex its own source"
     );
     for backend in BACKENDS {
@@ -261,7 +269,9 @@ fn excerpt(src: &str) -> &str {
     let mid = boundary(src.len() / 2 - EXCERPT_BYTES / 2);
     let from = src[mid..].find('\n').map_or(src.len(), |at| mid + at + 1);
     let target = boundary((from + EXCERPT_BYTES).min(src.len()));
-    let to = src[target..].find('\n').map_or(src.len(), |at| target + at + 1);
+    let to = src[target..]
+        .find('\n')
+        .map_or(src.len(), |at| target + at + 1);
     &src[from.min(to)..to]
 }
 
@@ -334,7 +344,11 @@ fn mutants_are_deterministic_and_stay_valid_utf8() {
     assert!(first.iter().any(|(kind, _)| kind.starts_with("del")));
     assert!(first.iter().any(|(kind, _)| kind.starts_with("rep")));
     let cut = excerpt(&src);
-    assert!(cut.len() >= EXCERPT_BYTES && cut.len() < 2 * EXCERPT_BYTES, "{}", cut.len());
+    assert!(
+        cut.len() >= EXCERPT_BYTES && cut.len() < 2 * EXCERPT_BYTES,
+        "{}",
+        cut.len()
+    );
     assert!(cut.starts_with("let") || cut.starts_with("  #"));
 }
 
@@ -366,7 +380,12 @@ fn q01_unicode_whitespace() {
     pin(
         "unicode_whitespace",
         &[],
-        &["0..3 Keyword let", "5..6 Ident \"x\"", "13..14 Int 1", "33..34 Ident \"y\""],
+        &[
+            "0..3 Keyword let",
+            "5..6 Ident \"x\"",
+            "13..14 Int 1",
+            "33..34 Ident \"y\"",
+        ],
     );
 }
 
@@ -464,10 +483,18 @@ fn q08_postfix_continuation() {
     pin(
         "postfix_continuation",
         &[],
-        &["9..9 Newline", "12..13 Punct .", "30..32 Punct ?!", "44..44 Indent", "46..47 Punct ."],
+        &[
+            "9..9 Newline",
+            "12..13 Punct .",
+            "30..32 Punct ?!",
+            "44..44 Indent",
+            "46..47 Punct .",
+        ],
     );
     // No Indent between `a` and `.b`, and `.z` at column 0 does not dedent.
-    let dumped = dump(&fs::read_to_string(repo_root().join(CORPUS).join("postfix_continuation.fuse")).unwrap());
+    let dumped = dump(
+        &fs::read_to_string(repo_root().join(CORPUS).join("postfix_continuation.fuse")).unwrap(),
+    );
     assert_eq!(dumped.matches(" Indent").count(), 1, "{dumped}");
     assert_eq!(dumped.matches(" Dedent").count(), 1, "{dumped}");
 }
@@ -478,7 +505,11 @@ fn q09_crlf() {
     pin(
         "crlf",
         &[],
-        &["8..8 Newline", "24..31 DocComment \"doc\\r\"", "45..45 Newline"],
+        &[
+            "8..8 Newline",
+            "24..31 DocComment \"doc\\r\"",
+            "45..45 Newline",
+        ],
     );
 }
 
@@ -501,7 +532,10 @@ fn q11_string_escapes() {
     pin(
         "string_escapes",
         &["25..30 \"unterminated string literal\""],
-        &["0..24 String \"a\\nb\\tc\\rd\\\\e\\\"f$gqh\"", "25..30 String \"end\""],
+        &[
+            "0..24 String \"a\\nb\\tc\\rd\\\\e\\\"f$gqh\"",
+            "25..30 String \"end\"",
+        ],
     );
 }
 
@@ -551,7 +585,11 @@ fn q14_unterminated_string() {
             "8..13 \"unterminated string literal\"",
             "24..39 \"unterminated string literal\"",
         ],
-        &["8..13 String \"oops\"", "13..13 Newline", "24..39 String \"open\\nforever\""],
+        &[
+            "8..13 String \"oops\"",
+            "13..13 Newline",
+            "24..39 String \"open\\nforever\"",
+        ],
     );
 }
 
@@ -562,6 +600,7 @@ fn q15_eof_dedents() {
         &[],
         &["21..21 Newline", "21..21 Dedent", "21..21 Eof"],
     );
-    let dumped = dump(&fs::read_to_string(repo_root().join(CORPUS).join("eof_dedents.fuse")).unwrap());
+    let dumped =
+        dump(&fs::read_to_string(repo_root().join(CORPUS).join("eof_dedents.fuse")).unwrap());
     assert_eq!(dumped.matches("21..21 Dedent").count(), 2, "{dumped}");
 }

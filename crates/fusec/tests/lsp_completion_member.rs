@@ -221,7 +221,10 @@ fn main():
     let _ = lsp.wait_diagnostics(&main_uri);
 
     for (receiver, members) in [
-        ("text.", &["len", "byte_len", "chars", "slice", "to_int", "to_float"][..]),
+        (
+            "text.",
+            &["len", "byte_len", "chars", "slice", "to_int", "to_float"][..],
+        ),
         ("list.", &["len"][..]),
         ("fs.", &["read", "write"][..]),
         ("process.", &["exit"][..]),

@@ -11,9 +11,8 @@ use fuse_rt::json;
 mod support;
 use support::http::{
     DelayedHttpExchange, ScriptedHttpExchange, send_http_request_status_body_with_retry,
+    spawn_delayed_http_server, spawn_handshake_only_https_server, spawn_scripted_http_server,
     spawn_scripted_https_server,
-    spawn_delayed_http_server,
-    spawn_handshake_only_https_server, spawn_scripted_http_server,
 };
 use support::net::{find_free_port, skip_if_loopback_unavailable};
 
@@ -927,7 +926,10 @@ app "demo":
         let output = run_temp_program(
             backend,
             program,
-            &[("UPSTREAM_GET", upstream_get.as_str()), ("UPSTREAM_POST", upstream_post.as_str())],
+            &[
+                ("UPSTREAM_GET", upstream_get.as_str()),
+                ("UPSTREAM_POST", upstream_post.as_str()),
+            ],
         );
         assert!(
             output.status.success(),
@@ -995,12 +997,17 @@ app "demo":
             String::from_utf8_lossy(&output.stderr)
         );
         server.join().expect("join scripted upstream server");
-        tls_server.join().expect("join scripted upstream tls server");
+        tls_server
+            .join()
+            .expect("join scripted upstream tls server");
         outputs.push(String::from_utf8_lossy(&output.stdout).to_string());
     }
 
     assert_eq!(outputs[0], outputs[1]);
-    assert_eq!(outputs[0], "STATUS:http_status:404:missing\nTLS:tls_error\n");
+    assert_eq!(
+        outputs[0],
+        "STATUS:http_status:404:missing\nTLS:tls_error\n"
+    );
 }
 
 #[test]
@@ -1046,7 +1053,9 @@ app "demo":
             "{backend} stderr: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        tls_server.join().expect("join scripted upstream tls server");
+        tls_server
+            .join()
+            .expect("join scripted upstream tls server");
         outputs.push(String::from_utf8_lossy(&output.stdout).to_string());
     }
 
@@ -1081,7 +1090,9 @@ app "demo":
             "{backend} stderr: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        tls_server.join().expect("join scripted upstream tls server");
+        tls_server
+            .join()
+            .expect("join scripted upstream tls server");
         outputs.push(String::from_utf8_lossy(&output.stdout).to_string());
     }
 
@@ -1089,8 +1100,16 @@ app "demo":
         normalize_tls_output_port(&outputs[0]),
         normalize_tls_output_port(&outputs[1])
     );
-    assert!(outputs[0].starts_with("TLS:tls_error:get https://127.0.0.1:"), "stdout: {}", outputs[0]);
-    assert!(outputs[0].contains("TLS handshake failed:"), "stdout: {}", outputs[0]);
+    assert!(
+        outputs[0].starts_with("TLS:tls_error:get https://127.0.0.1:"),
+        "stdout: {}",
+        outputs[0]
+    );
+    assert!(
+        outputs[0].contains("TLS handshake failed:"),
+        "stdout: {}",
+        outputs[0]
+    );
 }
 
 #[test]
@@ -1109,9 +1128,20 @@ app "demo":
 
     let ast = run_temp_program("ast", program, &[]);
     let native = run_temp_program("native", program, &[]);
-    assert!(ast.status.success(), "ast stderr: {}", String::from_utf8_lossy(&ast.stderr));
-    assert!(native.status.success(), "native stderr: {}", String::from_utf8_lossy(&native.stderr));
-    assert_eq!(String::from_utf8_lossy(&ast.stdout), String::from_utf8_lossy(&native.stdout));
+    assert!(
+        ast.status.success(),
+        "ast stderr: {}",
+        String::from_utf8_lossy(&ast.stderr)
+    );
+    assert!(
+        native.status.success(),
+        "native stderr: {}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&ast.stdout),
+        String::from_utf8_lossy(&native.stdout)
+    );
     assert_eq!(
         String::from_utf8_lossy(&ast.stdout),
         "invalid_request:http.* manages header host automatically\n"
@@ -1120,7 +1150,8 @@ app "demo":
 
 #[test]
 fn parity_http_client_timeout_diagnostics_match_across_backends() {
-    if skip_if_loopback_unavailable("parity_http_client_timeout_diagnostics_match_across_backends") {
+    if skip_if_loopback_unavailable("parity_http_client_timeout_diagnostics_match_across_backends")
+    {
         return;
     }
     let program = r#"
@@ -1144,7 +1175,11 @@ app "demo":
             delay: Duration::from_millis(150),
         });
         let upstream_slow = format!("http://127.0.0.1:{slow_port}/slow");
-        let output = run_temp_program(backend, program, &[("UPSTREAM_SLOW", upstream_slow.as_str())]);
+        let output = run_temp_program(
+            backend,
+            program,
+            &[("UPSTREAM_SLOW", upstream_slow.as_str())],
+        );
         assert!(
             output.status.success(),
             "{backend} stderr: {}",
@@ -1158,8 +1193,16 @@ app "demo":
         normalize_http_client_loopback_port(&outputs[0]),
         normalize_http_client_loopback_port(&outputs[1])
     );
-    assert!(outputs[0].contains("TIMEOUT:timeout:"), "stdout: {}", outputs[0]);
-    assert!(outputs[0].contains("timed out during read after 50ms"), "stdout: {}", outputs[0]);
+    assert!(
+        outputs[0].contains("TIMEOUT:timeout:"),
+        "stdout: {}",
+        outputs[0]
+    );
+    assert!(
+        outputs[0].contains("timed out during read after 50ms"),
+        "stdout: {}",
+        outputs[0]
+    );
 }
 
 #[test]
@@ -1840,8 +1883,16 @@ app "p":
         );
     }
     for (name, body, message) in [
-        ("null_base", "var n: Map<String, Int>? = null\n  print(n[\"a\"])", "null access"),
-        ("list_oob", "let xs = [1]\n  print(xs[3])", "index out of bounds"),
+        (
+            "null_base",
+            "var n: Map<String, Int>? = null\n  print(n[\"a\"])",
+            "null access",
+        ),
+        (
+            "list_oob",
+            "let xs = [1]\n  print(xs[3])",
+            "index out of bounds",
+        ),
     ] {
         let program = format!("app \"p\":\n  {body}\n");
         for backend in ["ast", "native"] {
@@ -1928,13 +1979,22 @@ app "p":
             let output = run_temp_program(backend, &program, &[]);
             let stdout = String::from_utf8_lossy(&output.stdout);
             let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(stdout.starts_with("ok 2\ndynamic ok 3\n"), "{name} {backend}: {stdout}");
+            assert!(
+                stdout.starts_with("ok 2\ndynamic ok 3\n"),
+                "{name} {backend}: {stdout}"
+            );
             match expected {
                 None => assert!(output.status.success(), "{name} {backend}: {stderr}"),
                 Some((code, path, message)) => {
-                    assert!(!output.status.success(), "{name} {backend} accepted a bad field");
+                    assert!(
+                        !output.status.success(),
+                        "{name} {backend} accepted a bad field"
+                    );
                     for part in [code, path, message] {
-                        assert!(stderr.contains(part), "{name} {backend}: {part} in {stderr}");
+                        assert!(
+                            stderr.contains(part),
+                            "{name} {backend}: {part} in {stderr}"
+                        );
                     }
                 }
             }
@@ -1986,8 +2046,14 @@ app "ops":
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(stdout, expected, "{backend} stdout");
-        assert!(stderr.contains("integer division by zero"), "{backend} stderr: {stderr}");
-        assert!(!output.status.success(), "{backend} should fail on division by zero");
+        assert!(
+            stderr.contains("integer division by zero"),
+            "{backend} stderr: {stderr}"
+        );
+        assert!(
+            !output.status.success(),
+            "{backend} should fail on division by zero"
+        );
     }
 }
 
@@ -1999,7 +2065,11 @@ fn native_list_element_checks_match_ast_for_id_email_and_refined() {
         ("Id", "\"a${i}\"", "\"\""),
         ("Email", "\"u${i}@example.com\"", "\"nope\""),
         ("Int(0..100)", "i", "500"),
-        ("String(1..8, regex(\"^[a-z0-9]+$\"))", "\"a${i}\"", "\"A!\""),
+        (
+            "String(1..8, regex(\"^[a-z0-9]+$\"))",
+            "\"a${i}\"",
+            "\"A!\"",
+        ),
         ("String(predicate(not_blocked))", "\"a${i}\"", "\"blocked\""),
     ];
     for (ty, good, bad) in cases {
@@ -2012,10 +2082,19 @@ fn native_list_element_checks_match_ast_for_id_email_and_refined() {
             let stdout = String::from_utf8_lossy(&output.stdout).to_string();
             let stderr = normalize_error(&String::from_utf8_lossy(&output.stderr));
             assert_eq!(stdout, "40\n", "{ty} {backend} stdout");
-            assert!(!output.status.success(), "{ty} {backend} should reject the element");
-            assert!(stderr.contains("toks[40]"), "{ty} {backend} stderr: {stderr}");
+            assert!(
+                !output.status.success(),
+                "{ty} {backend} should reject the element"
+            );
+            assert!(
+                stderr.contains("toks[40]"),
+                "{ty} {backend} stderr: {stderr}"
+            );
             results.push(stderr);
         }
-        assert_eq!(results[0], results[1], "{ty}: backends report different errors");
+        assert_eq!(
+            results[0], results[1],
+            "{ty}: backends report different errors"
+        );
     }
 }

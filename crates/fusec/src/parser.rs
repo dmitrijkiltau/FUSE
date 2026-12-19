@@ -513,7 +513,12 @@ impl<'a> Parser<'a> {
         };
         self.expect_newline();
         let span = start.merge(self.prev_span());
-        SlotDecl { name, ty, default, span }
+        SlotDecl {
+            name,
+            ty,
+            default,
+            span,
+        }
     }
 
     fn parse_service_decl(&mut self, doc: Option<Doc>) -> ServiceDecl {
@@ -555,8 +560,10 @@ impl<'a> Parser<'a> {
                     self.consume_newlines();
                     true
                 } else {
-                    self.diags
-                        .error(ann_span, format!("unknown route annotation `@{}`", name_ident.name));
+                    self.diags.error(
+                        ann_span,
+                        format!("unknown route annotation `@{}`", name_ident.name),
+                    );
                     self.consume_newlines();
                     false
                 }
@@ -944,9 +951,8 @@ impl<'a> Parser<'a> {
     /// fills. Imported components are unknown to the parser, so anything that is not an HTML
     /// tag qualifies; semantic analysis rejects slot fills on non-components.
     fn is_component_callee(&self, expr: &Expr) -> bool {
-        let may_be_component = |name: &str| {
-            self.component_names.contains(name) || !html_tags::is_html_tag(name)
-        };
+        let may_be_component =
+            |name: &str| self.component_names.contains(name) || !html_tags::is_html_tag(name);
         match &expr.kind {
             ExprKind::Ident(ident) => may_be_component(&ident.name),
             ExprKind::StructLit { name, .. } => may_be_component(&name.name),
@@ -969,13 +975,23 @@ impl<'a> Parser<'a> {
             } else {
                 let block = self.parse_block();
                 let children = self.lower_html_block_children(block.stmts);
-                (Vec::new(), children, block.span, expr.span.merge(block.span))
+                (
+                    Vec::new(),
+                    children,
+                    block.span,
+                    expr.span.merge(block.span),
+                )
             }
         } else {
             let child_expr = self.parse_expr_with_html_block();
             let child = self.lower_html_block_child(child_expr);
             let child_span = child.span;
-            (Vec::new(), vec![child], child_span, expr.span.merge(child_span))
+            (
+                Vec::new(),
+                vec![child],
+                child_span,
+                expr.span.merge(child_span),
+            )
         };
         match expr.kind {
             ExprKind::Call {
@@ -1935,7 +1951,9 @@ impl<'a> Parser<'a> {
                     span,
                 }
             }
-            TokenKind::Ident(_) | TokenKind::Keyword(Keyword::Body) | TokenKind::Keyword(Keyword::Form) => {
+            TokenKind::Ident(_)
+            | TokenKind::Keyword(Keyword::Body)
+            | TokenKind::Keyword(Keyword::Form) => {
                 let ident = self.expect_ident_or_body();
                 let span = ident.span;
                 Expr {
@@ -2337,7 +2355,10 @@ impl<'a> Parser<'a> {
                 self.diags.error_with_code(
                     tok.span,
                     FUSE_RESERVED_KEYWORD,
-                    format!("`{}` is reserved in v1.1; rename this identifier", kw.as_str()),
+                    format!(
+                        "`{}` is reserved in v1.1; rename this identifier",
+                        kw.as_str()
+                    ),
                 );
                 Ident {
                     name: kw.as_str().to_string(),
@@ -2440,7 +2461,10 @@ impl<'a> Parser<'a> {
                 self.diags.error_with_code(
                     tok.span,
                     FUSE_RESERVED_KEYWORD,
-                    format!("`{}` is reserved in v1.1; rename this identifier", kw.as_str()),
+                    format!(
+                        "`{}` is reserved in v1.1; rename this identifier",
+                        kw.as_str()
+                    ),
                 );
                 Ident {
                     name: kw.as_str().to_string(),
@@ -2504,7 +2528,10 @@ impl<'a> Parser<'a> {
                 self.diags.error_with_code(
                     tok.span,
                     FUSE_RESERVED_KEYWORD,
-                    format!("`{}` is reserved in v1.1; rename this identifier", kw.as_str()),
+                    format!(
+                        "`{}` is reserved in v1.1; rename this identifier",
+                        kw.as_str()
+                    ),
                 );
                 Ident {
                     name: kw.as_str().to_string(),

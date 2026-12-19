@@ -764,7 +764,6 @@ fn main(user: User):
     assert_parse_err_contains(src, "cannot mix positional and named patterns");
 }
 
-
 #[test]
 fn parses_interface_and_impl_declarations() {
     let src = r#"
@@ -783,7 +782,12 @@ impl Encodable for User:
 "#;
     let program = parse_ok(src);
     assert!(matches!(program.items.first(), Some(Item::Interface(_))));
-    assert!(program.items.iter().any(|item| matches!(item, Item::Impl(_))));
+    assert!(
+        program
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Impl(_)))
+    );
 }
 
 #[test]
@@ -811,7 +815,10 @@ impl Factory for User:
     };
     assert_eq!(ret_ident.name, "Self");
 
-    let Some(Item::Impl(decl)) = program.items.iter().find(|item| matches!(item, Item::Impl(_)))
+    let Some(Item::Impl(decl)) = program
+        .items
+        .iter()
+        .find(|item| matches!(item, Item::Impl(_)))
     else {
         panic!("expected impl declaration");
     };

@@ -102,7 +102,9 @@ fn parse_float(s: &str) -> Option<f64> {
     let all_digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
     let mantissa_ok = match frac {
         None => !whole.is_empty() && all_digits(whole),
-        Some(frac) => all_digits(whole) && all_digits(frac) && !(whole.is_empty() && frac.is_empty()),
+        Some(frac) => {
+            all_digits(whole) && all_digits(frac) && !(whole.is_empty() && frac.is_empty())
+        }
     };
     let exponent_ok = exponent.is_none_or(|exp| {
         let digits = exp.strip_prefix(['+', '-']).unwrap_or(exp);
@@ -199,7 +201,9 @@ mod tests {
         }
         fn digits(&mut self, max: u64) -> String {
             let n = 1 + self.next() % max;
-            (0..n).map(|_| char::from(b'0' + (self.next() % 10) as u8)).collect()
+            (0..n)
+                .map(|_| char::from(b'0' + (self.next() % 10) as u8))
+                .collect()
         }
     }
 
@@ -213,7 +217,11 @@ mod tests {
             let frac = rng.digits(40);
             let sign = ["", "+", "-"][(rng.next() % 3) as usize];
             let exp = if rng.next() % 4 == 0 {
-                format!("e{}{}", ["", "+", "-"][(rng.next() % 3) as usize], rng.digits(3))
+                format!(
+                    "e{}{}",
+                    ["", "+", "-"][(rng.next() % 3) as usize],
+                    rng.digits(3)
+                )
             } else {
                 String::new()
             };
@@ -245,7 +253,10 @@ mod tests {
 
     #[test]
     fn rejects_what_std_over_accepts() {
-        for text in ["inf", "-inf", "infinity", "NaN", "nan", "+nan", "1_0", "", ".", "+.", "e1", "1e", " 1", "1 "] {
+        for text in [
+            "inf", "-inf", "infinity", "NaN", "nan", "+nan", "1_0", "", ".", "+.", "e1", "1e",
+            " 1", "1 ",
+        ] {
             assert_eq!(parse_float(text), None, "{text:?}");
         }
         for text in ["", "+", "-", "+-1", "1.0", " 1", "١٢"] {

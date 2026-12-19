@@ -935,7 +935,10 @@ app "Demo":
     let run = Command::new(&aot).output().expect("run aot binary");
     assert_eq!(run.status.code(), Some(1), "status: {:?}", run.status);
     let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(stderr.contains("fatal: class=runtime_fatal"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("fatal: class=runtime_fatal"),
+        "stderr: {stderr}"
+    );
     assert!(stderr.contains("index out of bounds"), "stderr: {stderr}");
 
     let _ = fs::remove_dir_all(&dir);
@@ -989,7 +992,10 @@ app "Demo":
         .expect("run aot binary");
     assert_eq!(run.status.code(), Some(1), "status: {:?}", run.status);
     let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(stderr.contains("fatal: class=runtime_fatal"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("fatal: class=runtime_fatal"),
+        "stderr: {stderr}"
+    );
     assert!(stderr.contains("invalid JSON value"), "stderr: {stderr}");
 
     let _ = fs::remove_dir_all(&dir);

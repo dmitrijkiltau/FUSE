@@ -20,8 +20,8 @@ use crate::db::{DEFAULT_DB_POOL_SIZE, parse_db_pool_size, parse_db_pool_size_val
 use crate::interp::{DYNAMIC_OPS, DynamicOp, HtmlNode, Interpreter, ListValue, Value};
 use crate::ir::{CallKind, Const, Function, Instr, Program as IrProgram};
 use crate::native::value::{
-    HeapValue, NativeHeap, NativeIterator, NativeList, NativeMap, NativeTag, NativeValue, TaskResultValue,
-    TaskValue,
+    HeapValue, NativeHeap, NativeIterator, NativeList, NativeMap, NativeTag, NativeValue,
+    TaskResultValue, TaskValue,
 };
 use crate::refinement::{
     NumberLiteral, RefinementConstraint, base_is_string_like, parse_constraints,
@@ -329,7 +329,9 @@ fn jit_builder(fast_compile: bool) -> JITBuilder {
     }
     flags.set("opt_level", "none").expect("cranelift flag");
     if !cfg!(debug_assertions) {
-        flags.set("enable_verifier", "false").expect("cranelift flag");
+        flags
+            .set("enable_verifier", "false")
+            .expect("cranelift flag");
     }
     if fast_compile {
         flags
@@ -939,11 +941,7 @@ impl HostCalls {
         optional_sig.params.push(AbiParam::new(types::I64));
         optional_sig.returns.push(AbiParam::new(types::I64));
         let match_optional = module
-            .declare_function(
-                "fuse_native_match_optional",
-                Linkage::Import,
-                &optional_sig,
-            )
+            .declare_function("fuse_native_match_optional", Linkage::Import, &optional_sig)
             .expect("declare match_optional hostcall");
 
         let mut box_sig = module.make_signature();
@@ -1620,9 +1618,7 @@ fn native_value_matches(heap: &NativeHeap, value: NativeValue, ty: &TypeRef) -> 
                 }
                 _ => false,
             },
-            ("Map", [key_ty, value_ty])
-                if matches!(&key_ty.kind, TypeRefKind::Simple(key) if key.name == "String") =>
-            {
+            ("Map", [key_ty, value_ty]) if matches!(&key_ty.kind, TypeRefKind::Simple(key) if key.name == "String") => {
                 match heap_value {
                     Some(HeapValue::Map(items)) => items
                         .values()
@@ -3129,7 +3125,10 @@ extern "C" fn fuse_native_iter_init(
     let value = value.unboxed();
     let iter_values = match value {
         Value::List(items) => items,
-        Value::Map(items) => Arc::unwrap_or_clone(items).into_values().collect::<Vec<_>>().into(),
+        Value::Map(items) => Arc::unwrap_or_clone(items)
+            .into_values()
+            .collect::<Vec<_>>()
+            .into(),
         other => {
             return builtin_runtime_error(
                 out,
@@ -3343,9 +3342,15 @@ fn native_str(heap: &NativeHeap, value: NativeValue) -> Option<&str> {
 
 /// `+` on two plain strings or two Ints, without converting them to `Value`s. `None` for
 /// anything else (boxed cells, lists, mixed operands), which takes the general path.
-fn native_add_fast(heap: &mut NativeHeap, left: NativeValue, right: NativeValue) -> Option<NativeValue> {
+fn native_add_fast(
+    heap: &mut NativeHeap,
+    left: NativeValue,
+    right: NativeValue,
+) -> Option<NativeValue> {
     if left.tag == NativeTag::Int && right.tag == NativeTag::Int {
-        return Some(NativeValue::int((left.payload as i64).wrapping_add(right.payload as i64)));
+        return Some(NativeValue::int(
+            (left.payload as i64).wrapping_add(right.payload as i64),
+        ));
     }
     let joined = {
         let (a, b) = (native_str(heap, left)?, native_str(heap, right)?);
@@ -3358,7 +3363,12 @@ fn native_add_fast(heap: &mut NativeHeap, left: NativeValue, right: NativeValue)
 }
 
 /// `==` / `!=` on two Ints, Bools or plain strings, read in place. `None` otherwise.
-fn native_compare_fast(heap: &NativeHeap, op: BinaryOp, left: NativeValue, right: NativeValue) -> Option<NativeValue> {
+fn native_compare_fast(
+    heap: &NativeHeap,
+    op: BinaryOp,
+    left: NativeValue,
+    right: NativeValue,
+) -> Option<NativeValue> {
     let equal = match (left.tag, right.tag) {
         (NativeTag::Int, NativeTag::Int) | (NativeTag::Bool, NativeTag::Bool) => {
             left.payload == right.payload
@@ -3375,7 +3385,11 @@ fn native_compare_fast(heap: &NativeHeap, op: BinaryOp, left: NativeValue, right
 
 /// The operators `fuse_native_dynamic_op` evaluates most, on Int and Bool operands read in place.
 /// `None` for everything else (including division, whose errors the general path reports).
-fn native_dynamic_fast(op: DynamicOp, left: NativeValue, right: NativeValue) -> Option<NativeValue> {
+fn native_dynamic_fast(
+    op: DynamicOp,
+    left: NativeValue,
+    right: NativeValue,
+) -> Option<NativeValue> {
     match op {
         DynamicOp::Binary(op) => match (left.tag, right.tag) {
             (NativeTag::Int, NativeTag::Int) => {
@@ -3453,9 +3467,7 @@ extern "C" fn fuse_native_add(
     let left = left.unboxed();
     let right = right.unboxed();
     let value = match (left, right) {
-        (Value::List(a), Value::List(b)) => {
-            Value::List(a.appended(&b))
-        }
+        (Value::List(a), Value::List(b)) => Value::List(a.appended(&b)),
         (Value::String(a), Value::String(b)) => Value::String(format!("{a}{b}")),
         (Value::String(a), b) => Value::String(format!("{a}{}", b.to_string_value())),
         (a, Value::String(b)) => Value::String(format!("{}{}", a.to_string_value(), b)),
@@ -7138,11 +7150,18 @@ fn compile_function<M: Module>(
                                 builder.ins().iconst(types::I64, variant_handle as i64);
                             let enums_val = builder.ins().iconst(types::I64, enums_handle as i64);
                             let nargs_val = builder.ins().iconst(types::I64, args.len() as i64);
-                            let func_ref = module
-                                .declare_func_in_func(hostcalls.match_optional, builder.func);
+                            let func_ref =
+                                module.declare_func_in_func(hostcalls.match_optional, builder.func);
                             let call = builder.ins().call(
                                 func_ref,
-                                &[heap_ptr, value_ptr, variant_val, enums_val, out_ptr, nargs_val],
+                                &[
+                                    heap_ptr,
+                                    value_ptr,
+                                    variant_val,
+                                    enums_val,
+                                    out_ptr,
+                                    nargs_val,
+                                ],
                             );
                             let matched = builder.inst_results(call)[0];
                             let is_match = builder.ins().icmp_imm(IntCC::NotEqual, matched, 0);
@@ -10362,7 +10381,10 @@ extern "C" fn fuse_native_dynamic_op(
         return 2;
     };
     let args = unsafe { std::slice::from_raw_parts(args, 2) };
-    if let Some(op) = usize::try_from(code).ok().and_then(|code| DYNAMIC_OPS.get(code)) {
+    if let Some(op) = usize::try_from(code)
+        .ok()
+        .and_then(|code| DYNAMIC_OPS.get(code))
+    {
         if let Some(value) = native_dynamic_fast(*op, args[0], args[1]) {
             *out = value;
             return 0;

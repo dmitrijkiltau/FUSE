@@ -457,7 +457,9 @@ impl<'a> NativeVm<'a> {
             Some(Err(JitCallError::Runtime(message) | JitCallError::Compile(message))) => {
                 Err(message)
             }
-            None => Err(format!("native backend could not compile function {resolved}")),
+            None => Err(format!(
+                "native backend could not compile function {resolved}"
+            )),
         };
         heap.collect_garbage();
         heap.leave_call();
@@ -1627,9 +1629,9 @@ impl<'a> NativeVm<'a> {
                             path,
                             "invalid_value",
                             format!(
-                            "predicate {} rejected value",
-                            crate::refinement::predicate_display_name(&name)
-                        ),
+                                "predicate {} rejected value",
+                                crate::refinement::predicate_display_name(&name)
+                            ),
                         )));
                     }
                 }
@@ -2491,9 +2493,9 @@ where
                             path,
                             "invalid_value",
                             format!(
-                            "predicate {} rejected value",
-                            crate::refinement::predicate_display_name(&name)
-                        ),
+                                "predicate {} rejected value",
+                                crate::refinement::predicate_display_name(&name)
+                            ),
                         )));
                     }
                 }
@@ -2772,11 +2774,7 @@ fn extract_validation_fields(value: Option<&Value>) -> Vec<rt_error::ValidationF
 /// Coerce a raw form string into the expected scalar type, returning a
 /// validation-error `Value` (not a runtime error) on failure so that
 /// coercion failures produce HTTP 400, not HTTP 500.
-fn coerce_form_field(
-    field_path: &str,
-    ty: &TypeRef,
-    raw: &str,
-) -> Result<Value, Value> {
+fn coerce_form_field(field_path: &str, ty: &TypeRef, raw: &str) -> Result<Value, Value> {
     use crate::ast::TypeRefKind;
     use crate::runtime_types::{parse_simple_env, split_type_name, validation_error_value};
 
@@ -2791,15 +2789,13 @@ fn coerce_form_field(
             }
             TypeRefKind::Refined { base, .. } => {
                 let (_, simple_name) = split_type_name(&base.name);
-                parse_simple_env(simple_name, raw).map_err(|msg| {
-                    validation_error_value(field_path, "coercion_failed", msg)
-                })
+                parse_simple_env(simple_name, raw)
+                    .map_err(|msg| validation_error_value(field_path, "coercion_failed", msg))
             }
             TypeRefKind::Simple(ident) => {
                 let (_, simple_name) = split_type_name(&ident.name);
-                parse_simple_env(simple_name, raw).map_err(|msg| {
-                    validation_error_value(field_path, "coercion_failed", msg)
-                })
+                parse_simple_env(simple_name, raw)
+                    .map_err(|msg| validation_error_value(field_path, "coercion_failed", msg))
             }
             _ => Err(validation_error_value(
                 field_path,

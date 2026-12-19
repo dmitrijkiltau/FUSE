@@ -65,7 +65,11 @@ fn run(backend: &str, name: &str, src: &str) -> (String, Duration) {
         .output()
         .unwrap();
     let elapsed = start.elapsed();
-    assert!(out.status.success(), "{backend}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{backend}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     (String::from_utf8_lossy(&out.stdout).into_owned(), elapsed)
 }
 
@@ -87,5 +91,8 @@ fn list_assign_aliasing_parity() {
 fn list_assign_scales_natively() {
     let (out, elapsed) = run("native", "scale", SCALE);
     assert_eq!(out, "39998\n");
-    assert!(elapsed < Duration::from_secs(5), "20000 list assignments took {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "20000 list assignments took {elapsed:?}"
+    );
 }

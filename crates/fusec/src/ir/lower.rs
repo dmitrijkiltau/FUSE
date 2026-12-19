@@ -4,18 +4,19 @@ use std::rc::Rc;
 
 use fuse_rt::json as rt_json;
 
-use crate::frontend::component::component_fn_decl;
 use crate::ast::{
     AppDecl, BinaryOp, Block, ComponentDecl, EnumDecl, Expr, ExprKind, FnDecl, Ident, Item,
     Literal, Pattern, PatternKind, Program, ServiceDecl, Stmt, StmtKind, TypeDecl, TypeRef,
     TypeRefKind, UnaryOp,
 };
 use crate::callbind::{CallArgSpec, CallBindError, ParamBinding, ParamSpec, bind_call_args};
+use crate::frontend::component::component_fn_decl;
 use crate::frontend::html_shorthand::{CanonicalizationPhase, validate_named_args_for_phase};
 use crate::frontend::html_tag_builtin::should_use_html_tag_builtin;
 use crate::html_tags::{self, HtmlTagKind};
 use crate::loader::{
-    ImportedAsset, ImportedAssetValue, ModuleExports, ModuleId, ModuleLink, ModuleMap, ModuleRegistry,
+    ImportedAsset, ImportedAssetValue, ModuleExports, ModuleId, ModuleLink, ModuleMap,
+    ModuleRegistry,
 };
 use crate::runtime_tooling;
 use crate::runtime_types::is_optional_type;

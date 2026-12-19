@@ -416,11 +416,17 @@ impl<'a> Checker<'a> {
                 self.diags.error_with_code(
                     constraint.span,
                     FUSE_WHERE_MULTI_CONSTRAINT,
-                    format!("type parameter {} already has an interface constraint", name),
+                    format!(
+                        "type parameter {} already has an interface constraint",
+                        name
+                    ),
                 );
                 continue;
             }
-            if self.interface_info_in_scope(&constraint.interface.name).is_none() {
+            if self
+                .interface_info_in_scope(&constraint.interface.name)
+                .is_none()
+            {
                 self.diags.error_with_code(
                     constraint.interface.span,
                     FUSE_WHERE_UNKNOWN_INTERFACE,
@@ -482,7 +488,10 @@ impl<'a> Checker<'a> {
             let Some(bound) = existing else {
                 self.diags.error(
                     constraint.span,
-                    format!("unknown type parameter {} in where clause", constraint.type_param),
+                    format!(
+                        "unknown type parameter {} in where clause",
+                        constraint.type_param
+                    ),
                 );
                 continue;
             };
@@ -497,7 +506,10 @@ impl<'a> Checker<'a> {
                 );
                 continue;
             }
-            if self.interface_info_in(module_id, &constraint.interface).is_none() {
+            if self
+                .interface_info_in(module_id, &constraint.interface)
+                .is_none()
+            {
                 self.diags.error_with_code(
                     constraint.span,
                     FUSE_WHERE_UNKNOWN_INTERFACE,
@@ -595,13 +607,15 @@ impl<'a> Checker<'a> {
                 );
             }
             let uses_self = self
-                .impl_method_uses_self(self.module_id, &decl.interface.name, &decl.target.name, &method.name.name)
+                .impl_method_uses_self(
+                    self.module_id,
+                    &decl.interface.name,
+                    &decl.target.name,
+                    &method.name.name,
+                )
                 .unwrap_or(false);
-            self.inference_scope = impl_method_scope(
-                &decl.interface.name,
-                &decl.target.name,
-                &method.name.name,
-            );
+            self.inference_scope =
+                impl_method_scope(&decl.interface.name, &decl.target.name, &method.name.name);
             self.check_impl_method(method, target_ty.clone(), uses_self);
             self.inference_scope.clear();
         }
@@ -640,40 +654,45 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_impl_method(
-        &mut self,
-        decl: &crate::ast::FnDecl,
-        target_ty: Ty,
-        uses_self: bool,
-    ) {
+    fn check_impl_method(&mut self, decl: &crate::ast::FnDecl, target_ty: Ty, uses_self: bool) {
         let prev_self = self.current_self_type.clone();
         self.current_self_type = Some(target_ty.clone());
-        self.with_ast_type_params(&decl.type_params, &decl.where_clause, |this, type_params| {
-            let sig = this.resolve_fn_sig_scoped(decl, type_params);
-            if let Some(ret) = &decl.ret {
-                this.validate_return_error_domains(ret.span, sig.ret.as_ref(), "impl method return type");
-            }
-            let prev_return = this.current_return.replace(*sig.ret.clone());
-            this.env.push();
-            if uses_self {
-                this.insert_var("self", target_ty.clone(), false, decl.span);
-            }
-            for param in &sig.params {
-                this.insert_var(&param.name, param.ty.clone(), false, decl.span);
-            }
-            let _ = this.check_block(&decl.body);
-            this.env.pop();
-            this.current_return = prev_return;
-        });
+        self.with_ast_type_params(
+            &decl.type_params,
+            &decl.where_clause,
+            |this, type_params| {
+                let sig = this.resolve_fn_sig_scoped(decl, type_params);
+                if let Some(ret) = &decl.ret {
+                    this.validate_return_error_domains(
+                        ret.span,
+                        sig.ret.as_ref(),
+                        "impl method return type",
+                    );
+                }
+                let prev_return = this.current_return.replace(*sig.ret.clone());
+                this.env.push();
+                if uses_self {
+                    this.insert_var("self", target_ty.clone(), false, decl.span);
+                }
+                for param in &sig.params {
+                    this.insert_var(&param.name, param.ty.clone(), false, decl.span);
+                }
+                let _ = this.check_block(&decl.body);
+                this.env.pop();
+                this.current_return = prev_return;
+            },
+        );
         self.current_self_type = prev_self;
     }
 
     fn resolve_impl_method_sig(&mut self, decl: &crate::ast::FnDecl, target_ty: &Ty) -> FnSig {
         let prev_self = self.current_self_type.clone();
         self.current_self_type = Some(target_ty.clone());
-        let sig = self.with_ast_type_params(&decl.type_params, &decl.where_clause, |this, type_params| {
-            this.resolve_fn_sig_scoped(decl, type_params)
-        });
+        let sig = self.with_ast_type_params(
+            &decl.type_params,
+            &decl.where_clause,
+            |this, type_params| this.resolve_fn_sig_scoped(decl, type_params),
+        );
         self.current_self_type = prev_self;
         sig
     }
@@ -686,27 +705,32 @@ impl<'a> Checker<'a> {
     ) -> FnSig {
         let prev_self = self.current_self_type.clone();
         self.current_self_type = Some(target_ty.clone());
-        let sig = self.with_ref_type_params(module_id, &member.type_params, &member.where_clause, |this, type_params| {
-            let params = member
-                .params
-                .iter()
-                .map(|param| ParamSig {
-                    name: param.name.clone(),
-                    ty: this.resolve_type_ref_in(module_id, &param.ty),
-                    has_default: param.has_default,
-                })
-                .collect();
-            let ret = member
-                .ret
-                .as_ref()
-                .map(|ty| this.resolve_type_ref_in(module_id, ty))
-                .unwrap_or(Ty::Unit);
-            FnSig {
-                type_params,
-                params,
-                ret: Box::new(ret),
-            }
-        });
+        let sig = self.with_ref_type_params(
+            module_id,
+            &member.type_params,
+            &member.where_clause,
+            |this, type_params| {
+                let params = member
+                    .params
+                    .iter()
+                    .map(|param| ParamSig {
+                        name: param.name.clone(),
+                        ty: this.resolve_type_ref_in(module_id, &param.ty),
+                        has_default: param.has_default,
+                    })
+                    .collect();
+                let ret = member
+                    .ret
+                    .as_ref()
+                    .map(|ty| this.resolve_type_ref_in(module_id, ty))
+                    .unwrap_or(Ty::Unit);
+                FnSig {
+                    type_params,
+                    params,
+                    ret: Box::new(ret),
+                }
+            },
+        );
         self.current_self_type = prev_self;
         sig
     }
@@ -729,11 +753,15 @@ impl<'a> Checker<'a> {
         if expected.ret != actual.ret {
             return false;
         }
-        expected.params.iter().zip(&actual.params).all(|(left, right)| {
-            left.name == right.name
-                && left.ty == right.ty
-                && left.has_default == right.has_default
-        })
+        expected
+            .params
+            .iter()
+            .zip(&actual.params)
+            .all(|(left, right)| {
+                left.name == right.name
+                    && left.ty == right.ty
+                    && left.has_default == right.has_default
+            })
     }
 
     fn check_config_decl(&mut self, decl: &crate::ast::ConfigDecl) {
@@ -820,23 +848,31 @@ impl<'a> Checker<'a> {
 
     fn check_fn_decl(&mut self, decl: &crate::ast::FnDecl) {
         self.inference_scope = decl.name.name.clone();
-        self.with_ast_type_params(&decl.type_params, &decl.where_clause, |this, type_params| {
-            let sig = this.resolve_fn_sig_scoped(decl, type_params);
-            if let Some(ret) = &decl.ret {
-                this.validate_return_error_domains(ret.span, sig.ret.as_ref(), "function return type");
-            }
-            let prev_html = this.in_html_context;
-            this.current_return = Some(*sig.ret.clone());
-            this.in_html_context = sig.ret.as_ref() == &Ty::Html;
-            this.env.push();
-            for param in &sig.params {
-                this.insert_var(&param.name, param.ty.clone(), false, decl.span);
-            }
-            let _ = this.check_block(&decl.body);
-            this.env.pop();
-            this.in_html_context = prev_html;
-            this.current_return = None;
-        });
+        self.with_ast_type_params(
+            &decl.type_params,
+            &decl.where_clause,
+            |this, type_params| {
+                let sig = this.resolve_fn_sig_scoped(decl, type_params);
+                if let Some(ret) = &decl.ret {
+                    this.validate_return_error_domains(
+                        ret.span,
+                        sig.ret.as_ref(),
+                        "function return type",
+                    );
+                }
+                let prev_html = this.in_html_context;
+                this.current_return = Some(*sig.ret.clone());
+                this.in_html_context = sig.ret.as_ref() == &Ty::Html;
+                this.env.push();
+                for param in &sig.params {
+                    this.insert_var(&param.name, param.ty.clone(), false, decl.span);
+                }
+                let _ = this.check_block(&decl.body);
+                this.env.pop();
+                this.in_html_context = prev_html;
+                this.current_return = None;
+            },
+        );
         self.inference_scope.clear();
     }
 
@@ -1003,9 +1039,7 @@ impl<'a> Checker<'a> {
     }
 
     fn check_slot_value(&mut self, span: Span, name: &str, slot_ty: &Ty, value_ty: &Ty) {
-        if !slot_ty.is_unknown()
-            && !value_ty.is_unknown()
-            && !self.is_assignable(value_ty, slot_ty)
+        if !slot_ty.is_unknown() && !value_ty.is_unknown() && !self.is_assignable(value_ty, slot_ty)
         {
             self.diags.error_with_code(
                 span,
@@ -1085,27 +1119,32 @@ impl<'a> Checker<'a> {
         }
         let symbols = self.module_symbols.get(&module_id)?;
         let sig_ref = symbols.functions.get(name)?;
-        let sig = self.with_ref_type_params(module_id, &sig_ref.type_params, &sig_ref.where_clause, |this, type_params| {
-            let params = sig_ref
-                .params
-                .iter()
-                .map(|param| ParamSig {
-                    name: param.name.clone(),
-                    ty: this.resolve_type_ref_in(module_id, &param.ty),
-                    has_default: param.has_default,
-                })
-                .collect();
-            let ret = sig_ref
-                .ret
-                .as_ref()
-                .map(|ty| this.resolve_type_ref_in(module_id, ty))
-                .unwrap_or(Ty::Unit);
-            FnSig {
-                type_params,
-                params,
-                ret: Box::new(ret),
-            }
-        });
+        let sig = self.with_ref_type_params(
+            module_id,
+            &sig_ref.type_params,
+            &sig_ref.where_clause,
+            |this, type_params| {
+                let params = sig_ref
+                    .params
+                    .iter()
+                    .map(|param| ParamSig {
+                        name: param.name.clone(),
+                        ty: this.resolve_type_ref_in(module_id, &param.ty),
+                        has_default: param.has_default,
+                    })
+                    .collect();
+                let ret = sig_ref
+                    .ret
+                    .as_ref()
+                    .map(|ty| this.resolve_type_ref_in(module_id, ty))
+                    .unwrap_or(Ty::Unit);
+                FnSig {
+                    type_params,
+                    params,
+                    ret: Box::new(ret),
+                }
+            },
+        );
         self.fn_cache
             .insert((module_id, name.to_string()), sig.clone());
         Some(sig)
@@ -1249,7 +1288,10 @@ impl<'a> Checker<'a> {
                         .map(|p| crate::loader::is_std_htmx_virtual_path(p))
                         .unwrap_or(false);
                     if is_htmx {
-                        if !self.declared_capabilities.contains(&crate::ast::Capability::Network) {
+                        if !self
+                            .declared_capabilities
+                            .contains(&crate::ast::Capability::Network)
+                        {
                             self.diags.error_with_code(
                                 span,
                                 FUSE_HTMX_WRONG_CONTEXT,
@@ -1267,19 +1309,16 @@ impl<'a> Checker<'a> {
                         );
                     }
                 }
-                let imported_module_component = self.modules.get(&base_ident.name).and_then(|link| {
-                    if link.exports.components.contains(&name.name) {
-                        Some(link.id)
-                    } else {
-                        None
-                    }
-                });
+                let imported_module_component =
+                    self.modules.get(&base_ident.name).and_then(|link| {
+                        if link.exports.components.contains(&name.name) {
+                            Some(link.id)
+                        } else {
+                            None
+                        }
+                    });
                 if let Some(module_id) = imported_module_component {
-                    self.require_module_caps_for_component_call(
-                        span,
-                        module_id,
-                        &name.name,
-                    );
+                    self.require_module_caps_for_component_call(span, module_id, &name.name);
                 }
             }
             _ => {}
@@ -2032,7 +2071,9 @@ impl<'a> Checker<'a> {
                     (Ty::TypeParam(ident.name.clone()), true)
                 } else if self.modules.contains(&ident.name) {
                     (Ty::Module(ident.name.clone()), false)
-                } else if let Some((ty, _)) = self.lookup_nominal_type_in_scope_silent(self.module_id, &ident.name) {
+                } else if let Some((ty, _)) =
+                    self.lookup_nominal_type_in_scope_silent(self.module_id, &ident.name)
+                {
                     (ty, true)
                 } else {
                     (self.check_expr(base), false)
@@ -2044,7 +2085,9 @@ impl<'a> Checker<'a> {
             } => {
                 if let ExprKind::Ident(module_ident) = &inner_base.kind {
                     let qualified = format!("{}.{}", module_ident.name, inner_name.name);
-                    if let Some((ty, _)) = self.lookup_nominal_type_in_scope_silent(self.module_id, &qualified) {
+                    if let Some((ty, _)) =
+                        self.lookup_nominal_type_in_scope_silent(self.module_id, &qualified)
+                    {
                         (ty, true)
                     } else {
                         (self.check_expr(base), false)
@@ -2092,8 +2135,10 @@ impl<'a> Checker<'a> {
                 {
                     Ty::Fn(resolved.sig)
                 } else {
-                    self.diags
-                        .error(name.span, format!("unknown field {} on {}", name.name, name_ty));
+                    self.diags.error(
+                        name.span,
+                        format!("unknown field {} on {}", name.name, name_ty),
+                    );
                     Ty::Unknown
                 }
             }
@@ -2225,9 +2270,7 @@ impl<'a> Checker<'a> {
             let mut missing = Vec::new();
             for param in &sig.type_params {
                 if !bindings.contains_key(&param.name)
-                    || bindings
-                        .get(&param.name)
-                        .is_some_and(|ty| ty.is_unknown())
+                    || bindings.get(&param.name).is_some_and(|ty| ty.is_unknown())
                 {
                     missing.push(param.name.clone());
                 }
@@ -2236,10 +2279,7 @@ impl<'a> Checker<'a> {
                 self.diags.error_with_code(
                     span,
                     FUSE_GENERIC_INFERENCE,
-                    format!(
-                        "could not infer type arguments for {}",
-                        missing.join(", ")
-                    ),
+                    format!("could not infer type arguments for {}", missing.join(", ")),
                 );
                 for name in missing {
                     bindings.insert(name, Ty::Unknown);
@@ -2376,10 +2416,9 @@ impl<'a> Checker<'a> {
     fn type_satisfies_interface(&self, ty: &Ty, interface_name: &str) -> bool {
         match ty {
             Ty::Struct(name) | Ty::Enum(name) => self.module_symbols.values().any(|symbols| {
-                symbols
-                    .impls
-                    .iter()
-                    .any(|impl_info| impl_info.interface == interface_name && impl_info.target == *name)
+                symbols.impls.iter().any(|impl_info| {
+                    impl_info.interface == interface_name && impl_info.target == *name
+                })
             }),
             Ty::TypeParam(name) => self
                 .lookup_type_param_bound(name)
@@ -2503,7 +2542,9 @@ impl<'a> Checker<'a> {
             self.diags.error_with_code(
                 span,
                 TYPED_QUERY_CALL_DIAG_CODE,
-                format!("count_into<T>() result type `{struct_name}` must have a `count: Int` field"),
+                format!(
+                    "count_into<T>() result type `{struct_name}` must have a `count: Int` field"
+                ),
             );
         }
         let group_fields = Self::extract_group_by_fields_from_chain(base);
@@ -2642,8 +2683,12 @@ impl<'a> Checker<'a> {
         let mut tables = Vec::new();
         let mut cur = expr;
         loop {
-            let ExprKind::Call { callee, args, .. } = &cur.kind else { break };
-            let ExprKind::Member { base, name } = &callee.kind else { break };
+            let ExprKind::Call { callee, args, .. } = &cur.kind else {
+                break;
+            };
+            let ExprKind::Member { base, name } = &callee.kind else {
+                break;
+            };
             match name.name.as_str() {
                 "join" | "left_join" => {
                     if let Some(arg) = args.first() {
@@ -2671,7 +2716,12 @@ impl<'a> Checker<'a> {
 
     /// When schema is available and joins are present, validate that qualified SELECT columns
     /// (e.g., `"posts.id"`) exist on the stated table.  Emits `FUSE_JOIN_UNKNOWN_COLUMN`.
-    fn check_join_select_columns_against_schema(&mut self, base: &Expr, select_cols: &[String], span: Span) {
+    fn check_join_select_columns_against_schema(
+        &mut self,
+        base: &Expr,
+        select_cols: &[String],
+        span: Span,
+    ) {
         if !self.db_schema.is_populated() {
             return;
         }
@@ -2680,8 +2730,10 @@ impl<'a> Checker<'a> {
             // No joins present — column validation already handled elsewhere.
             return;
         }
-        let chain_table_set: std::collections::HashSet<String> =
-            chain_tables.iter().map(|t| t.to_ascii_lowercase()).collect();
+        let chain_table_set: std::collections::HashSet<String> = chain_tables
+            .iter()
+            .map(|t| t.to_ascii_lowercase())
+            .collect();
         for col_ref in select_cols {
             let mut parts = col_ref.splitn(2, '.');
             let (Some(table_part), Some(col_part)) = (parts.next(), parts.next()) else {
@@ -2870,7 +2922,12 @@ impl<'a> Checker<'a> {
         Ty::Unknown
     }
 
-    fn lookup_external_member(&mut self, external: &str, name: &crate::ast::Ident, base: &Expr) -> Ty {
+    fn lookup_external_member(
+        &mut self,
+        external: &str,
+        name: &crate::ast::Ident,
+        base: &Expr,
+    ) -> Ty {
         match external {
             "db" => self.lookup_db_member(name),
             "query" => self.lookup_query_member(name, base),
@@ -3252,8 +3309,10 @@ impl<'a> Checker<'a> {
             "status" => Ty::Int,
             "headers" => Ty::Map(Box::new(Ty::String), Box::new(Ty::String)),
             _ => {
-                self.diags
-                    .error(name.span, format!("unknown http response field {}", name.name));
+                self.diags.error(
+                    name.span,
+                    format!("unknown http response field {}", name.name),
+                );
                 Ty::Unknown
             }
         }
@@ -3621,8 +3680,12 @@ impl<'a> Checker<'a> {
 
     /// Walk a query builder chain and return the `db.from("tablename")` table name, if found.
     fn extract_from_table_name(expr: &Expr) -> Option<String> {
-        let ExprKind::Call { callee, args, .. } = &expr.kind else { return None };
-        let ExprKind::Member { base, name } = &callee.kind else { return None };
+        let ExprKind::Call { callee, args, .. } = &expr.kind else {
+            return None;
+        };
+        let ExprKind::Member { base, name } = &callee.kind else {
+            return None;
+        };
         if let ExprKind::Ident(base_ident) = &base.kind {
             if base_ident.name == "db" && name.name == "from" {
                 if let Some(arg) = args.first() {
@@ -3651,7 +3714,9 @@ impl<'a> Checker<'a> {
         args: &[crate::ast::CallArg],
         span: crate::span::Span,
     ) -> Option<Ty> {
-        let ExprKind::Member { base, name } = &callee.kind else { return None };
+        let ExprKind::Member { base, name } = &callee.kind else {
+            return None;
+        };
         // Only handle known query-builder method names.
         if !matches!(name.name.as_str(), "sum" | "avg" | "join" | "left_join") {
             return None;
@@ -3802,8 +3867,12 @@ impl<'a> Checker<'a> {
         let mut tables = Vec::new();
         let mut cur = expr;
         loop {
-            let ExprKind::Call { callee, args, .. } = &cur.kind else { break };
-            let ExprKind::Member { base, name } = &callee.kind else { break };
+            let ExprKind::Call { callee, args, .. } = &cur.kind else {
+                break;
+            };
+            let ExprKind::Member { base, name } = &callee.kind else {
+                break;
+            };
             if name.name == "left_join" {
                 if let Some(arg) = args.first() {
                     if let ExprKind::Literal(Literal::String(table)) = &arg.value.kind {
@@ -3818,12 +3887,7 @@ impl<'a> Checker<'a> {
 
     /// Check that fields in the projected type `T` which correspond to right-side
     /// left_join columns are declared as `Option<F>`.  Emits `FUSE_JOIN_TYPE_MISMATCH`.
-    fn check_left_join_option_fields(
-        &mut self,
-        query_chain: &Expr,
-        struct_name: &str,
-        span: Span,
-    ) {
+    fn check_left_join_option_fields(&mut self, query_chain: &Expr, struct_name: &str, span: Span) {
         if !self.db_schema.is_populated() {
             return;
         }
@@ -3831,13 +3895,15 @@ impl<'a> Checker<'a> {
         if right_tables.is_empty() {
             return;
         }
-        let Some(type_info) = self.type_info(struct_name).cloned() else { return };
+        let Some(type_info) = self.type_info(struct_name).cloned() else {
+            return;
+        };
         for field in &type_info.fields {
             let field_name_lower = field.name.to_ascii_lowercase();
             // Check if this field name maps to a column in any right-side table.
-            let is_right_col = right_tables.iter().any(|rt| {
-                self.db_schema.column(rt, &field_name_lower).is_some()
-            });
+            let is_right_col = right_tables
+                .iter()
+                .any(|rt| self.db_schema.column(rt, &field_name_lower).is_some());
             if !is_right_col {
                 continue;
             }
@@ -3915,8 +3981,12 @@ impl<'a> Checker<'a> {
         enum_name: &str,
         variant: &str,
     ) -> Option<super::symbols::EnumVariantInfo> {
-        self.enum_info(enum_name)
-            .and_then(|info| info.variants.iter().find(|item| item.name == variant).cloned())
+        self.enum_info(enum_name).and_then(|info| {
+            info.variants
+                .iter()
+                .find(|item| item.name == variant)
+                .cloned()
+        })
     }
 
     fn interface_info_in(
@@ -3952,7 +4022,10 @@ impl<'a> Checker<'a> {
             let module_map = self.module_maps.get(&module_id).unwrap_or(self.modules);
             let link = module_map.get(module_name)?;
             let symbols = self.module_symbols.get(&link.id)?;
-            return symbols.interfaces.contains_key(item_name).then_some(link.id);
+            return symbols
+                .interfaces
+                .contains_key(item_name)
+                .then_some(link.id);
         }
         let symbols = self.module_symbols.get(&module_id).unwrap_or(self.symbols);
         if symbols.interfaces.contains_key(name) {
@@ -3981,13 +4054,18 @@ impl<'a> Checker<'a> {
         span: Span,
     ) -> Option<(Ty, Option<ModuleId>)> {
         if let Some((module_name, item_name)) = split_qualified_type_name(name) {
-            let module_map = self.module_maps.get(&self.module_id).unwrap_or(self.modules);
+            let module_map = self
+                .module_maps
+                .get(&self.module_id)
+                .unwrap_or(self.modules);
             let Some(link) = module_map.get(module_name) else {
-                self.diags.error(span, format!("unknown module {}", module_name));
+                self.diags
+                    .error(span, format!("unknown module {}", module_name));
                 return None;
             };
             let Some(symbols) = self.module_symbols.get(&link.id) else {
-                self.diags.error(span, format!("unknown module {}", module_name));
+                self.diags
+                    .error(span, format!("unknown module {}", module_name));
                 return None;
             };
             if symbols.types.contains_key(item_name) {
@@ -4041,9 +4119,10 @@ impl<'a> Checker<'a> {
             }
         }
         match name {
-            "Unit" | "Int" | "Float" | "Bool" | "String" | "Bytes" | "Html" | "Id"
-            | "Email" | "Error" => {
-                self.diags.error(span, format!("{} is not a nominal impl target", name));
+            "Unit" | "Int" | "Float" | "Bool" | "String" | "Bytes" | "Html" | "Id" | "Email"
+            | "Error" => {
+                self.diags
+                    .error(span, format!("{} is not a nominal impl target", name));
             }
             _ => self.diags.error(span, format!("unknown type {}", name)),
         }
@@ -4072,7 +4151,9 @@ impl<'a> Checker<'a> {
             count += symbols
                 .impls
                 .iter()
-                .filter(|item| item.interface == decl.interface.name && item.target == decl.target.name)
+                .filter(|item| {
+                    item.interface == decl.interface.name && item.target == decl.target.name
+                })
                 .count();
         }
         if count > 1 {
@@ -4094,7 +4175,9 @@ impl<'a> Checker<'a> {
         let interface_owner = self.interface_owner_in_scope(&decl.interface.name);
         let interface_pkg = interface_owner.and_then(|id| self.module_package_root(id));
         let target_pkg = target_owner.and_then(|id| self.module_package_root(id));
-        let external_interface = interface_pkg.as_ref().is_some_and(|pkg| *pkg != current_pkg);
+        let external_interface = interface_pkg
+            .as_ref()
+            .is_some_and(|pkg| *pkg != current_pkg);
         let external_target = target_pkg.as_ref().is_some_and(|pkg| *pkg != current_pkg);
         if external_interface && external_target {
             self.diags.error_with_code(
@@ -4120,7 +4203,11 @@ impl<'a> Checker<'a> {
             .impls
             .iter()
             .find(|item| item.interface == interface && item.target == target)
-            .and_then(|item| item.methods.iter().find(|candidate| candidate.name == method))
+            .and_then(|item| {
+                item.methods
+                    .iter()
+                    .find(|candidate| candidate.name == method)
+            })
             .map(|method| method.uses_self)
     }
 
@@ -4214,27 +4301,32 @@ impl<'a> Checker<'a> {
         let target_ty = self.resolve_simple_type_name_in(module_id, target_name, method.span);
         let prev_self = self.current_self_type.clone();
         self.current_self_type = Some(target_ty.clone());
-        let sig = self.with_ref_type_params(module_id, &method.type_params, &method.where_clause, |this, type_params| {
-            let params = method
-                .params
-                .iter()
-                .map(|param| ParamSig {
-                    name: param.name.clone(),
-                    ty: this.resolve_type_ref_in(module_id, &param.ty),
-                    has_default: param.has_default,
-                })
-                .collect();
-            let ret = method
-                .ret
-                .as_ref()
-                .map(|ty| this.resolve_type_ref_in(module_id, ty))
-                .unwrap_or(Ty::Unit);
-            FnSig {
-                type_params,
-                params,
-                ret: Box::new(ret),
-            }
-        });
+        let sig = self.with_ref_type_params(
+            module_id,
+            &method.type_params,
+            &method.where_clause,
+            |this, type_params| {
+                let params = method
+                    .params
+                    .iter()
+                    .map(|param| ParamSig {
+                        name: param.name.clone(),
+                        ty: this.resolve_type_ref_in(module_id, &param.ty),
+                        has_default: param.has_default,
+                    })
+                    .collect();
+                let ret = method
+                    .ret
+                    .as_ref()
+                    .map(|ty| this.resolve_type_ref_in(module_id, ty))
+                    .unwrap_or(Ty::Unit);
+                FnSig {
+                    type_params,
+                    params,
+                    ret: Box::new(ret),
+                }
+            },
+        );
         self.current_self_type = prev_self;
         Some(ResolvedImplMethod { sig })
     }
@@ -5801,8 +5893,18 @@ fn is_avoidable_raw_query(sql: &str) -> bool {
     }
     // SQL function calls indicate SQLite-specific logic the builder cannot express.
     let sql_fns = [
-        "lower(", "upper(", "hex(", "randomblob(", "instr(", "substr(",
-        "coalesce(", "nullif(", "cast(", "case when", "exists(", "count(*)",
+        "lower(",
+        "upper(",
+        "hex(",
+        "randomblob(",
+        "instr(",
+        "substr(",
+        "coalesce(",
+        "nullif(",
+        "cast(",
+        "case when",
+        "exists(",
+        "count(*)",
     ];
     if sql_fns.iter().any(|f| s.contains(f)) {
         return false;

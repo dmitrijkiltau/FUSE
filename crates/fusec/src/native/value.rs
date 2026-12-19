@@ -115,7 +115,11 @@ impl NativeList {
         loop {
             let next = match &*node.borrow() {
                 ListNode::Root(items) => return items.get(index).copied(),
-                ListNode::Diff { index: i, value, next } => {
+                ListNode::Diff {
+                    index: i,
+                    value,
+                    next,
+                } => {
                     if *i == index {
                         return Some(*value);
                     }
@@ -253,7 +257,11 @@ impl NativeMap {
         loop {
             let next = match &*node.borrow() {
                 MapNode::Root(items) => return items.get(key).copied(),
-                MapNode::Diff { key: k, value, next } => {
+                MapNode::Diff {
+                    key: k,
+                    value,
+                    next,
+                } => {
                     if k == key {
                         return *value;
                     }

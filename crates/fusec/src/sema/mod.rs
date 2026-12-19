@@ -172,9 +172,8 @@ fn analyze_modules(
         module_maps_by_id.insert(*id, unit.modules.clone());
         module_paths_by_id.insert(*id, unit.path.clone());
     }
-    let db_schema = db_schema::DbSchema::from_programs(
-        registry.modules.values().map(|unit| &unit.program),
-    );
+    let db_schema =
+        db_schema::DbSchema::from_programs(registry.modules.values().map(|unit| &unit.program));
     for (id, unit) in &registry.modules {
         let symbols = match symbols_by_id.get(id) {
             Some(symbols) => symbols,
@@ -276,9 +275,8 @@ pub fn analyze_module(registry: &ModuleRegistry, module_id: ModuleId) -> (Analys
         .get(&module_id)
         .cloned()
         .unwrap_or_else(symbols::ModuleSymbols::default);
-    let db_schema = db_schema::DbSchema::from_programs(
-        registry.modules.values().map(|unit| &unit.program),
-    );
+    let db_schema =
+        db_schema::DbSchema::from_programs(registry.modules.values().map(|unit| &unit.program));
     if let Some(unit) = registry.modules.get(&module_id) {
         let mut checker = check::Checker::new(
             module_id,

@@ -297,7 +297,10 @@ fn main() -> String:
     assert!(
         load_diags.is_empty(),
         "unexpected loader diagnostics: {:?}",
-        load_diags.iter().map(|diag| &diag.message).collect::<Vec<_>>()
+        load_diags
+            .iter()
+            .map(|diag| &diag.message)
+            .collect::<Vec<_>>()
     );
     let (_analysis, diags) = sema::analyze_registry(&registry);
     assert!(
@@ -325,12 +328,17 @@ fn main() -> String:
     assert!(
         load_diags.is_empty(),
         "unexpected loader diagnostics: {:?}",
-        load_diags.iter().map(|diag| &diag.message).collect::<Vec<_>>()
+        load_diags
+            .iter()
+            .map(|diag| &diag.message)
+            .collect::<Vec<_>>()
     );
     let (_analysis, diags) = sema::analyze_registry(&registry);
     let messages: Vec<String> = diags.into_iter().map(|diag| diag.message).collect();
     assert!(
-        messages.iter().any(|message| message == "duplicate symbol: Docs"),
+        messages
+            .iter()
+            .any(|message| message == "duplicate symbol: Docs"),
         "expected duplicate asset import diagnostic, got {messages:?}"
     );
     let _ = fs::remove_dir_all(&dir);
@@ -1124,10 +1132,7 @@ fn main():
 "#;
     // Join query is not avoidable; no diagnostic expected.
     let codes = analyze_codes(src);
-    assert!(
-        codes.is_empty(),
-        "expected no diagnostics, got: {codes:?}"
-    );
+    assert!(codes.is_empty(), "expected no diagnostics, got: {codes:?}");
 }
 
 #[test]

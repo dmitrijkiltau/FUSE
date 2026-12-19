@@ -113,7 +113,6 @@ fn action_titles(result: &JsonValue) -> Vec<String> {
         .collect()
 }
 
-
 /// `Htmx.*` members appear in completion after `Htmx.`
 #[test]
 fn lsp_htmx_member_completion() {

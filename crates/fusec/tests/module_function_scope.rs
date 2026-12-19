@@ -127,7 +127,10 @@ import { greet } from "./b"
             .iter()
             .any(|diag| diag.code.as_deref() == Some("FUSE_IMPORT_DUPLICATE")),
         "missing duplicate import code: {:?}",
-        diags.iter().map(|diag| (&diag.code, &diag.message)).collect::<Vec<_>>()
+        diags
+            .iter()
+            .map(|diag| (&diag.code, &diag.message))
+            .collect::<Vec<_>>()
     );
     assert!(
         messages
@@ -171,12 +174,19 @@ fn main():
     let src = fs::read_to_string(&main_path).expect("read root source");
     let (_registry, diags) = fusec::load_program_with_modules(&main_path, &src);
     assert!(
-        diags.iter().any(|diag| diag.code.as_deref() == Some("FUSE_SYMBOL_DUPLICATE")),
+        diags
+            .iter()
+            .any(|diag| diag.code.as_deref() == Some("FUSE_SYMBOL_DUPLICATE")),
         "expected duplicate symbol code, got {:?}",
-        diags.iter().map(|diag| (&diag.code, &diag.message)).collect::<Vec<_>>()
+        diags
+            .iter()
+            .map(|diag| (&diag.code, &diag.message))
+            .collect::<Vec<_>>()
     );
     assert!(
-        diags.iter().any(|diag| diag.message == "duplicate symbol: User"),
+        diags
+            .iter()
+            .any(|diag| diag.message == "duplicate symbol: User"),
         "expected duplicate symbol message, got {:?}",
         diags.iter().map(|diag| &diag.message).collect::<Vec<_>>()
     );
@@ -203,21 +213,33 @@ type LoopB = LoopA without id
 
     let src = fs::read_to_string(&main_path).expect("read root source");
     let (_registry, diags) = fusec::load_program_with_modules(&main_path, &src);
-    let codes: Vec<_> = diags.iter().filter_map(|diag| diag.code.as_deref()).collect();
+    let codes: Vec<_> = diags
+        .iter()
+        .filter_map(|diag| diag.code.as_deref())
+        .collect();
     assert!(
         codes.contains(&"FUSE_TYPE_DERIVE_FIELD"),
         "expected FUSE_TYPE_DERIVE_FIELD, got {:?}",
-        diags.iter().map(|diag| (&diag.code, &diag.message)).collect::<Vec<_>>()
+        diags
+            .iter()
+            .map(|diag| (&diag.code, &diag.message))
+            .collect::<Vec<_>>()
     );
     assert!(
         codes.contains(&"FUSE_TYPE_DERIVE_BASE"),
         "expected FUSE_TYPE_DERIVE_BASE, got {:?}",
-        diags.iter().map(|diag| (&diag.code, &diag.message)).collect::<Vec<_>>()
+        diags
+            .iter()
+            .map(|diag| (&diag.code, &diag.message))
+            .collect::<Vec<_>>()
     );
     assert!(
         codes.contains(&"FUSE_TYPE_DERIVE_CYCLE"),
         "expected FUSE_TYPE_DERIVE_CYCLE, got {:?}",
-        diags.iter().map(|diag| (&diag.code, &diag.message)).collect::<Vec<_>>()
+        diags
+            .iter()
+            .map(|diag| (&diag.code, &diag.message))
+            .collect::<Vec<_>>()
     );
 
     let _ = fs::remove_dir_all(&dir);
@@ -406,10 +428,7 @@ fn main() -> Int:
         .iter()
         .filter(|d| matches!(d.level, fusec::diag::Level::Error))
         .collect();
-    assert!(
-        errors.is_empty(),
-        "unexpected sema errors: {errors:?}"
-    );
+    assert!(errors.is_empty(), "unexpected sema errors: {errors:?}");
 
     let _ = fs::remove_dir_all(&dir);
 }

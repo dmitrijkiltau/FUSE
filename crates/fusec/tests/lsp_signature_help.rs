@@ -240,10 +240,10 @@ fn lsp_signature_help_module_alias_member_call() {
         "[package]\nentry = \"main.fuse\"\napp = \"Demo\"\n",
     );
 
-        let util_src = r#"fn greet(name: String, times: Int) -> String:
+    let util_src = r#"fn greet(name: String, times: Int) -> String:
     return "${name} x ${times}"
 "#;
-        let main_src = r#"import util from "./util"
+    let main_src = r#"import util from "./util"
 
 fn main():
     let out = util.greet("Ada", 2)
@@ -313,7 +313,10 @@ fn main():
     lsp.open_document(&main_uri, main_src, 1);
     let _ = lsp.wait_diagnostics(&main_uri);
 
-    let (line, col) = line_col_of(main_src, "http.post(\"http://127.0.0.1:8080/submit\", \"payload\", {}, 1000)");
+    let (line, col) = line_col_of(
+        main_src,
+        "http.post(\"http://127.0.0.1:8080/submit\", \"payload\", {}, 1000)",
+    );
     let help = lsp.request(
         "textDocument/signatureHelp",
         signature_help_params(
@@ -456,7 +459,10 @@ fn main():
         instance_label.contains("fn encode(format: String) -> String"),
         "unexpected impl instance signature label: {instance_label}"
     );
-    assert_eq!(instance_active, 0, "instance impl call should use first parameter");
+    assert_eq!(
+        instance_active, 0,
+        "instance impl call should use first parameter"
+    );
     assert_eq!(
         instance_params,
         vec!["format: String".to_string()],
@@ -470,11 +476,7 @@ fn main():
     let (assoc_line, assoc_col) = line_col_of(main_src, "Note.from_text(\"hello\")");
     let assoc_help = lsp.request(
         "textDocument/signatureHelp",
-        signature_help_params(
-            &main_uri,
-            assoc_line,
-            assoc_col + "Note.from_text(\"".len(),
-        ),
+        signature_help_params(&main_uri, assoc_line, assoc_col + "Note.from_text(\"".len()),
     );
     let (assoc_label, assoc_params, assoc_active) = signature_summary(&assoc_help);
     let assoc_text = json::encode(&assoc_help);
@@ -482,7 +484,10 @@ fn main():
         assoc_label.contains("fn from_text(text: String) -> Self"),
         "unexpected impl associated signature label: {assoc_label}"
     );
-    assert_eq!(assoc_active, 0, "associated impl call should use first parameter");
+    assert_eq!(
+        assoc_active, 0,
+        "associated impl call should use first parameter"
+    );
     assert_eq!(
         assoc_params,
         vec!["text: String".to_string()],

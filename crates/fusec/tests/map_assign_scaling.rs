@@ -44,7 +44,11 @@ fn run(backend: &str, name: &str, src: &str) -> (String, Duration) {
         .output()
         .unwrap();
     let elapsed = start.elapsed();
-    assert!(out.status.success(), "{backend}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{backend}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     (String::from_utf8_lossy(&out.stdout).into_owned(), elapsed)
 }
 
@@ -60,5 +64,8 @@ fn map_assign_aliasing_parity() {
 fn map_assign_scales_natively() {
     let (out, elapsed) = run("native", "scale", SCALE);
     assert_eq!(out, "19999\n");
-    assert!(elapsed < Duration::from_secs(5), "20000 map assignments took {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "20000 map assignments took {elapsed:?}"
+    );
 }

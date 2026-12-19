@@ -19,7 +19,10 @@ fn analyze(src: &str, tag: &str) -> Vec<fusec::diag::Diag> {
     fs::write(&main_path, src).expect("write source");
     let root_src = fs::read_to_string(&main_path).expect("read source");
     let (registry, load_diags) = fusec::load_program_with_modules(&main_path, &root_src);
-    assert!(load_diags.is_empty(), "unexpected loader diags: {load_diags:?}");
+    assert!(
+        load_diags.is_empty(),
+        "unexpected loader diags: {load_diags:?}"
+    );
     let (_analysis, sema_diags) = fusec::sema::analyze_registry(&registry);
     let _ = fs::remove_dir_all(&dir);
     sema_diags
@@ -136,27 +139,21 @@ migration "setup":
 
 #[test]
 fn sum_on_integer_column_returns_int() {
-    let src = with_migration(
-        "fn total() -> Int:\n  return db.from(\"orders\").sum(\"amount\")\n",
-    );
+    let src = with_migration("fn total() -> Int:\n  return db.from(\"orders\").sum(\"amount\")\n");
     let diags = analyze(&src, "sum_int_col");
     assert!(diags.is_empty(), "expected no diagnostics, got: {diags:?}");
 }
 
 #[test]
 fn sum_on_real_column_returns_float() {
-    let src = with_migration(
-        "fn total() -> Float:\n  return db.from(\"orders\").sum(\"price\")\n",
-    );
+    let src = with_migration("fn total() -> Float:\n  return db.from(\"orders\").sum(\"price\")\n");
     let diags = analyze(&src, "sum_real_col");
     assert!(diags.is_empty(), "expected no diagnostics, got: {diags:?}");
 }
 
 #[test]
 fn sum_on_text_column_emits_agg_type_mismatch() {
-    let src = with_migration(
-        "fn total() -> Int:\n  return db.from(\"orders\").sum(\"status\")\n",
-    );
+    let src = with_migration("fn total() -> Int:\n  return db.from(\"orders\").sum(\"status\")\n");
     let diags = analyze(&src, "sum_text_col");
     let codes: Vec<_> = diags.iter().filter_map(|d| d.code.as_deref()).collect();
     assert!(
@@ -167,9 +164,8 @@ fn sum_on_text_column_emits_agg_type_mismatch() {
 
 #[test]
 fn avg_on_text_column_emits_agg_type_mismatch() {
-    let src = with_migration(
-        "fn total() -> Float:\n  return db.from(\"orders\").avg(\"status\")\n",
-    );
+    let src =
+        with_migration("fn total() -> Float:\n  return db.from(\"orders\").avg(\"status\")\n");
     let diags = analyze(&src, "avg_text_col");
     let codes: Vec<_> = diags.iter().filter_map(|d| d.code.as_deref()).collect();
     assert!(
@@ -181,9 +177,8 @@ fn avg_on_text_column_emits_agg_type_mismatch() {
 #[test]
 fn sum_on_unknown_column_no_schema_error() {
     // Column not in schema → conservative: no error (schema may be incomplete).
-    let src = with_migration(
-        "fn total() -> Int:\n  return db.from(\"orders\").sum(\"nonexistent\")\n",
-    );
+    let src =
+        with_migration("fn total() -> Int:\n  return db.from(\"orders\").sum(\"nonexistent\")\n");
     let diags = analyze(&src, "sum_unknown_col");
     let schema_errors: Vec<_> = diags
         .iter()
