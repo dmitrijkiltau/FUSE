@@ -52,7 +52,7 @@ fn native_value_roundtrip_map() {
     map.insert("a".to_string(), Value::Int(10));
     map.insert("b".to_string(), Value::Float(3.25));
     map.insert("c".to_string(), Value::String("ok".to_string()));
-    let value = Value::Map(map);
+    let value = Value::map(map);
     let native = NativeValue::from_value(&value, &mut heap).expect("encode failed");
     let round = native.to_value(&heap).expect("decode failed");
     assert_value_eq(&value, &round);
@@ -129,7 +129,7 @@ fn assert_value_eq(expected: &Value, actual: &Value) {
         }
         (Value::Map(a), Value::Map(b)) => {
             assert_eq!(a.len(), b.len());
-            for (key, value) in a {
+            for (key, value) in a.iter() {
                 let other = b.get(key).expect("missing map key");
                 assert_value_eq(value, other);
             }

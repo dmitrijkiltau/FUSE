@@ -440,7 +440,7 @@ pub(crate) fn decode_json_value<H: RuntimeTypeHost>(
                     let value = decode_json_value(host, item, &args[1], &key_path)?;
                     values.insert(key.clone(), value);
                 }
-                Value::Map(values)
+                Value::map(values)
             }
             _ => {
                 return Err(host.validation_error(
@@ -713,7 +713,7 @@ pub fn value_to_json(value: &Value) -> rt_json::JsonValue {
         Value::List(items) => rt_json::JsonValue::Array(items.iter().map(value_to_json).collect()),
         Value::Map(items) => {
             let mut out = BTreeMap::new();
-            for (key, value) in items {
+            for (key, value) in items.iter() {
                 out.insert(key.clone(), value_to_json(&value));
             }
             rt_json::JsonValue::Object(out)
@@ -782,7 +782,7 @@ pub fn json_to_value(json: &rt_json::JsonValue) -> Value {
             for (key, value) in items {
                 out.insert(key.clone(), json_to_value(value));
             }
-            Value::Map(out)
+            Value::map(out)
         }
     }
 }

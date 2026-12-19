@@ -20,7 +20,7 @@ use crate::db::{DEFAULT_DB_POOL_SIZE, parse_db_pool_size, parse_db_pool_size_val
 use crate::interp::{DYNAMIC_OPS, DynamicOp, HtmlNode, Interpreter, Value};
 use crate::ir::{CallKind, Const, Function, Instr, Program as IrProgram};
 use crate::native::value::{
-    HeapValue, NativeHeap, NativeIterator, NativeList, NativeTag, NativeValue, TaskResultValue,
+    HeapValue, NativeHeap, NativeIterator, NativeList, NativeMap, NativeTag, NativeValue, TaskResultValue,
     TaskValue,
 };
 use crate::refinement::{
@@ -1588,6 +1588,7 @@ fn native_value_matches(heap: &NativeHeap, value: NativeValue, ty: &TypeRef) -> 
                 match heap_value {
                     Some(HeapValue::Map(items)) => items
                         .values()
+                        .iter()
                         .all(|item| native_value_matches(heap, *item, value_ty)),
                     _ => false,
                 }
@@ -1882,7 +1883,7 @@ extern "C" fn fuse_native_make_map(
     };
     let count = len as usize;
     if count == 0 {
-        return heap.insert(HeapValue::Map(HashMap::new()));
+        return heap.insert(HeapValue::Map(NativeMap::new(HashMap::new())));
     }
     let slice = unsafe { std::slice::from_raw_parts(pairs, count.saturating_mul(2)) };
     let mut map = HashMap::new();
@@ -1900,7 +1901,7 @@ extern "C" fn fuse_native_make_map(
         };
         map.insert(text.clone(), value);
     }
-    heap.insert(HeapValue::Map(map))
+    heap.insert(HeapValue::Map(NativeMap::new(map)))
 }
 
 #[unsafe(no_mangle)]
@@ -1975,10 +1976,7 @@ extern "C" fn fuse_native_get_struct_field(
     };
     // Member access on a map reads the key (null when absent), as on the AST backend.
     if let HeapValue::Map(entries) = struct_value {
-        *out = entries
-            .get(&field)
-            .copied()
-            .unwrap_or_else(NativeValue::null);
+        *out = entries.get(&field).unwrap_or_else(NativeValue::null);
         return 0;
     }
     let HeapValue::Struct { fields, .. } = struct_value else {
@@ -2017,7 +2015,7 @@ fn native_map_lookup(
         match heap.get(value.payload)? {
             HeapValue::Boxed(inner) => value = *inner,
             HeapValue::Map(items) => {
-                return Some(items.get(key.as_str()).copied().unwrap_or_else(NativeValue::null));
+                return Some(items.get(key.as_str()).unwrap_or_else(NativeValue::null));
             }
             _ => return None,
         }
@@ -2179,6 +2177,39 @@ extern "C" fn fuse_native_set_index(
         (index_value, value_value, boxed_inner)
     };
 
+    // Maps: persistent update, no conversion of the existing entries.
+    {
+        let target = boxed_inner.unwrap_or(*base);
+        let map = if target.tag == NativeTag::Heap {
+            match heap.get(target.payload) {
+                Some(HeapValue::Map(map)) => Some(map.clone()),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(map) = map {
+            let Value::String(key) = index_value.unboxed() else {
+                return builtin_runtime_error(out, heap, "map keys must be strings");
+            };
+            let updated = map.set(key, *value);
+            let handle = heap.insert(HeapValue::Map(updated));
+            let native = NativeValue {
+                tag: NativeTag::Heap,
+                payload: handle,
+            };
+            if boxed_inner.is_some() {
+                if let Some(HeapValue::Boxed(inner)) = heap.get_mut(base.payload) {
+                    *inner = native;
+                }
+                *out = *base;
+            } else {
+                *out = native;
+            }
+            return 0;
+        }
+    }
+
     if let Some(inner_native) = boxed_inner {
         let inner_value = {
             let heap_ref: &NativeHeap = heap;
@@ -2217,7 +2248,7 @@ extern "C" fn fuse_native_set_index(
                         return builtin_runtime_error(out, heap, "map keys must be strings");
                     }
                 };
-                items.insert(key, value_value);
+                Arc::make_mut(&mut items).insert(key, value_value);
                 Value::Map(items)
             }
             Value::Null => return builtin_runtime_error(out, heap, "null access"),
@@ -2276,7 +2307,7 @@ extern "C" fn fuse_native_set_index(
                     return builtin_runtime_error(out, heap, "map keys must be strings");
                 }
             };
-            items.insert(key, value_value);
+            Arc::make_mut(&mut items).insert(key, value_value);
             Value::Map(items)
         }
         Value::Null => return builtin_runtime_error(out, heap, "null access"),
@@ -2811,7 +2842,7 @@ extern "C" fn fuse_native_iter_init(
     let value = value.unboxed();
     let iter_values = match value {
         Value::List(items) => items,
-        Value::Map(items) => items.into_values().collect::<Vec<_>>().into(),
+        Value::Map(items) => Arc::unwrap_or_clone(items).into_values().collect::<Vec<_>>().into(),
         other => {
             return builtin_runtime_error(
                 out,
@@ -4833,7 +4864,7 @@ extern "C" fn fuse_native_html_node(
     let attrs = match attrs_value {
         Value::Map(map) => {
             let mut attrs = HashMap::with_capacity(map.len());
-            for (key, value) in map {
+            for (key, value) in Arc::unwrap_or_clone(map) {
                 let Value::String(text) = value else {
                     return builtin_runtime_error(
                         out,
@@ -5168,7 +5199,7 @@ extern "C" fn fuse_native_db_query(
         Ok(rows) => rows,
         Err(err) => return builtin_runtime_error(out, heap, err),
     };
-    let list: Vec<Value> = rows.into_iter().map(Value::Map).collect();
+    let list: Vec<Value> = rows.into_iter().map(Value::map).collect();
     let value = Value::list(list);
     let Some(native) = NativeValue::from_value(&value, heap) else {
         return builtin_runtime_error(out, heap, "db.query result unsupported");
@@ -5235,7 +5266,7 @@ extern "C" fn fuse_native_db_one(
         Err(err) => return builtin_runtime_error(out, heap, err),
     };
     if let Some(row) = rows.into_iter().next() {
-        let value = Value::Map(row);
+        let value = Value::map(row);
         let Some(native) = NativeValue::from_value(&value, heap) else {
             return builtin_runtime_error(out, heap, "db.one result unsupported");
         };
@@ -5901,7 +5932,7 @@ extern "C" fn fuse_native_query_one(
         Err(err) => return builtin_runtime_error(out, heap, err),
     };
     if let Some(row) = rows.into_iter().next() {
-        let value = Value::Map(row);
+        let value = Value::map(row);
         let Some(native) = NativeValue::from_value(&value, heap) else {
             return builtin_runtime_error(out, heap, "query.one result unsupported");
         };
@@ -6023,7 +6054,7 @@ extern "C" fn fuse_native_query_all(
         Ok(rows) => rows,
         Err(err) => return builtin_runtime_error(out, heap, err),
     };
-    let list: Vec<Value> = rows.into_iter().map(Value::Map).collect();
+    let list: Vec<Value> = rows.into_iter().map(Value::map).collect();
     let value = Value::list(list);
     let Some(native) = NativeValue::from_value(&value, heap) else {
         return builtin_runtime_error(out, heap, "query.all result unsupported");

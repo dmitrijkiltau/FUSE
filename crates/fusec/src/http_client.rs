@@ -352,7 +352,7 @@ fn expect_string_map_arg(value: &Value, message: &str) -> Result<HashMap<String,
         return Err(message.to_string());
     };
     let mut out = HashMap::with_capacity(items.len());
-    for (key, value) in items {
+    for (key, value) in items.iter() {
         let Value::String(text) = value else {
             return Err(message.to_string());
         };
@@ -943,7 +943,7 @@ fn string_map_to_value(items: HashMap<String, String>) -> Value {
     for (key, value) in items {
         out.insert(key, Value::String(value));
     }
-    Value::Map(out)
+    Value::map(out)
 }
 
 #[cfg(test)]

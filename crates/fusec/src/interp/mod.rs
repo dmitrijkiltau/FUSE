@@ -55,7 +55,7 @@ pub enum Value {
     Null,
     /// Shared and copy-on-write: reading a variable or passing it to a function is O(1).
     List(Arc<Vec<Value>>),
-    Map(HashMap<String, Value>),
+    Map(Arc<HashMap<String, Value>>),
     Boxed(Arc<Mutex<Value>>),
     Query(Query),
     Task(Task),
@@ -307,6 +307,10 @@ impl Task {
 }
 
 impl Value {
+    pub fn map(items: HashMap<String, Value>) -> Self {
+        Value::Map(Arc::new(items))
+    }
+
     pub fn list(items: Vec<Value>) -> Self {
         Value::List(Arc::new(items))
     }
@@ -1620,7 +1624,7 @@ impl Interpreter {
                 let iter_value = iter_value.unboxed();
                 let items = match iter_value {
                     Value::List(items) => items,
-                    Value::Map(items) => items.into_values().collect::<Vec<_>>().into(),
+                    Value::Map(items) => Arc::unwrap_or_clone(items).into_values().collect::<Vec<_>>().into(),
                     other => {
                         return Err(ExecError::Runtime(format!(
                             "cannot iterate over {}",
@@ -1883,7 +1887,7 @@ impl Interpreter {
                     let value = self.eval_expr(value_expr)?;
                     values.insert(key, value);
                 }
-                Ok(Value::Map(values))
+                Ok(Value::map(values))
             }
             ExprKind::InterpString(parts) => {
                 let mut out = String::new();
@@ -1945,7 +1949,7 @@ impl Interpreter {
                 let iter_value = self.eval_expr(iter)?.unboxed();
                 let items = match iter_value {
                     Value::List(items) => items,
-                    Value::Map(items) => items.into_values().collect::<Vec<_>>().into(),
+                    Value::Map(items) => Arc::unwrap_or_clone(items).into_values().collect::<Vec<_>>().into(),
                     other => {
                         return Err(ExecError::Runtime(format!(
                             "cannot iterate over {}",
@@ -2130,7 +2134,7 @@ impl Interpreter {
         row: HashMap<String, Value>,
         type_name: &str,
     ) -> ExecResult<Value> {
-        let json = self.value_to_json(&Value::Map(row));
+        let json = self.value_to_json(&Value::map(row));
         let ty = TypeRef {
             kind: TypeRefKind::Simple(Ident {
                 name: type_name.to_string(),
@@ -2542,7 +2546,7 @@ impl Interpreter {
                 let attrs = match args.get(1) {
                     Some(Value::Map(map)) => {
                         let mut attrs = HashMap::with_capacity(map.len());
-                        for (key, value) in map {
+                        for (key, value) in map.iter() {
                             let Value::String(text) = value else {
                                 return Err(ExecError::Runtime(
                                     "html.node attrs must be Map<String, String>".to_string(),
@@ -2700,7 +2704,7 @@ impl Interpreter {
                 };
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
-                let list = rows.into_iter().map(Value::Map).collect::<Vec<_>>().into();
+                let list = rows.into_iter().map(Value::map).collect::<Vec<_>>().into();
                 Ok(Value::List(list))
             }
             "db.one" => {
@@ -2732,7 +2736,7 @@ impl Interpreter {
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
                 if let Some(row) = rows.into_iter().next() {
-                    Ok(Value::Map(row))
+                    Ok(Value::map(row))
                 } else {
                     Ok(Value::Null)
                 }
@@ -2988,7 +2992,7 @@ impl Interpreter {
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
                 if has_group_by {
-                    let list = rows.into_iter().map(Value::Map).collect::<Vec<_>>().into();
+                    let list = rows.into_iter().map(Value::map).collect::<Vec<_>>().into();
                     Ok(Value::List(list))
                 } else {
                     let count = rows
@@ -3016,7 +3020,7 @@ impl Interpreter {
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
                 if let Some(row) = rows.into_iter().next() {
-                    Ok(Value::Map(row))
+                    Ok(Value::map(row))
                 } else {
                     Ok(Value::Null)
                 }
@@ -3065,7 +3069,7 @@ impl Interpreter {
                 let (sql, params) = query.build_sql(None).map_err(ExecError::Runtime)?;
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
-                let list = rows.into_iter().map(Value::Map).collect::<Vec<_>>().into();
+                let list = rows.into_iter().map(Value::map).collect::<Vec<_>>().into();
                 Ok(Value::List(list))
             }
             "query.all_typed" => {
@@ -3278,7 +3282,7 @@ impl Interpreter {
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
                 if has_group_by {
-                    Ok(Value::list(rows.into_iter().map(Value::Map).collect()))
+                    Ok(Value::list(rows.into_iter().map(Value::map).collect()))
                 } else {
                     let value = rows
                         .first()
@@ -3312,7 +3316,7 @@ impl Interpreter {
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
                 if has_group_by {
-                    Ok(Value::list(rows.into_iter().map(Value::Map).collect()))
+                    Ok(Value::list(rows.into_iter().map(Value::map).collect()))
                 } else {
                     let value = rows
                         .first()
@@ -3531,7 +3535,7 @@ impl Interpreter {
         let attrs = match args.get(0) {
             Some(Value::Map(map)) => {
                 let mut attrs = HashMap::with_capacity(map.len());
-                for (key, value) in map {
+                for (key, value) in map.iter() {
                     let Value::String(text) = value else {
                         return Err(ExecError::Runtime(format!(
                             "{} attrs must be Map<String, String>",
@@ -4883,10 +4887,10 @@ impl Interpreter {
                 Value::Map(items) => {
                     let key = Self::map_key(key)?;
                     if path.len() == 1 {
-                        items.insert(key, value);
+                        Arc::make_mut(items).insert(key, value);
                         Ok(())
                     } else {
-                        let next = items
+                        let next = Arc::make_mut(items)
                             .get_mut(&key)
                             .ok_or_else(|| ExecError::Runtime("missing map entry".to_string()))?;
                         Self::assign_in_value(next, &path[1..], value)
