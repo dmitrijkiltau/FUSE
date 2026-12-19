@@ -248,7 +248,11 @@ fn lex_string(cs: List<String>, start: Int) -> StringScan:
   return StringScan(token=tok("String", out, start, j), next=j, diags=ds)
 
 # The scan proper. Every span is a scalar index; `lex` converts them to bytes when needed.
-fn scan(cs: List<String>) -> LexResult:
+#
+# `deferred` is for the embedded lexer (`lexer_fuse.rs`): a word is then emitted as a `Word` token
+# with no text, and the host reads the text off the source and classifies it (keyword, `true`,
+# `false`, `null` or name) exactly as `word_token` does. That saves building one string per word.
+fn scan(cs: List<String>, deferred: Bool) -> LexResult:
   let n = list.len(cs)
   # Hoisted: reading a map out of a record or a config on every character would cost far more.
   let ws = FuseLexerTables.ws
@@ -364,6 +368,13 @@ fn scan(cs: List<String>) -> LexResult:
         break
 
       if ident_start?[ch] ?? false:
+        if deferred:
+          var e = i + 1
+          while ident_continue?[ch_at(cs, e)] ?? false:
+            e = e + 1
+          tokens = tokens + [tok("Word", "", i, e)]
+          i = e
+          continue
         # One pass: scan and build the word together (a second pass to `join` cost a fifth of the
         # lexer's time).
         var word = ch
@@ -461,14 +472,15 @@ fn to_byte_spans(result: LexResult, offs: List<Int>) -> LexResult:
     diags = diags + [LexDiag(start=offs[d.start], end=offs[d.end], message=d.message)]
   return LexResult(tokens=tokens, diags=diags)
 
-# `lex` with every span left as a scalar index. The embedded lexer (`lexer_fuse.rs`) calls this
-# and converts the spans in the host, in one pass, instead of rebuilding every token here.
+# `lex` with every span left as a scalar index and words left as `Word` tokens. The embedded lexer
+# (`lexer_fuse.rs`) calls this and finishes the tokens in the host, in one pass, instead of
+# rebuilding every token here.
 fn lex_scalar(src: String) -> LexResult:
-  return scan(text.chars(src))
+  return scan(text.chars(src), true)
 
 fn lex(src: String) -> LexResult:
   let cs = text.chars(src)
-  let result = scan(cs)
+  let result = scan(cs, false)
   # ASCII: scalar index and byte offset are the same number.
   if list.len(cs) == text.byte_len(src):
     return result

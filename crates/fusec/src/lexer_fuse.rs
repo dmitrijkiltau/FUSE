@@ -62,8 +62,7 @@ pub(crate) fn lex(src: &str, diags: &mut Diagnostics) -> Option<Vec<Token>> {
             *slot = Some(engine);
         }
         let engine = slot.as_mut()?;
-        match run(engine, "lex_scalar", src)
-            .and_then(|(tokens, found)| to_byte_spans(src, tokens, found))
+        match run(engine, "lex_scalar", src).and_then(|(tokens, found)| finish(src, tokens, found))
         {
             Ok((tokens, found)) => {
                 for (span, message) in found {
@@ -76,38 +75,66 @@ pub(crate) fn lex(src: &str, diags: &mut Diagnostics) -> Option<Vec<Token>> {
     })
 }
 
-/// `lex_scalar` leaves every span as a scalar index. For an ASCII source that is already the byte
-/// offset; otherwise convert each span in one pass (what `lexer.fuse` `to_byte_spans` does, without
-/// rebuilding every token inside the interpreter).
-fn to_byte_spans(
+/// Finishes what `lex_scalar` returns: every span is a scalar index and a word is a `Word` token
+/// without text (read as an empty `Ident`: the lexer never produces an empty name). For an ASCII
+/// source a scalar index is already the byte offset; otherwise each span is converted in one pass
+/// (what `lexer.fuse` `to_byte_spans` does, without rebuilding every token inside the interpreter).
+/// A word's text is then cut from the source and classified as `word_token` and `lexer.rs` do.
+fn finish(
     src: &str,
     mut tokens: Vec<Token>,
     mut found: Vec<(Span, String)>,
 ) -> Result<(Vec<Token>, Vec<(Span, String)>), String> {
-    if src.is_ascii() {
-        return Ok((tokens, found));
-    }
-    let mut offs: Vec<usize> = src.char_indices().map(|(byte, _)| byte).collect();
-    offs.push(src.len());
+    let offs: Option<Vec<usize>> = (!src.is_ascii()).then(|| {
+        let mut offs: Vec<usize> = src.char_indices().map(|(byte, _)| byte).collect();
+        offs.push(src.len());
+        offs
+    });
     let at = |index: usize| -> Result<usize, String> {
-        offs.get(index)
-            .copied()
-            .ok_or_else(|| format!("span {index} is outside the source"))
+        match &offs {
+            None => Ok(index),
+            Some(offs) => offs
+                .get(index)
+                .copied()
+                .ok_or_else(|| format!("span {index} is outside the source")),
+        }
     };
     for token in &mut tokens {
         token.span = Span::new(at(token.span.start)?, at(token.span.end)?);
-        if let TokenKind::InterpString(segments) = &mut token.kind {
-            for segment in segments {
-                if let InterpSegment::Expr { offset, .. } = segment {
-                    *offset = at(*offset)?;
+        match &mut token.kind {
+            TokenKind::Ident(text) if text.is_empty() => {
+                let word = src
+                    .get(token.span.start..token.span.end)
+                    .ok_or_else(|| format!("word span {:?} is outside the source", token.span))?;
+                token.kind = classify(word);
+            }
+            TokenKind::InterpString(segments) => {
+                for segment in segments {
+                    if let InterpSegment::Expr { offset, .. } = segment {
+                        *offset = at(*offset)?;
+                    }
                 }
             }
+            _ => {}
         }
     }
     for (span, _) in &mut found {
         *span = Span::new(at(span.start)?, at(span.end)?);
     }
     Ok((tokens, found))
+}
+
+/// A keyword, `true`, `false`, `null` or a name (`word_token`).
+fn classify(word: &str) -> TokenKind {
+    if let Some(keyword) = Keyword::from_str(word) {
+        return TokenKind::Keyword(keyword);
+    }
+    match word {
+        "true" => TokenKind::Bool(true),
+        "false" => TokenKind::Bool(false),
+        "null" => TokenKind::Null,
+        _ => TokenKind::Ident(word.to_string()),
+    }
 }
 
 fn run(
@@ -198,6 +225,52 @@ mod tests {
                     .collect::<Vec<_>>()
             };
             assert_eq!(key(got), key(want), "{src:?}");
+        }
+    }
+
+    /// The embedded lexer (the compiler's default) against `lex_seed` on every source the repo
+    /// has: the lexer corpus, the examples and `lexer.fuse` itself.
+    #[test]
+    fn the_embedded_lexer_matches_the_seed_on_the_repo_sources() {
+        fn collect(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    if path
+                        .file_name()
+                        .is_some_and(|name| name != ".fuse" && name != "target")
+                    {
+                        collect(&path, out);
+                    }
+                } else if path.extension().is_some_and(|ext| ext == "fuse") {
+                    out.push(path);
+                }
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        collect(&root.join("bootstrap/lexer/corpus"), &mut files);
+        collect(&root.join("examples"), &mut files);
+        files.push(root.join("crates/fusec/src/lexer.fuse"));
+        assert!(files.len() > 30, "found only {} sources", files.len());
+        for path in files {
+            let Ok(src) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let (mut got, mut want) = (Diagnostics::default(), Diagnostics::default());
+            let tokens = crate::lexer::lex(&src, &mut got);
+            let expected = crate::lexer::lex_seed(&src, &mut want);
+            assert_eq!(tokens, expected, "{}", path.display());
+            let key = |d: Diagnostics| {
+                d.into_vec()
+                    .into_iter()
+                    .map(|d| (d.span.start, d.span.end, d.message))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(key(got), key(want), "{}", path.display());
         }
     }
 
@@ -316,6 +389,8 @@ fn read_token(heap: &NativeHeap, token: &Fields) -> Result<Token, String> {
         "Eof" => TokenKind::Eof,
         "Null" => TokenKind::Null,
         "Ident" => TokenKind::Ident(payload()?),
+        // A word `lex_scalar` left for the host to read and classify; see `finish`.
+        "Word" => TokenKind::Ident(String::new()),
         "String" => TokenKind::String(payload()?),
         "DocComment" => TokenKind::DocComment(payload()?),
         "Keyword" => {
