@@ -7,6 +7,96 @@ use crate::db::Db;
 use crate::interp::{HtmlNode, IteratorValue, Task, TaskResult, Value};
 use crate::ir::TypeInfo;
 
+/// The fields of a struct value, in declaration order of the literal. Records are built once per
+/// token by the FUSE lexer and similar code, so construction is the hot path: a short vector of
+/// shared (`Arc<str>`) names replaces a hash map that cloned every name into a new `String`.
+/// Structs have few fields, so a linear scan beats hashing.
+#[derive(Clone, Debug, Default)]
+pub struct NativeFields(Vec<(Arc<str>, NativeValue)>);
+
+impl NativeFields {
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self(Vec::with_capacity(capacity))
+    }
+
+    pub fn from_map(map: HashMap<String, NativeValue>) -> Self {
+        Self(
+            map.into_iter()
+                .map(|(key, value)| (Arc::from(key), value))
+                .collect(),
+        )
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn get(&self, key: &str) -> Option<&NativeValue> {
+        self.0
+            .iter()
+            .find(|(name, _)| &**name == key)
+            .map(|(_, value)| value)
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &NativeValue> {
+        self.0.iter().map(|(_, value)| value)
+    }
+
+    /// Sets `key`, replacing an existing field of that name.
+    pub fn insert(&mut self, key: Arc<str>, value: NativeValue) {
+        match self.0.iter_mut().find(|(name, _)| **name == *key) {
+            Some(slot) => slot.1 = value,
+            None => self.0.push((key, value)),
+        }
+    }
+
+    /// `insert` for a name that is not already shared.
+    pub fn set(&mut self, key: &str, value: NativeValue) {
+        match self.0.iter_mut().find(|(name, _)| &**name == key) {
+            Some(slot) => slot.1 = value,
+            None => self.0.push((Arc::from(key), value)),
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a NativeFields {
+    type Item = (&'a Arc<str>, &'a NativeValue);
+    type IntoIter = std::iter::Map<
+        std::slice::Iter<'a, (Arc<str>, NativeValue)>,
+        fn(&'a (Arc<str>, NativeValue)) -> (&'a Arc<str>, &'a NativeValue),
+    >;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter().map(|(key, value)| (key, value))
+    }
+}
+
+/// Hashes a `u64` handle to itself: the keys are already distinct small integers.
+#[derive(Default)]
+pub struct HandleHasher(u64);
+
+impl std::hash::Hasher for HandleHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = self.0.rotate_left(8) ^ u64::from(*byte);
+        }
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.0 = value.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type HandleMap<V> = HashMap<u64, V, std::hash::BuildHasherDefault<HandleHasher>>;
+
 #[repr(u64)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum NativeTag {
@@ -27,8 +117,8 @@ pub enum HeapValue {
     Map(NativeMap),
     Iterator(NativeIterator),
     Struct {
-        name: String,
-        fields: std::collections::HashMap<String, NativeValue>,
+        name: Arc<str>,
+        fields: NativeFields,
     },
     Enum {
         name: String,
@@ -362,6 +452,9 @@ pub struct NativeHeap {
     free_list: Vec<usize>,
     pinned: std::collections::HashSet<u64>,
     interned: std::collections::HashMap<String, u64>,
+    /// `Arc<str>` copies of pinned (interned) strings by handle: struct names and field names,
+    /// shared by every struct built from them instead of cloned per struct.
+    shared_strs: HandleMap<Arc<str>>,
     db: Option<Db>,
     configs: std::collections::HashMap<String, std::collections::HashMap<String, Value>>,
     types: HashMap<String, TypeInfo>,
@@ -407,6 +500,22 @@ impl NativeHeap {
         self.pinned.insert(handle);
         self.interned.insert(value, handle);
         handle
+    }
+
+    /// The text of the string at `handle` as a shared `Arc<str>`. Only pinned (interned) strings
+    /// are remembered: their handles never change meaning.
+    pub fn shared_str(&mut self, handle: u64) -> Option<Arc<str>> {
+        if let Some(shared) = self.shared_strs.get(&handle) {
+            return Some(Arc::clone(shared));
+        }
+        let HeapValue::String(text) = self.values.get(handle as usize)?.as_ref()? else {
+            return None;
+        };
+        let shared: Arc<str> = Arc::from(text.as_str());
+        if self.pinned.contains(&handle) {
+            self.shared_strs.insert(handle, Arc::clone(&shared));
+        }
+        Some(shared)
     }
 
     pub fn interned_strings_in_order(&self) -> Vec<String> {
@@ -693,6 +802,14 @@ impl NativeValue {
         fields: std::collections::HashMap<String, NativeValue>,
         heap: &mut NativeHeap,
     ) -> Self {
+        Self::struct_value_shared(Arc::from(name), NativeFields::from_map(fields), heap)
+    }
+
+    pub fn struct_value_shared(
+        name: Arc<str>,
+        fields: NativeFields,
+        heap: &mut NativeHeap,
+    ) -> Self {
         let handle = heap.insert(HeapValue::Struct { name, fields });
         Self {
             tag: NativeTag::Heap,
@@ -890,10 +1007,10 @@ impl NativeValue {
                 HeapValue::Struct { name, fields } => {
                     let mut out = std::collections::HashMap::new();
                     for (key, value) in fields {
-                        out.insert(key.clone(), value.to_value(heap)?);
+                        out.insert(key.to_string(), value.to_value(heap)?);
                     }
                     Some(Value::Struct {
-                        name: name.clone(),
+                        name: name.to_string(),
                         fields: out,
                     })
                 }

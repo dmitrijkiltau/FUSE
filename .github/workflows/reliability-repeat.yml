@@ -47,9 +47,6 @@ jobs:
 
       - name: Run reliability repeat gate
         run: ./scripts/reliability_repeat.sh -q --iterations 2
-        # TEMPORARY diagnostic: build with the Rust seed lexer to see if the FUSE lexer causes the slow cold check.
-        env:
-          FUSE_LEXER: seed
 
       - name: Upload benchmark trend artifacts
         uses: actions/upload-artifact@v7

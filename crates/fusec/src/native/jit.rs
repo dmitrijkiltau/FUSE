@@ -20,8 +20,8 @@ use crate::db::{DEFAULT_DB_POOL_SIZE, parse_db_pool_size, parse_db_pool_size_val
 use crate::interp::{DYNAMIC_OPS, DynamicOp, HtmlNode, Interpreter, ListValue, Value};
 use crate::ir::{CallKind, Const, Function, Instr, Program as IrProgram};
 use crate::native::value::{
-    HeapValue, NativeHeap, NativeIterator, NativeList, NativeMap, NativeTag, NativeValue,
-    TaskResultValue, TaskValue,
+    HeapValue, NativeFields, NativeHeap, NativeIterator, NativeList, NativeMap, NativeTag,
+    NativeValue, TaskResultValue, TaskValue,
 };
 use crate::refinement::{
     NumberLiteral, RefinementConstraint, base_is_string_like, parse_constraints,
@@ -1589,9 +1589,8 @@ fn native_value_matches(heap: &NativeHeap, value: NativeValue, ty: &TypeRef) -> 
                 }
             }
             match heap_value {
-                Some(HeapValue::Struct { name, .. }) | Some(HeapValue::Enum { name, .. }) => {
-                    name == simple_name
-                }
+                Some(HeapValue::Struct { name, .. }) => &**name == simple_name,
+                Some(HeapValue::Enum { name, .. }) => name == simple_name,
                 _ => false,
             }
         }
@@ -2070,39 +2069,30 @@ extern "C" fn fuse_native_make_struct(
     let Some(heap) = heap else {
         return u64::MAX;
     };
-    let Some(name_value) = heap.get(name_handle) else {
-        return u64::MAX;
-    };
-    let HeapValue::String(name) = name_value else {
+    let Some(name) = heap.shared_str(name_handle) else {
         return u64::MAX;
     };
     let count = len as usize;
     if count == 0 {
         return heap.insert(HeapValue::Struct {
-            name: name.clone(),
-            fields: HashMap::new(),
+            name,
+            fields: NativeFields::default(),
         });
     }
     let slice = unsafe { std::slice::from_raw_parts(pairs, count.saturating_mul(2)) };
-    let mut fields = HashMap::with_capacity(count);
+    let mut fields = NativeFields::with_capacity(count);
     for idx in 0..count {
         let key = slice[idx * 2];
         let value = slice[idx * 2 + 1];
         if key.tag != NativeTag::Heap {
             return u64::MAX;
         }
-        let Some(heap_value) = heap.get(key.payload) else {
+        let Some(key) = heap.shared_str(key.payload) else {
             return u64::MAX;
         };
-        let HeapValue::String(text) = heap_value else {
-            return u64::MAX;
-        };
-        fields.insert(text.clone(), value);
+        fields.insert(key, value);
     }
-    heap.insert(HeapValue::Struct {
-        name: name.clone(),
-        fields,
-    })
+    heap.insert(HeapValue::Struct { name, fields })
 }
 
 #[unsafe(no_mangle)]
@@ -2570,15 +2560,17 @@ extern "C" fn fuse_native_set_field(
     if let Some((boxed, struct_native)) = target {
         let copy = if struct_native.tag == NativeTag::Heap {
             match heap_ref.get(struct_native.payload) {
-                Some(HeapValue::Struct { name, fields }) => Some((name.clone(), fields.clone())),
+                Some(HeapValue::Struct { name, fields }) => {
+                    Some((Arc::clone(name), fields.clone()))
+                }
                 _ => None,
             }
         } else {
             None
         };
         if let Some((name, mut fields)) = copy {
-            fields.insert(field_name, *value);
-            let updated = NativeValue::struct_value(name, fields, heap);
+            fields.set(&field_name, *value);
+            let updated = NativeValue::struct_value_shared(name, fields, heap);
             if boxed {
                 if let Some(HeapValue::Boxed(inner)) = heap.get_mut(base.payload) {
                     *inner = updated;
@@ -2946,6 +2938,47 @@ extern "C" fn fuse_native_bang(
     }
 }
 
+/// `text.chars` without going through `Value`: one heap string per distinct char, shared by every
+/// occurrence in the list (heap strings are immutable). The generic path allocates three strings
+/// per char. `None` (not a string) falls back to the generic path and its error.
+fn native_chars(heap: &mut NativeHeap, text: NativeValue) -> Option<NativeValue> {
+    let mut text = text;
+    let source = loop {
+        if text.tag != NativeTag::Heap {
+            return None;
+        }
+        match heap.get(text.payload)? {
+            HeapValue::Boxed(inner) => text = *inner,
+            HeapValue::String(source) => break source.clone(),
+            _ => return None,
+        }
+    };
+    let mut ascii: [Option<NativeValue>; 128] = [None; 128];
+    let mut other: std::collections::HashMap<char, NativeValue> = std::collections::HashMap::new();
+    let mut items = Vec::with_capacity(source.len());
+    for ch in source.chars() {
+        let known = if ch.is_ascii() {
+            ascii[ch as usize]
+        } else {
+            other.get(&ch).copied()
+        };
+        let value = match known {
+            Some(value) => value,
+            None => {
+                let value = NativeValue::string(ch.to_string(), heap);
+                if ch.is_ascii() {
+                    ascii[ch as usize] = Some(value);
+                } else {
+                    other.insert(ch, value);
+                }
+                value
+            }
+        };
+        items.push(value);
+    }
+    Some(NativeValue::list(items, heap))
+}
+
 type ToolingHostcall =
     extern "C" fn(*mut NativeHeap, *const NativeValue, u64, *mut NativeValue) -> u8;
 
@@ -3013,6 +3046,12 @@ fn tooling_hostcall(
         ("list.len", [list]) => {
             if let Some(list) = native_list(heap, *list) {
                 *out = NativeValue::int(list.len() as i64);
+                return 0;
+            }
+        }
+        ("text.chars", [text]) => {
+            if let Some(chars) = native_chars(heap, *text) {
+                *out = chars;
                 return 0;
             }
         }

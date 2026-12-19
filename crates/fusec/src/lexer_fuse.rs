@@ -10,12 +10,11 @@
 //! embedded lexer is an internal compiler error, never a silent fallback to `lexer.rs`.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::path::Path;
 
 use crate::diag::Diagnostics;
 use crate::interp::Value;
-use crate::native::value::{HeapValue, NativeHeap, NativeTag, NativeValue};
+use crate::native::value::{HeapValue, NativeFields, NativeHeap, NativeTag, NativeValue};
 use crate::native::{NativeProgram, NativeVm, compile_registry};
 use crate::span::Span;
 use crate::token::{InterpSegment, Keyword, Punct, Token, TokenKind};
@@ -215,7 +214,7 @@ mod tests {
     }
 }
 
-type Fields = HashMap<String, NativeValue>;
+type Fields = NativeFields;
 
 fn unbox(heap: &NativeHeap, mut value: NativeValue) -> NativeValue {
     while value.tag == NativeTag::Heap {

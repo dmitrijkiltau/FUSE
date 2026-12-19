@@ -129,6 +129,35 @@ app "p":
 }
 
 #[test]
+fn text_chars_elements_are_independent() {
+    // Repeated chars may share storage in the native backend; no operation can observe that.
+    let program = r#"
+app "p":
+  var cs = text.chars("ababééa")
+  print(json.encode(cs))
+  cs[0] = "z"
+  let first = cs[0]
+  cs[2] = cs[2] + "!"
+  print(json.encode(cs))
+  print("${first} ${cs[1]} ${cs[3]} ${cs[4] == cs[5]}")
+  var out = ""
+  for c in text.chars("banana"):
+    out = out + c + c
+  print(out)
+  let a = text.chars("aaa")
+  var b = text.chars("aaa")
+  b[1] = "x"
+  print("${json.encode(a)} ${json.encode(b)}")
+"#;
+    assert_runs(
+        "text_chars_elements_are_independent",
+        program,
+        0,
+        "[\"a\",\"b\",\"a\",\"b\",\"é\",\"é\",\"a\"]\n[\"z\",\"b\",\"a!\",\"b\",\"é\",\"é\",\"a\"]\nz b b true\nbbaannaannaa\n[\"a\",\"a\",\"a\"] [\"a\",\"x\",\"a\"]\n",
+    );
+}
+
+#[test]
 fn text_number_parsing() {
     let program = r#"
 app "p":
