@@ -217,6 +217,7 @@ pub(crate) struct HostCalls {
     interp_string: FuncId,
     bang: FuncId,
     tx_active: FuncId,
+    gc_safepoint: FuncId,
     dynamic_op: FuncId,
     /// Builtins that share one hostcall shape, keyed by builtin name.
     tooling: HashMap<&'static str, FuncId>,
@@ -381,6 +382,10 @@ impl JitRuntime {
         );
         builder.symbol("fuse_native_bang", fuse_native_bang as *const u8);
         builder.symbol("fuse_native_tx_active", fuse_native_tx_active as *const u8);
+        builder.symbol(
+            "fuse_native_gc_safepoint",
+            fuse_native_gc_safepoint as *const u8,
+        );
         builder.symbol(
             "fuse_native_wrap_result",
             fuse_native_wrap_result as *const u8,
@@ -730,7 +735,9 @@ impl JitRuntime {
         }
         let mut out = NativeValue::null();
         // SAFETY: Function pointer is JIT-compiled with matching signature and argument layout.
+        heap.begin_scanned_call(&out as *const NativeValue as usize, &native_args);
         let status = unsafe { (compiled.entry)(native_args.as_ptr(), &mut out, heap) };
+        heap.end_scanned_call();
         Some(Ok((status, out)))
     }
 
@@ -990,6 +997,16 @@ impl HostCalls {
         let tx_active = module
             .declare_function("fuse_native_tx_active", Linkage::Import, &tx_active_sig)
             .expect("declare tx active hostcall");
+
+        let mut gc_safepoint_sig = module.make_signature();
+        gc_safepoint_sig.params.push(AbiParam::new(pointer_ty));
+        let gc_safepoint = module
+            .declare_function(
+                "fuse_native_gc_safepoint",
+                Linkage::Import,
+                &gc_safepoint_sig,
+            )
+            .expect("declare gc safepoint hostcall");
 
         let mut wrap_result_sig = module.make_signature();
         wrap_result_sig.params.push(AbiParam::new(pointer_ty));
@@ -1342,6 +1359,7 @@ impl HostCalls {
             interp_string,
             bang,
             tx_active,
+            gc_safepoint,
             dynamic_op,
             tooling,
             wrap_result,
@@ -3110,6 +3128,51 @@ fn tooling_hostcall(
 extern "C" fn fuse_native_tx_active(heap: *mut NativeHeap) -> u8 {
     let heap = unsafe { heap.as_ref() };
     u8::from(heap.is_some_and(NativeHeap::db_transaction_active))
+}
+
+/// Collection point for JIT code: called when the allocation count has reached the threshold.
+/// The caller's live handles are in its frame and registers, which the collector scans.
+#[unsafe(no_mangle)]
+extern "C" fn fuse_native_gc_safepoint(heap: *mut NativeHeap) {
+    if let Some(heap) = unsafe { heap.as_mut() } {
+        heap.gc_safepoint();
+    }
+}
+
+/// Emits a poll for a collection: a call to the safepoint hostcall when the heap has allocated
+/// at least `gc_threshold` slots since the last collection.
+fn emit_gc_poll(
+    builder: &mut FunctionBuilder,
+    module: &mut dyn Module,
+    hostcalls: &HostCalls,
+    heap_ptr: cranelift_codegen::ir::Value,
+) {
+    let count = builder.ins().load(
+        types::I32,
+        MemFlags::trusted(),
+        heap_ptr,
+        super::value::ALLOC_COUNT_OFFSET,
+    );
+    let threshold = builder.ins().load(
+        types::I32,
+        MemFlags::trusted(),
+        heap_ptr,
+        super::value::GC_THRESHOLD_OFFSET,
+    );
+    let due = builder
+        .ins()
+        .icmp(IntCC::UnsignedGreaterThanOrEqual, count, threshold);
+    let collect_block = builder.create_block();
+    let continue_block = builder.create_block();
+    builder.set_cold_block(collect_block);
+    builder
+        .ins()
+        .brif(due, collect_block, &[], continue_block, &[]);
+    builder.switch_to_block(collect_block);
+    let func_ref = module.declare_func_in_func(hostcalls.gc_safepoint, builder.func);
+    builder.ins().call(func_ref, &[heap_ptr]);
+    builder.ins().jump(continue_block, &[]);
+    builder.switch_to_block(continue_block);
 }
 
 /// Function boundary of a `Result`-returning callee: a value becomes `Ok`, a propagated
@@ -8274,6 +8337,7 @@ fn compile_function<M: Module>(
                                     )
                                 }
                             };
+                            emit_gc_poll(&mut builder, module, hostcalls, heap_ptr);
                             let func_ref = module.declare_func_in_func(callee_id, builder.func);
                             if is_result_type(callee.ret.as_ref()) {
                                 let tx_ref =
@@ -8832,6 +8896,9 @@ fn compile_function<M: Module>(
                 }
                 Instr::Jump(target) => {
                     let idx = *block_for_start.get(target)?;
+                    if *target <= ip {
+                        emit_gc_poll(&mut builder, module, hostcalls, heap_ptr);
+                    }
                     let args = coerce_stack_args(
                         &mut builder,
                         pointer_ty,

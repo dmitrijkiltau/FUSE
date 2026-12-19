@@ -462,15 +462,63 @@ pub struct NativeHeap {
     /// When this is zero, `collect_garbage` skips the mark-and-sweep entirely
     /// because nothing new has been allocated that could become garbage.
     alloc_count: u32,
+    /// `alloc_count` at which JIT code asks for a collection (see `gc_safepoint`). Read by JIT
+    /// code at a fixed offset, next to `alloc_count`.
+    gc_threshold: u32,
+    /// Address near the base of the stack the outermost native call runs on; 0 when no call
+    /// is running or the platform cannot scan the stack. Only a nonzero value enables
+    /// collection inside running code.
+    stack_base: usize,
+    /// Arguments of the outermost native call; they live in Rust-owned memory, not on the stack.
+    arg_roots: Vec<NativeValue>,
     /// Nesting depth of native function calls. Collection only runs at the
     /// outermost call: nested calls (e.g. refinement predicates invoked from
     /// JIT code) run while the caller's locals are unrooted.
     call_depth: u32,
 }
 
+/// Allocations between collections inside running code, at the least.
+const GC_MIN_THRESHOLD: u32 = 1 << 16;
+
+/// Offsets JIT code uses to poll for a collection.
+pub(super) const ALLOC_COUNT_OFFSET: i32 = std::mem::offset_of!(NativeHeap, alloc_count) as i32;
+pub(super) const GC_THRESHOLD_OFFSET: i32 = std::mem::offset_of!(NativeHeap, gc_threshold) as i32;
+
 impl NativeHeap {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            gc_threshold: GC_MIN_THRESHOLD,
+            ..Self::default()
+        }
+    }
+
+    /// Marks the start of the outermost native call: the stack above `base` belongs to it and
+    /// `args` are its arguments.
+    pub fn begin_scanned_call(&mut self, base: usize, args: &[NativeValue]) {
+        if self.call_depth == 1 {
+            self.stack_base = base;
+            self.arg_roots.clear();
+            self.arg_roots.extend_from_slice(args);
+        }
+    }
+
+    pub fn end_scanned_call(&mut self) {
+        if self.call_depth == 1 {
+            self.stack_base = 0;
+            self.arg_roots.clear();
+        }
+    }
+
+    /// Collection requested by JIT code in the middle of a running call. Native frames are
+    /// not described precisely, so every word on the stack (and in callee-saved registers) that
+    /// is the handle of a live slot keeps that slot: values are never moved, and a word that
+    /// only looks like a handle just keeps some garbage alive until the next collection.
+    pub fn gc_safepoint(&mut self) {
+        if self.call_depth != 1 || self.stack_base == 0 || !CAN_SCAN_REGISTERS {
+            return;
+        }
+        let live = scan_stack_and_collect(self);
+        self.gc_threshold = live.max(GC_MIN_THRESHOLD);
     }
 
     pub fn insert(&mut self, value: HeapValue) -> u64 {
@@ -630,18 +678,32 @@ impl NativeHeap {
         if self.alloc_count == 0 || self.values.is_empty() {
             return;
         }
+        self.mark_and_sweep(Vec::new());
+    }
+
+    /// Frees every slot not reachable from the pinned handles or `extra_roots`. Returns how many
+    /// slots survive.
+    fn mark_and_sweep(&mut self, extra_roots: Vec<u64>) -> u32 {
         self.alloc_count = 0;
         let mut marks = vec![false; self.values.len()];
         let mut stack: Vec<u64> = self.pinned.iter().copied().collect();
+        stack.extend(extra_roots);
         while let Some(handle) = stack.pop() {
             self.mark_handle(handle, &mut marks, &mut stack);
         }
+        let mut live = 0u32;
         for (idx, slot) in self.values.iter_mut().enumerate() {
-            if slot.is_some() && !marks[idx] {
+            if slot.is_none() {
+                continue;
+            }
+            if marks[idx] {
+                live = live.saturating_add(1);
+            } else {
                 *slot = None;
                 self.free_list.push(idx);
             }
         }
+        live
     }
 
     fn mark_handle(&self, handle: u64, marks: &mut [bool], stack: &mut Vec<u64>) {
@@ -709,6 +771,75 @@ impl NativeHeap {
             }
         }
     }
+}
+
+/// Whether `scan_stack_and_collect` can read the callee-saved registers on this platform.
+const CAN_SCAN_REGISTERS: bool = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"));
+
+/// Collects `heap`, treating every word between this function's stack pointer and
+/// `heap.stack_base`, and every callee-saved register, as a possible handle. Returns the number
+/// of surviving slots.
+#[inline(never)]
+fn scan_stack_and_collect(heap: &mut NativeHeap) -> u32 {
+    let mut regs = [0usize; 12];
+    let sp: usize;
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: stores into `regs`, which is large enough, and reads rsp.
+    unsafe {
+        std::arch::asm!(
+            "mov [{0}], rbx",
+            "mov [{0} + 8], rbp",
+            "mov [{0} + 16], r12",
+            "mov [{0} + 24], r13",
+            "mov [{0} + 32], r14",
+            "mov [{0} + 40], r15",
+            "mov {1}, rsp",
+            in(reg) regs.as_mut_ptr(),
+            out(reg) sp,
+            options(nostack)
+        );
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: stores into `regs`, which is large enough, and reads sp.
+    unsafe {
+        std::arch::asm!(
+            "stp x19, x20, [{0}]",
+            "stp x21, x22, [{0}, #16]",
+            "stp x23, x24, [{0}, #32]",
+            "stp x25, x26, [{0}, #48]",
+            "stp x27, x28, [{0}, #64]",
+            "str x29, [{0}, #80]",
+            "mov {1}, sp",
+            in(reg) regs.as_mut_ptr(),
+            out(reg) sp,
+            options(nostack)
+        );
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        sp = 0;
+    }
+    let regs = std::hint::black_box(regs);
+    let mut roots: Vec<u64> = regs.iter().map(|word| *word as u64).collect();
+    let start = sp & !7;
+    if start != 0 && start < heap.stack_base {
+        let mut addr = start;
+        while addr + 8 <= heap.stack_base {
+            // SAFETY: `addr` lies between this frame and the base of the stack of the running
+            // call, so it is mapped. The word may be uninitialized padding; its value is only
+            // used as a candidate handle.
+            roots.push(unsafe { std::ptr::read_volatile(addr as *const usize) } as u64);
+            addr += 8;
+        }
+    }
+    for arg in &heap.arg_roots {
+        if arg.tag == NativeTag::Heap {
+            roots.push(arg.payload);
+        }
+    }
+    let len = heap.values.len() as u64;
+    roots.retain(|word| *word < len);
+    heap.mark_and_sweep(roots)
 }
 
 #[repr(C)]

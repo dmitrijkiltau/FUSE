@@ -53,6 +53,12 @@ Source -> Parser -> AST -> Lowering passes -> Canonical program
 Native backend note:
 
 - If native compilation/execution fails for a function, the run fails (no automatic backend fallback).
+- The native heap is collected when a call returns to Rust and, inside a running call, at loop
+  back-edges and user-function calls once enough slots have been allocated since the last
+  collection (at least 65,536, and at least the number of live slots). The mid-call collection
+  scans the native stack conservatively, so it is unobservable; it is off for calls nested in
+  host callbacks and on platforms other than x86-64 and aarch64, where memory is reclaimed only
+  at return.
 - `fuse build --release` emits a standalone native executable wrapper over compiled native artifacts.
   `fuse build --aot` also emits AOT output (debug profile).
   The wrapper embeds build metadata (`mode`, `profile`, `target`, `rustc`, `cli`, `runtime_cache`, `contract`),

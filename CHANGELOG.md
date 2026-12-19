@@ -40,6 +40,10 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- The native heap is now collected inside a running call, at loop back-edges and user-function
+  calls, and not only when the call returns to Rust: a loop that allocates 3M small lists and
+  strings peaked at 3.9 GB and now stays near 40 MB. The collector scans the native stack
+  conservatively (x86-64 and aarch64; other platforms keep collecting at return only).
 - `fuse fmt` no longer edits the inside of `"""` strings: it used to rewrite SQL `''` to `""`,
   trim trailing spaces, collapse blank lines, and change tabs there. It also leaves `''` next to a
   `"` alone, so a second run changes nothing.
