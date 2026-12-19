@@ -4,6 +4,7 @@
 # Spans in the result are UTF-8 byte offsets, like `Span`. The source is held as `cs` (one string
 # per scalar value) and the scan works on scalar indexes. For an ASCII source the two are the same
 # number; otherwise `to_byte_spans` converts every span once at the end (RFC 0018, phase 2).
+# `lex_scalar` skips that conversion for a host that does it itself.
 #
 # Ownership discipline (RFC 0017 section 8): the lists `tokens`, `diags` and `indents` are locals
 # of `scan` and grow only with `xs = xs + [e]`. Helpers return records of scalars and strings; a
@@ -459,6 +460,11 @@ fn to_byte_spans(result: LexResult, offs: List<Int>) -> LexResult:
   for d in result.diags:
     diags = diags + [LexDiag(start=offs[d.start], end=offs[d.end], message=d.message)]
   return LexResult(tokens=tokens, diags=diags)
+
+# `lex` with every span left as a scalar index. The embedded lexer (`lexer_fuse.rs`) calls this
+# and converts the spans in the host, in one pass, instead of rebuilding every token here.
+fn lex_scalar(src: String) -> LexResult:
+  return scan(text.chars(src))
 
 fn lex(src: String) -> LexResult:
   let cs = text.chars(src)

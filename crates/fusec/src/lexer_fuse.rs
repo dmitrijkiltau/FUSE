@@ -63,7 +63,9 @@ pub(crate) fn lex(src: &str, diags: &mut Diagnostics) -> Option<Vec<Token>> {
             *slot = Some(engine);
         }
         let engine = slot.as_mut()?;
-        match run(engine, "lex", src) {
+        match run(engine, "lex_scalar", src)
+            .and_then(|(tokens, found)| to_byte_spans(src, tokens, found))
+        {
             Ok((tokens, found)) => {
                 for (span, message) in found {
                     diags.error(span, message);
@@ -73,6 +75,40 @@ pub(crate) fn lex(src: &str, diags: &mut Diagnostics) -> Option<Vec<Token>> {
             Err(err) => internal_error(&err),
         }
     })
+}
+
+/// `lex_scalar` leaves every span as a scalar index. For an ASCII source that is already the byte
+/// offset; otherwise convert each span in one pass (what `lexer.fuse` `to_byte_spans` does, without
+/// rebuilding every token inside the interpreter).
+fn to_byte_spans(
+    src: &str,
+    mut tokens: Vec<Token>,
+    mut found: Vec<(Span, String)>,
+) -> Result<(Vec<Token>, Vec<(Span, String)>), String> {
+    if src.is_ascii() {
+        return Ok((tokens, found));
+    }
+    let mut offs: Vec<usize> = src.char_indices().map(|(byte, _)| byte).collect();
+    offs.push(src.len());
+    let at = |index: usize| -> Result<usize, String> {
+        offs.get(index)
+            .copied()
+            .ok_or_else(|| format!("span {index} is outside the source"))
+    };
+    for token in &mut tokens {
+        token.span = Span::new(at(token.span.start)?, at(token.span.end)?);
+        if let TokenKind::InterpString(segments) = &mut token.kind {
+            for segment in segments {
+                if let InterpSegment::Expr { offset, .. } = segment {
+                    *offset = at(*offset)?;
+                }
+            }
+        }
+    }
+    for (span, _) in &mut found {
+        *span = Span::new(at(span.start)?, at(span.end)?);
+    }
+    Ok((tokens, found))
 }
 
 fn run(
@@ -141,6 +177,29 @@ mod tests {
         let caught = std::panic::catch_unwind(|| internal_error("boom")).expect_err("panics");
         let message = caught.downcast_ref::<String>().cloned().unwrap_or_default();
         assert_eq!(message, "internal compiler error: FUSE lexer: boom");
+    }
+
+    #[test]
+    fn non_ascii_spans_are_byte_offsets() {
+        // Multi-byte chars before tokens, inside an interpolation, and before an error.
+        for src in [
+            "let é = \"ü ${a + 1} 日本\"\nlet b = 2\n",
+            "# ✓ comment\nfn f():\n  return \"é${x}é\"\n",
+            "let s = \"é\n",
+            "let q = \"é${\n",
+        ] {
+            let (mut got, mut want) = (Diagnostics::default(), Diagnostics::default());
+            let tokens = crate::lexer::lex(src, &mut got);
+            let expected = crate::lexer::lex_seed(src, &mut want);
+            assert_eq!(tokens, expected, "{src:?}");
+            let key = |d: Diagnostics| {
+                d.into_vec()
+                    .into_iter()
+                    .map(|d| (d.span.start, d.span.end, d.message))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(key(got), key(want), "{src:?}");
+        }
     }
 
     #[test]
