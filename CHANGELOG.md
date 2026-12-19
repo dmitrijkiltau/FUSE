@@ -24,9 +24,9 @@ All notable changes to this project are documented in this file.
 - LSP completion, signature help, and highlighting for the new namespaces; quick fix for
   `requires fs`.
 - `examples/lexer_sketch.fuse`.
-- `bootstrap/lexer/`: the lexer written in FUSE, with `scripts/bootstrap_lexer_check.sh`, a gate that
-  proves it produces the same tokens and diagnostics as `lexer.rs` on AST, native and AOT (RFC 0017).
-  The compiler still uses `lexer.rs`.
+- `bootstrap/lexer/`: test driver and corpus for the FUSE lexer, with
+  `scripts/bootstrap_lexer_check.sh`, a gate that proves it produces the same tokens and diagnostics
+  as `lexer.rs` on AST, native and AOT (RFC 0017).
 
 ### Changed
 
@@ -50,8 +50,7 @@ All notable changes to this project are documented in this file.
   instead of converting them to `Value` first (a 12,657-element list field cost 127 ms).
 - Reading one entry of a map (`m[k]`, `m?[k]`) no longer copies the whole map, on the AST and
   native backends: 35,000 reads of a 63-entry map take 53 ms (was 800 ms) on AST and 5 ms (was
-  384 ms) on native. `scripts/list_scaling_gate.sh` now covers it. Passing a map to a function on
-  AST and writing to a map on native still cost O(size).
+  384 ms) on native. `scripts/list_scaling_gate.sh` now covers it.
 - `fuse check` and `fuse build` accept `List<T> + List<T>`, which `fuse run` already executed.
 - Native backend: `break` and `continue` inside a `match` arm or `if` branch in a loop no longer
   fail to compile.

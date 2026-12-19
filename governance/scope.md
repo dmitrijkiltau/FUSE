@@ -68,7 +68,7 @@ FUSE is currently scoped as a strict, typed language with integrated boundary/ru
   without opening a generalized loader/plugin system
 - backend execution across AST/native with semantic parity gates (including operator semantics such as `Bool` equality/inequality); VM removed per RFC 0007
 - integrated runtime boundary handling (validation, JSON/config/CLI/HTTP binding, error mapping)
-- compile-time module capability declarations (`requires db|crypto|network|time`) with
+- compile-time module capability declarations (`requires db|crypto|network|time|fs`) with
   boundary-call and cross-module leakage checks
 - typed error-domain boundaries on function/service returns (explicit `T!Domain`, no implicit `T!`)
 - structured-concurrency lifetime checks for `spawn`/`await` (no detached/orphaned task bindings)
@@ -88,7 +88,7 @@ FUSE is currently scoped as a strict, typed language with integrated boundary/ru
 Detailed behavior is intentionally kept out of this doc and lives in `../spec/fls.md` and `../spec/runtime.md`.
 Identity guardrails are defined in `IDENTITY_CHARTER.md`.
 
-See also: [Formal language specification](../spec/fls.md), [Runtime semantics](../spec/runtime.md#runtime-surface-and-ownership).
+See also: [Formal language specification](../spec/fls.md), [Runtime semantics](../spec/runtime.md#document-contract).
 
 ---
 
