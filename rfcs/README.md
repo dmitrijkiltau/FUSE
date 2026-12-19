@@ -45,3 +45,4 @@ See `CONTRIBUTING.md` for criteria on when RFCs are required.
 - `0016-generic-callables-charter.md` (`Accepted`)
 - `0017-bootstrap-lexer.md` (`Implemented`)
 - `0018-replace-lexer-rs.md` (`Implemented`)
+- `0019-result-constructors.md` (`Proposed`)

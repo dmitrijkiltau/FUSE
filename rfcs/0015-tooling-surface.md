@@ -344,8 +344,8 @@ Resolved on 2026-12-17:
 
 1. `process.exit` requires no capability, as implemented. Revisit if a sandboxing story is added.
 2. `fs.exists` and `fs.read_bytes` stay out; the lexer does not need them. A later RFC may add them.
-3. `Ok(...)` / `Err(...)` constructor expressions are not part of this RFC. They need their own
-   RFC (grammar change). The guide shows the working forms: `return null ?! LexError(...)` returns
+3. `Ok(...)` / `Err(...)` constructor expressions are not part of this RFC. They are proposed in
+   RFC 0019 (grammar change). The guide shows the working forms: `return null ?! LexError(...)` returns
    an `Err` on both backends, and a plain `return x` returns `Ok`.
 4. Map and Bytes length (`map.len`, `bytes.len`) are left out because the lexer does not need them.
 
@@ -451,7 +451,7 @@ app "p":
 ## Appendix B: Notes for a FUSE lexer
 
 - `at` is a keyword (`service X at "/path"`), so it cannot name a helper function.
-- `Err(...)` is not a constructor (open question 3). A lexer returns an error with
+- `Err(...)` is not a constructor yet (open question 3; RFC 0019). A lexer returns an error with
   `return null ?! LexError(...)`.
 - An inline match arm `pattern -> expr` returns from the function (`spec/fls.md`); use the block
   form `pattern:` to continue after the `match`.
