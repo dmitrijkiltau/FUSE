@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ITERATIONS=2
+QUIET_ARGS=()
 
 usage() {
   cat <<'USAGE'
@@ -10,6 +11,7 @@ Usage: scripts/reliability_repeat.sh [options]
 
 Options:
   --iterations <n>  Number of repeated reliability iterations (default: 2)
+  -q, --quiet       Quiet output for the suites it runs (same as FUSE_QUIET=1)
   -h, --help        Show this help
 
 Notes:
@@ -32,6 +34,10 @@ while [[ $# -gt 0 ]]; do
       fi
       shift 2
       ;;
+    -q|--quiet)
+      export FUSE_QUIET=1
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -44,8 +50,13 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ "${FUSE_QUIET:-0}" == "1" ]]; then
+  QUIET_ARGS=(-q)
+fi
+
 step() {
-  printf "\n[repeat %s/%s] %s\n" "$1" "$ITERATIONS" "$2"
+  [[ "${FUSE_QUIET:-0}" == "1" ]] || echo
+  printf "[repeat %s/%s] %s\n" "$1" "$ITERATIONS" "$2"
 }
 
 run_benchmark_gate_with_retry() {
@@ -94,10 +105,10 @@ run_aot_perf_gate_with_retry() {
 
 for ((i = 1; i <= ITERATIONS; i++)); do
   step "$i" "authority parity"
-  "$ROOT/scripts/authority_parity.sh"
+  "$ROOT/scripts/authority_parity.sh" "${QUIET_ARGS[@]}"
 
   step "$i" "lsp suite"
-  "$ROOT/scripts/lsp_suite.sh"
+  "$ROOT/scripts/lsp_suite.sh" "${QUIET_ARGS[@]}"
 
   step "$i" "benchmark gate path"
   run_benchmark_gate_with_retry "$i"

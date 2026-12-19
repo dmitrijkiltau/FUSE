@@ -23,6 +23,8 @@ release_smoke_err() {
 
 trap 'release_smoke_err' ERR
 
+QUIET_ARGS=()
+
 usage() {
   cat <<'USAGE'
 Usage: scripts/release_smoke.sh [options]
@@ -63,6 +65,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ "${FUSE_QUIET:-0}" == "1" ]]; then
+  QUIET_ARGS=(-q)
+fi
+
 if ! [[ "$USE_CASE_BENCH_MAX_ATTEMPTS" =~ ^[1-9][0-9]*$ ]]; then
   echo "invalid FUSE_USE_CASE_BENCH_MAX_ATTEMPTS: $USE_CASE_BENCH_MAX_ATTEMPTS" >&2
   exit 1
@@ -92,7 +98,7 @@ run_step "Run fuse CLI test suite"
 "$ROOT/scripts/cargo_env.sh" cargo test -p fuse
 
 run_step "Run LSP contract/perf suite"
-"$ROOT/scripts/lsp_suite.sh"
+"$ROOT/scripts/lsp_suite.sh" "${QUIET_ARGS[@]}"
 
 run_step "Release-mode compile check (fuse CLI)"
 "$ROOT/scripts/cargo_env.sh" cargo build -p fuse --release
@@ -104,7 +110,7 @@ run_step "List performance gate (AST and native release builds)"
 "$ROOT/scripts/list_scaling_gate.sh"
 
 run_step "Bootstrap lexer equals lexer.rs (RFC 0017)"
-"$ROOT/scripts/bootstrap_lexer_check.sh"
+"$ROOT/scripts/bootstrap_lexer_check.sh" "${QUIET_ARGS[@]}"
 
 run_step "Build package from clean state"
 "$ROOT/scripts/fuse" build --clean
