@@ -1626,7 +1626,10 @@ impl<'a> NativeVm<'a> {
                         return Err(NativeError::Error(self.validation_error_value(
                             path,
                             "invalid_value",
-                            format!("predicate {name} rejected value"),
+                            format!(
+                            "predicate {} rejected value",
+                            crate::refinement::predicate_display_name(&name)
+                        ),
                         )));
                     }
                 }
@@ -1769,7 +1772,8 @@ impl<'a> NativeVm<'a> {
         match result.unboxed() {
             Value::Bool(ok) => Ok(ok),
             _ => Err(NativeError::Runtime(format!(
-                "predicate {fn_name} must return Bool"
+                "predicate {} must return Bool",
+                crate::refinement::predicate_display_name(fn_name)
             ))),
         }
     }
@@ -2486,7 +2490,10 @@ where
                         return Err(NativeError::Error(self.validation_error_value(
                             path,
                             "invalid_value",
-                            format!("predicate {name} rejected value"),
+                            format!(
+                            "predicate {} rejected value",
+                            crate::refinement::predicate_display_name(&name)
+                        ),
                         )));
                     }
                 }
@@ -2632,7 +2639,8 @@ where
         match result.unboxed() {
             Value::Bool(ok) => Ok(ok),
             _ => Err(NativeError::Runtime(format!(
-                "predicate {fn_name} must return Bool"
+                "predicate {} must return Bool",
+                crate::refinement::predicate_display_name(fn_name)
             ))),
         }
     }

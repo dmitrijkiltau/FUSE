@@ -49,8 +49,11 @@ All notable changes to this project are documented in this file.
 - Native struct literals no longer re-check a whole list of `Id`, `Email` or range/regex-refined
   elements each time: those element types are now validated in place and skip the prefix already
   checked, so appending to a `List<Id>` held in a record is linear again (20,000 appends: over 15 s
-  to under 1 s). Lists with `predicate(...)` elements still take the full path. Accepted values and
-  errors are unchanged.
+  to under 1 s). Lists whose elements need the full check (`predicate(...)` refinements, `Bytes`,
+  `Html`, `Result`) convert and validate only the elements added since the last check. Accepted
+  values and errors are unchanged.
+- Native refinement errors name the predicate as written (`predicate is_slug rejected value`), as
+  the AST backend does, instead of the internal `m1::is_slug`.
 - Native `match` on `None` / `Some` no longer fails with `match on non-enum` in a program that
   declares a user variant of that name; the value decides, as on the AST backend.
 

@@ -1695,6 +1695,63 @@ fn native_refined_matches(
     })
 }
 
+/// Full validation of a list field whose elements `native_value_matches` cannot decide
+/// (`predicate(...)` refinements, `Bytes`, `Html`, `Result`), converting only the elements not yet
+/// validated against this element type. `None` means the field is not a native list, and the
+/// caller validates the whole value. The error is the first failing element, as in
+/// `runtime_types::validate_value`.
+fn validate_list_tail(
+    heap: &NativeHeap,
+    value: NativeValue,
+    ty: &TypeRef,
+    path: &str,
+) -> Option<ValidateResult> {
+    let mut value = value;
+    while value.tag == NativeTag::Heap {
+        match heap.get(value.payload) {
+            Some(HeapValue::Boxed(inner)) => value = *inner,
+            _ => break,
+        }
+    }
+    let item_ty = match &ty.kind {
+        TypeRefKind::Optional(inner) => return validate_list_tail(heap, value, inner, path),
+        TypeRefKind::Generic { base, args } => match (base.name.as_str(), args.as_slice()) {
+            ("Option", [inner]) => return validate_list_tail(heap, value, inner, path),
+            ("List", [item_ty]) => item_ty,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    if value.tag != NativeTag::Heap {
+        return None;
+    }
+    // An owned handle: a predicate runs on this same heap and may reallocate its slots, so no
+    // reference into the heap may live across `validate_value`.
+    let Some(HeapValue::List(list)) = heap.get(value.payload) else {
+        return None;
+    };
+    let list = list.clone();
+    let memo_key = (list.len() > 32).then(|| format!("{item_ty:?}"));
+    let start = memo_key.as_deref().map_or(0, |key| list.validated_len(key));
+    for idx in start..list.len() {
+        let Some(item) = list.get(idx) else {
+            return None;
+        };
+        if native_value_matches(heap, item, item_ty) {
+            continue;
+        }
+        let item_value = item.to_value(heap)?;
+        match validate_value(&item_value, item_ty, &format!("{path}[{idx}]")) {
+            ValidateResult::Ok => {}
+            other => return Some(other),
+        }
+    }
+    if let Some(key) = memo_key.as_deref() {
+        list.mark_validated(key, list.len());
+    }
+    Some(ValidateResult::Ok)
+}
+
 fn validate_value(value: &Value, ty: &TypeRef, path: &str) -> ValidateResult {
     let mut host = JitValidateHost;
     match crate::runtime_types::validate_value(&mut host, value, ty, path) {
@@ -1748,7 +1805,10 @@ fn check_refined(value: &Value, base: &str, args: &[Expr], path: &str) -> Valida
                     return ValidateResult::Error(validation_error_value(
                         path,
                         "invalid_value",
-                        format!("predicate {name} rejected value"),
+                        format!(
+                            "predicate {} rejected value",
+                            crate::refinement::predicate_display_name(&name)
+                        ),
                     ));
                 }
             }
@@ -1883,7 +1943,10 @@ fn eval_refinement_predicate(fn_name: &str, value: &Value) -> Result<bool, Strin
     let result = vm.call_function_native_only_inner(&resolved, vec![value.clone()])?;
     match result.unboxed() {
         Value::Bool(ok) => Ok(ok),
-        _ => Err(format!("predicate {fn_name} must return Bool")),
+        _ => Err(format!(
+            "predicate {} must return Bool",
+            crate::refinement::predicate_display_name(fn_name)
+        )),
     }
 }
 
@@ -5282,11 +5345,17 @@ extern "C" fn fuse_native_validate_struct(
         if native_value_matches(heap_ref, value_val, &field_info.ty) {
             continue;
         }
-        let Some(value) = value_val.to_value(heap_ref) else {
-            return builtin_runtime_error(out, heap, "invalid field value");
-        };
         let path = format!("{}.{}", type_info.name, key_value);
-        match validate_value(&value, &field_info.ty, &path) {
+        let checked = match validate_list_tail(heap_ref, value_val, &field_info.ty, &path) {
+            Some(result) => result,
+            None => {
+                let Some(value) = value_val.to_value(heap_ref) else {
+                    return builtin_runtime_error(out, heap, "invalid field value");
+                };
+                validate_value(&value, &field_info.ty, &path)
+            }
+        };
+        match checked {
             ValidateResult::Ok => {}
             ValidateResult::Error(err_value) => {
                 let Some(native) = NativeValue::from_value(&err_value, heap) else {

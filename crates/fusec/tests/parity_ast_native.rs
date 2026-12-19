@@ -2000,10 +2000,11 @@ fn native_list_element_checks_match_ast_for_id_email_and_refined() {
         ("Email", "\"u${i}@example.com\"", "\"nope\""),
         ("Int(0..100)", "i", "500"),
         ("String(1..8, regex(\"^[a-z0-9]+$\"))", "\"a${i}\"", "\"A!\""),
+        ("String(predicate(not_blocked))", "\"a${i}\"", "\"blocked\""),
     ];
     for (ty, good, bad) in cases {
         let program = format!(
-            "type St:\n  toks: List<{ty}>\n\napp \"p\":\n  var st = St(toks=[])\n  var i = 0\n  while i < 40:\n    st = St(toks=st.toks + [{good}])\n    i = i + 1\n  print(list.len(st.toks))\n  st = St(toks=st.toks + [{bad}])\n  print(\"unreachable\")\n"
+            "fn not_blocked(value: String) -> Bool:\n  return value != \"blocked\"\n\ntype St:\n  toks: List<{ty}>\n\napp \"p\":\n  var st = St(toks=[])\n  var i = 0\n  while i < 40:\n    st = St(toks=st.toks + [{good}])\n    i = i + 1\n  print(list.len(st.toks))\n  st = St(toks=st.toks + [{bad}])\n  print(\"unreachable\")\n"
         );
         let mut results = Vec::new();
         for backend in ["ast", "native"] {

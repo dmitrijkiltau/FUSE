@@ -36,11 +36,13 @@ app "p":
   print(list.len(st.toks))
 "#;
 
-/// Element types the native backend validates in place: `Id`, `Email` and ranged/regex refinements.
-const CHECKED_ELEMENTS: [(&str, &str, &str); 4] = [
+/// Element types the native backend validates in place (`Id`, `Email`, ranged/regex refinements)
+/// or by converting only the new elements (`predicate` refinements).
+const CHECKED_ELEMENTS: [(&str, &str, &str); 5] = [
     ("id", "Id", "\"a${i}\""),
     ("email", "Email", "\"u${i}@example.com\""),
     ("range", "Int(0..100000)", "i"),
+    ("predicate", "String(predicate(not_blocked))", "\"a${i}\""),
     ("regex", "String(1..40, regex(\"^[a-z0-9]+$\"))", "\"a${i}\""),
 ];
 
@@ -51,7 +53,7 @@ fn list_in_record_append_scales() {
     }
     for (name, ty, item) in CHECKED_ELEMENTS {
         let program = format!(
-            "type St:\n  toks: List<{ty}>\n  n: Int\n\napp \"p\":\n  var st = St(toks=[], n=0)\n  var i = 0\n  while i < 20000:\n    st = St(toks=st.toks + [{item}], n=st.n + 1)\n    i = i + 1\n  print(list.len(st.toks))\n"
+            "fn not_blocked(value: String) -> Bool:\n  return value != \"blocked\"\n\ntype St:\n  toks: List<{ty}>\n  n: Int\n\napp \"p\":\n  var st = St(toks=[], n=0)\n  var i = 0\n  while i < 20000:\n    st = St(toks=st.toks + [{item}], n=st.n + 1)\n    i = i + 1\n  print(list.len(st.toks))\n"
         );
         check(&format!("checked_{name}"), &program);
     }
