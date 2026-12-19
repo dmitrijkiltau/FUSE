@@ -45,20 +45,36 @@ pub enum HeapValue {
 /// An immutable list: a view of the first `len` items of a shared buffer. Appending to
 /// the longest view extends the buffer in place, so `xs = xs + [e]` is amortized O(1);
 /// shorter views keep their own length and never observe the new items.
+///
+/// `set` works like `NativeMap::set`: the buffer moves to the new version and the old one
+/// becomes a one-entry diff against it, so `xs[i] = v` on the newest version is O(1) and
+/// older versions still read their own items.
 #[derive(Clone, Debug)]
 pub struct NativeList {
-    items: Rc<RefCell<Vec<NativeValue>>>,
+    node: Rc<RefCell<ListNode>>,
     /// `(type key, n)`: the first `n` items passed runtime validation against that type.
-    /// Items never change once written, so it holds for every view of the buffer.
+    /// It is shared by the views of one buffer (items are only appended there); `set`
+    /// starts a new one for the new version.
     validated: Rc<RefCell<Vec<(String, usize)>>>,
     len: usize,
+}
+
+#[derive(Debug)]
+enum ListNode {
+    Root(Vec<NativeValue>),
+    /// This version is `next` with `items[index]` equal to `value`.
+    Diff {
+        index: usize,
+        value: NativeValue,
+        next: Rc<RefCell<ListNode>>,
+    },
 }
 
 impl NativeList {
     pub fn new(items: Vec<NativeValue>) -> Self {
         let len = items.len();
         Self {
-            items: Rc::new(RefCell::new(items)),
+            node: Rc::new(RefCell::new(ListNode::Root(items))),
             validated: Rc::new(RefCell::new(Vec::new())),
             len,
         }
@@ -95,37 +111,104 @@ impl NativeList {
         if index >= self.len {
             return None;
         }
-        self.items.borrow().get(index).copied()
+        let mut node = Rc::clone(&self.node);
+        loop {
+            let next = match &*node.borrow() {
+                ListNode::Root(items) => return items.get(index).copied(),
+                ListNode::Diff { index: i, value, next } => {
+                    if *i == index {
+                        return Some(*value);
+                    }
+                    Rc::clone(next)
+                }
+            };
+            node = next;
+        }
     }
 
     pub fn to_vec(&self) -> Vec<NativeValue> {
-        self.items.borrow()[..self.len].to_vec()
+        let mut diffs: Vec<(usize, NativeValue)> = Vec::new();
+        let mut node = Rc::clone(&self.node);
+        let mut out = loop {
+            let next = match &*node.borrow() {
+                ListNode::Root(items) => break items[..self.len].to_vec(),
+                ListNode::Diff { index, value, next } => {
+                    diffs.push((*index, *value));
+                    Rc::clone(next)
+                }
+            };
+            node = next;
+        };
+        // Diffs nearest this version apply last.
+        for (index, value) in diffs.into_iter().rev() {
+            if index < out.len() {
+                out[index] = value;
+            }
+        }
+        out
+    }
+
+    /// `self` with `items[index]` set to `value` (`index < len`). O(1) when `self` is the
+    /// newest version of its buffer.
+    pub fn set(&self, index: usize, value: NativeValue) -> Self {
+        debug_assert!(index < self.len);
+        let mut node = self.node.borrow_mut();
+        if let ListNode::Root(items) = &mut *node {
+            let old = std::mem::replace(&mut items[index], value);
+            let table = std::mem::take(items);
+            let fresh = Rc::new(RefCell::new(ListNode::Root(table)));
+            *node = ListNode::Diff {
+                index,
+                value: old,
+                next: Rc::clone(&fresh),
+            };
+            // Items before `index` are unchanged, so what was validated there stays valid.
+            let validated = self
+                .validated
+                .borrow()
+                .iter()
+                .map(|(key, n)| (key.clone(), (*n).min(index)))
+                .collect();
+            return Self {
+                node: fresh,
+                validated: Rc::new(RefCell::new(validated)),
+                len: self.len,
+            };
+        }
+        drop(node);
+        let mut items = self.to_vec();
+        items[index] = value;
+        Self::new(items)
     }
 
     /// `self + other` without copying `other` first.
     pub fn appended_list(&self, other: &NativeList) -> Self {
-        if Rc::ptr_eq(&self.items, &other.items) {
+        if Rc::ptr_eq(&self.node, &other.node) {
             return self.appended(&other.to_vec());
         }
-        let tail = other.items.borrow();
-        self.appended(&tail[..other.len])
+        if let ListNode::Root(tail) = &*other.node.borrow() {
+            return self.appended(&tail[..other.len]);
+        }
+        self.appended(&other.to_vec())
     }
 
     pub fn appended(&self, tail: &[NativeValue]) -> Self {
         let len = self.len + tail.len();
         {
-            let mut items = self.items.borrow_mut();
-            if items.len() == self.len {
-                items.extend_from_slice(tail);
-                return Self {
-                    items: Rc::clone(&self.items),
-                    validated: Rc::clone(&self.validated),
-                    len,
-                };
+            let mut node = self.node.borrow_mut();
+            if let ListNode::Root(items) = &mut *node {
+                if items.len() == self.len {
+                    items.extend_from_slice(tail);
+                    return Self {
+                        node: Rc::clone(&self.node),
+                        validated: Rc::clone(&self.validated),
+                        len,
+                    };
+                }
             }
         }
         let mut items = Vec::with_capacity(len);
-        items.extend_from_slice(&self.items.borrow()[..self.len]);
+        items.extend_from_slice(&self.to_vec());
         items.extend_from_slice(tail);
         let list = Self::new(items);
         // The copied prefix is the same items, so what was validated stays validated.
@@ -460,7 +543,7 @@ impl NativeHeap {
         match value {
             HeapValue::String(_) | HeapValue::Bytes(_) | HeapValue::Html(_) => {}
             HeapValue::List(list) => {
-                for item in list.items.borrow()[..list.len].iter() {
+                for item in list.to_vec().iter() {
                     self.mark_native_value(item, marks, stack);
                 }
             }
@@ -774,7 +857,7 @@ impl NativeValue {
                 HeapValue::Html(node) => Some(Value::Html(node.clone())),
                 HeapValue::List(list) => {
                     let mut out = Vec::with_capacity(list.len);
-                    for value in list.items.borrow()[..list.len].iter() {
+                    for value in list.to_vec().iter() {
                         out.push(value.to_value(heap)?);
                     }
                     Some(Value::list(out))

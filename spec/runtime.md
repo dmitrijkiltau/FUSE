@@ -659,7 +659,8 @@ List cost notes (semantics are value semantics on both backends):
   Other holders of the old `xs` keep their elements.
 - A struct literal that holds a long `List<T>` does not re-validate the elements it has already
   validated against `T`, so building such a record in a loop is linear.
-- `xs[i] = v` is O(1) only on the AST backend; on the native backend it copies the list.
+- `xs[i] = v` is O(1) on both backends when `xs` is the newest version; other holders of the old
+  `xs` keep their elements (reading an old version costs one step per later assignment).
 - `fs.read(path: String) -> String!fs.error` reads a whole file as UTF-8
 - `fs.write(path: String, contents: String) -> Unit!fs.error` creates or truncates a file
 - `process.exit(code: Int)` ends the process with `code`

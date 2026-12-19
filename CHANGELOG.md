@@ -36,6 +36,7 @@ All notable changes to this project are documented in this file.
   on the AST and native backends. Native memory use for list building is now linear. List semantics
   are unchanged. `scripts/list_scaling_gate.sh` enforces the budget in the release smoke suite.
 - Maps are shared and copy-on-write on the AST backend (passing one or reading it from a field is O(1)), and `m[k] = v` is O(1) on the native backend (persistent map). Semantics are unchanged.
+- `xs[i] = v` is O(1) on the native backend (persistent list; older versions keep their items). Semantics are unchanged.
 
 ### Fixed
 

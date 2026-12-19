@@ -2182,16 +2182,9 @@ extern "C" fn fuse_native_set_index(
     let Some(value) = args.get(2) else {
         return builtin_runtime_error(out, heap, "index assignment expects 3 values");
     };
-    let (index_value, value_value, boxed_inner) = {
+    let (index_value, boxed_inner) = {
         let heap_ref: &NativeHeap = heap;
         let Some(index_value) = index.to_value(heap_ref) else {
-            return builtin_runtime_error(
-                out,
-                heap,
-                "assignment target must be an indexable value",
-            );
-        };
-        let Some(value_value) = value.to_value(heap_ref) else {
             return builtin_runtime_error(
                 out,
                 heap,
@@ -2206,7 +2199,7 @@ extern "C" fn fuse_native_set_index(
         } else {
             None
         };
-        (index_value, value_value, boxed_inner)
+        (index_value, boxed_inner)
     };
 
     // Maps: persistent update, no conversion of the existing entries.
@@ -2241,6 +2234,51 @@ extern "C" fn fuse_native_set_index(
             return 0;
         }
     }
+
+    // Lists: persistent update, no conversion of the existing items.
+    {
+        let target = boxed_inner.unwrap_or(*base);
+        let list = if target.tag == NativeTag::Heap {
+            match heap.get(target.payload) {
+                Some(HeapValue::List(list)) => Some(list.clone()),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(list) = list {
+            let idx = match index_value.unboxed() {
+                Value::Int(v) if v >= 0 => v as usize,
+                Value::Int(_) => {
+                    return builtin_runtime_error(out, heap, "index out of bounds");
+                }
+                _ => {
+                    return builtin_runtime_error(out, heap, "list index must be Int");
+                }
+            };
+            if idx >= list.len() {
+                return builtin_runtime_error(out, heap, "index out of bounds");
+            }
+            let handle = heap.insert(HeapValue::List(list.set(idx, *value)));
+            let native = NativeValue {
+                tag: NativeTag::Heap,
+                payload: handle,
+            };
+            if boxed_inner.is_some() {
+                if let Some(HeapValue::Boxed(inner)) = heap.get_mut(base.payload) {
+                    *inner = native;
+                }
+                *out = *base;
+            } else {
+                *out = native;
+            }
+            return 0;
+        }
+    }
+
+    let Some(value_value) = value.to_value(heap) else {
+        return builtin_runtime_error(out, heap, "assignment target must be an indexable value");
+    };
 
     if let Some(inner_native) = boxed_inner {
         let inner_value = {
