@@ -47,6 +47,8 @@ jobs:
 
       - name: Run reliability repeat gate
         run: ./scripts/reliability_repeat.sh --iterations 2
+        env:
+          FUSE_QUIET: "1"
 
       - name: Upload benchmark trend artifacts
         uses: actions/upload-artifact@v4

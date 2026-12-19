@@ -52,6 +52,8 @@ jobs:
 
       - name: Run pre-release gate
         run: ./scripts/release_smoke.sh
+        env:
+          FUSE_QUIET: "1"
 
       - name: Upload benchmark artifacts
         uses: actions/upload-artifact@v4
