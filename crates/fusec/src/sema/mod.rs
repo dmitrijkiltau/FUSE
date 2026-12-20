@@ -126,6 +126,7 @@ fn type_ref_for(ty: &types::Ty, span: Span) -> Option<TypeRef> {
         Ty::Html => simple("Html"),
         Ty::Id => simple("Id"),
         Ty::Email => simple("Email"),
+        Ty::Locale => simple("Locale"),
         Ty::Error => simple("Error"),
         Ty::Struct(name) | Ty::Enum(name) | Ty::Config(name) => simple(name),
         Ty::List(item) => generic("List", &[item])?,

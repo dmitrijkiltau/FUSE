@@ -195,7 +195,15 @@ app "t":
   let l = I18n.Locale(tag="xx")
   print(I18n.tag(l))
 "#;
-    assert_eq!(analyze_codes(&dir, src), ["FUSE_I18N_LOCALE_LITERAL"]);
+    let (registry, diags) = load_diags(&dir, src);
+    assert!(diags.is_empty(), "{diags:?}");
+    let (_analysis, sema_diags) = sema::analyze_registry(&registry);
+    assert!(
+        sema_diags
+            .iter()
+            .any(|d| d.message.contains("built-in scalar")),
+        "{sema_diags:?}"
+    );
 }
 
 #[test]
@@ -384,7 +392,7 @@ app "s":
             .spawn()
             .expect("start server");
         let post = |tag: &str| {
-            let body = format!(r#"{{"lang":{{"tag":"{tag}"}}}}"#);
+            let body = format!(r#"{{"lang":"{tag}"}}"#);
             format!(
                 "POST /p HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
@@ -394,19 +402,37 @@ app "s":
         let good = send_http_request_with_retry(port, &post("de-AT"));
         let _ = child.wait();
         assert_eq!(bad.status, 400, "{backend}: {}", bad.body);
-        assert!(
-            bad.body.contains("body.lang.tag"),
-            "{backend}: {}",
-            bad.body
-        );
+        assert!(bad.body.contains("body.lang"), "{backend}: {}", bad.body);
         assert_eq!(good.status, 200, "{backend}: {}", good.body);
         assert_eq!(good.body, r#""de-AT""#, "{backend}");
     }
 }
 
 #[test]
-fn locale_is_not_a_route_parameter_type() {
+fn locale_is_a_route_parameter_type_by_its_imported_name() {
     let dir = project("route_param", GOOD_CONFIG);
+    let src = r#"
+requires network
+
+import I18n from "std:i18n"
+import { Locale } from "std:i18n"
+
+service Demo at "/":
+  get "/l/{loc: Locale}" -> String:
+    return I18n.tag(loc)
+
+app "t":
+  serve(3000)
+"#;
+    assert_eq!(analyze_codes(&dir, src), Vec::<String>::new());
+    let (registry, _) = load_diags(&dir, src);
+    let (_analysis, sema_diags) = sema::analyze_registry(&registry);
+    assert!(sema_diags.is_empty(), "{sema_diags:?}");
+}
+
+#[test]
+fn qualified_route_parameter_types_stay_unsupported() {
+    let dir = project("route_param_qualified", GOOD_CONFIG);
     let src = r#"
 requires network
 

@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- `std:i18n` (RFC 0022): `Locale` is a built-in scalar like `Id` and `Email`, not a record. On the
+  wire it is a plain string (`"de"`, not `{"tag": "de"}`), and `body`, `form` and route parameters
+  validate it against the configured `[i18n] locales`, strictly and with a `400` otherwise.
+  `{lang: Locale}` (imported by name) is a valid route parameter, and OpenAPI documents the tags as
+  an `enum`. **Breaking against 1.5.0 development:** `l.tag` and `Locale(tag = ...)` no longer
+  compile (use `I18n.tag(l)`), and `"${l}"` is an error. `FUSE_I18N_LOCALE_LITERAL` is retired:
+  building a `Locale` is now an ordinary error.
+
 ### Added
 
 - `std:i18n` (RFC 0020, stage 1): `import I18n from "std:i18n"` gives `Locale`, `I18n.default`,
@@ -12,7 +22,7 @@ All notable changes to this project are documented in this file.
   languages come from the new `[i18n]` section of `fuse.toml` and are compiled into the program, so
   AOT binaries need no files. A `Locale` cannot be built by hand. Only `from_request` needs
   `requires network`. Diagnostics: `FUSE_I18N_CONFIG`, `FUSE_I18N_LOCALE_UNSUPPORTED`,
-  `FUSE_I18N_WRONG_CONTEXT`, `FUSE_I18N_LOCALE_LITERAL`, `FUSE_I18N_INTERNAL`. The cardinal plural
+  `FUSE_I18N_WRONG_CONTEXT`, `FUSE_I18N_INTERNAL`. The cardinal plural
   table (CLDR 49: `en`, `de`, `nl`, `es`, `it`, `ja`, `ko`, `zh`) is in place for typed catalogs
   (see below). `fusec` now depends on `toml` to read `[i18n]`.
 - Typed message catalogs (RFC 0020, stage 2): `[i18n.catalogs]` in `fuse.toml` and

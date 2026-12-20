@@ -3,6 +3,7 @@ requires db
 
 import Htmx from "std:htmx"
 import I18n from "std:i18n"
+import { Locale } from "std:i18n"
 import T from "i18n:ui"
 import { BadRequest } from "std.Error"
 import { new_note_id, insert_note, delete_note_by_id, all_notes } from "./db"
@@ -57,12 +58,11 @@ service Notes at "/":
     return Layout.shell(I18n.from_request(), "", notes)
 
   # ── Language switch ────────────────────────────────────────────────────────
-  # `I18n.parse` validates the tag from the URL; an unknown tag falls back to the default.
+  # `{locale: Locale}` is validated against `[i18n] locales`; any other tag is a 400.
   # The cookie is written here, so the shell is rendered with the chosen locale directly
   # (`from_request` would still see the old cookie).
 
-  post "/lang/{tag: String}" -> Html:
-    let locale = I18n.parse(tag) ?? I18n.default()
+  post "/lang/{locale: Locale}" -> Html:
     response.cookie("lang", I18n.tag(locale))
     let username = request.cookie("username") ?? ""
     return Layout.shell(locale, username, all_notes())

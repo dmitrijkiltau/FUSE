@@ -522,6 +522,75 @@ locales = ["en", "de-AT", "de", "es"]
     let _ = fs::remove_dir_all(empty);
 }
 
+/// `Locale` is a scalar (RFC 0022): records that hold one encode it as a plain string on every
+/// runtime, and the AOT binary carries the configured set with no file at run time.
+#[test]
+fn aot_parity_lock_locale_scalar_is_embedded() {
+    let dir = temp_project_dir();
+    fs::create_dir_all(&dir).expect("create temp dir");
+    fs::write(
+        dir.join("main.fuse"),
+        r#"import I18n from "std:i18n"
+import { Locale } from "std:i18n"
+
+type Prefs:
+  lang: Locale
+  alt: Locale?
+  all: List<Locale>
+
+fn pick(tag: String) -> Locale:
+  return I18n.parse(tag) ?? I18n.default()
+
+app "locale_scalar":
+  let p = Prefs(lang = pick("DE-at"), alt = null, all = I18n.locales())
+  print(json.encode(p))
+  print(p.lang == I18n.parse("de-AT"))
+  print(I18n.tag(pick("fr")))
+"#,
+    )
+    .expect("write program");
+    fs::write(
+        dir.join("fuse.toml"),
+        r#"
+[package]
+entry = "main.fuse"
+app = "locale_scalar"
+
+[i18n]
+default = "en"
+locales = ["en", "de-AT", "de"]
+"#,
+    )
+    .expect("write fuse.toml");
+    build_release_aot(&dir);
+
+    let mut outputs: Vec<(RuntimeKind, String)> = Vec::new();
+    for kind in [RuntimeKind::Ast, RuntimeKind::Native] {
+        let output = run_mode(&dir, kind, "locale", None);
+        outputs.push((kind, assert_success("locale", kind, &output).0));
+    }
+    let empty = temp_project_dir();
+    fs::create_dir_all(&empty).expect("create empty dir");
+    let output = Command::new(default_aot_binary_path(&dir))
+        .current_dir(&empty)
+        .env("FUSE_COLOR", "never")
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("run aot binary");
+    outputs.push((
+        RuntimeKind::Aot,
+        assert_success("locale", RuntimeKind::Aot, &output).0,
+    ));
+
+    assert_all_equal("locale", &outputs);
+    assert_eq!(
+        outputs[0].1,
+        "{\"all\":[\"en\",\"de-AT\",\"de\"],\"alt\":null,\"lang\":\"de-AT\"}\ntrue\nen\n"
+    );
+    let _ = fs::remove_dir_all(dir);
+    let _ = fs::remove_dir_all(empty);
+}
+
 /// `i18n:` catalogs (RFC 0020, stage 2) are compiled into the program: the AOT binary agrees with
 /// both backends and reads no catalog file at run time.
 #[test]

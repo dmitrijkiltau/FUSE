@@ -244,7 +244,7 @@ pub fn desugar_registry(registry: &ModuleRegistry) -> ModuleRegistry {
         rewriter.rewrite_program(&mut unit.program);
     }
 
-    lowered
+    crate::frontend::locale_desugar::desugar_registry(&lowered)
 }
 
 struct InterfaceRewriter<'a> {

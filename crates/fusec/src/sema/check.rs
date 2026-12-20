@@ -1,4 +1,4 @@
-use crate::i18n::{FUSE_I18N_INTERNAL, FUSE_I18N_LOCALE_LITERAL, FUSE_I18N_WRONG_CONTEXT};
+use crate::i18n::{FUSE_I18N_INTERNAL, FUSE_I18N_WRONG_CONTEXT};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -2042,7 +2042,14 @@ impl<'a> Checker<'a> {
             ExprKind::InterpString(parts) => {
                 for part in parts {
                     if let crate::ast::InterpPart::Expr(expr) = part {
-                        let _ = self.check_expr(expr);
+                        let ty = self.check_expr(expr);
+                        let inner = ty.unwrap_optional().unwrap_or(&ty);
+                        if matches!(inner, Ty::Locale) {
+                            self.diags.error(
+                                expr.span,
+                                "a Locale cannot be interpolated; use `I18n.tag(l)` for its text",
+                            );
+                        }
                     }
                 }
                 Ty::String
@@ -2194,6 +2201,19 @@ impl<'a> Checker<'a> {
             );
             return Ty::Unknown;
         }
+        if matches!(
+            self.lookup_nominal_type_in_scope_silent(self.module_id, &name.name),
+            Some((Ty::Locale, _))
+        ) {
+            for field in fields {
+                let _ = self.check_expr(&field.value);
+            }
+            self.diags.error(
+                span,
+                "Locale is a built-in scalar and cannot be constructed; get one from `I18n.parse`, `I18n.negotiate`, `I18n.from_request`, `I18n.default` or `I18n.locales`, or from a route parameter, `body` or `form` field",
+            );
+            return Ty::Unknown;
+        }
         // `alias.Type(...)` names a type of the aliased module; its field types
         // resolve there.
         let aliased = split_qualified_type_name(&name.name).and_then(|(alias, item)| {
@@ -2206,13 +2226,6 @@ impl<'a> Checker<'a> {
             Some((self.module_id, name.name.clone(), info.fields.clone()))
         });
         if let Some((owner_id, type_name, field_defs)) = found {
-            if owner_id != self.module_id && self.in_std_i18n_module(owner_id) {
-                self.diags.error_with_code(
-                    span,
-                    FUSE_I18N_LOCALE_LITERAL,
-                    "a Locale cannot be built by hand; get one from `I18n.parse`, `I18n.negotiate`, `I18n.from_request`, `I18n.default` or `I18n.locales`",
-                );
-            }
             let mut seen = HashSet::new();
             for field in fields {
                 if !seen.insert(field.name.name.clone()) {
@@ -3375,6 +3388,16 @@ impl<'a> Checker<'a> {
         })
     }
 
+    /// The type named `name`, declared as a record in `module_id`. `std:i18n`'s `Locale` is the
+    /// one declaration that is a scalar (RFC 0022).
+    fn struct_ty(&self, module_id: ModuleId, name: &str) -> Ty {
+        if name == "Locale" && self.in_std_i18n_module(module_id) {
+            Ty::Locale
+        } else {
+            Ty::Struct(name.to_string())
+        }
+    }
+
     fn in_std_i18n_module(&self, module_id: ModuleId) -> bool {
         self.module_paths
             .get(&module_id)
@@ -4443,7 +4466,7 @@ impl<'a> Checker<'a> {
                 return None;
             };
             if symbols.types.contains_key(item_name) {
-                return Some((Ty::Struct(item_name.to_string()), Some(link.id)));
+                return Some((self.struct_ty(link.id, item_name), Some(link.id)));
             }
             if symbols.enums.contains_key(item_name) {
                 return Some((Ty::Enum(item_name.to_string()), Some(link.id)));
@@ -4461,7 +4484,7 @@ impl<'a> Checker<'a> {
             return None;
         }
         if self.symbols.types.contains_key(name) {
-            return Some((Ty::Struct(name.to_string()), Some(self.module_id)));
+            return Some((self.struct_ty(self.module_id, name), Some(self.module_id)));
         }
         if self.symbols.enums.contains_key(name) {
             return Some((Ty::Enum(name.to_string()), Some(self.module_id)));
@@ -4477,7 +4500,7 @@ impl<'a> Checker<'a> {
         if let Some(link) = self.import_items.get(name) {
             if let Some(symbols) = self.module_symbols.get(&link.id) {
                 if symbols.types.contains_key(name) {
-                    return Some((Ty::Struct(name.to_string()), Some(link.id)));
+                    return Some((self.struct_ty(link.id, name), Some(link.id)));
                 }
                 if symbols.enums.contains_key(name) {
                     return Some((Ty::Enum(name.to_string()), Some(link.id)));
@@ -4595,7 +4618,7 @@ impl<'a> Checker<'a> {
             let link = module_map.get(module_name)?;
             let symbols = self.module_symbols.get(&link.id)?;
             if symbols.types.contains_key(item_name) {
-                return Some((Ty::Struct(item_name.to_string()), Some(link.id)));
+                return Some((self.struct_ty(link.id, item_name), Some(link.id)));
             }
             if symbols.enums.contains_key(item_name) {
                 return Some((Ty::Enum(item_name.to_string()), Some(link.id)));
@@ -4604,7 +4627,7 @@ impl<'a> Checker<'a> {
         }
         let symbols = self.module_symbols.get(&module_id).unwrap_or(self.symbols);
         if symbols.types.contains_key(name) {
-            return Some((Ty::Struct(name.to_string()), Some(module_id)));
+            return Some((self.struct_ty(module_id, name), Some(module_id)));
         }
         if symbols.enums.contains_key(name) {
             return Some((Ty::Enum(name.to_string()), Some(module_id)));
@@ -4616,7 +4639,7 @@ impl<'a> Checker<'a> {
         let link = import_items.get(name)?;
         let symbols = self.module_symbols.get(&link.id)?;
         if symbols.types.contains_key(name) {
-            return Some((Ty::Struct(name.to_string()), Some(link.id)));
+            return Some((self.struct_ty(link.id, name), Some(link.id)));
         }
         if symbols.enums.contains_key(name) {
             return Some((Ty::Enum(name.to_string()), Some(link.id)));
@@ -5405,7 +5428,7 @@ impl<'a> Checker<'a> {
                     return Ty::Unknown;
                 };
                 if symbols.types.contains_key(item_name) {
-                    return Ty::Struct(item_name.to_string());
+                    return self.struct_ty(link.id, item_name);
                 }
                 if symbols.enums.contains_key(item_name) {
                     return Ty::Enum(item_name.to_string());
@@ -5453,7 +5476,7 @@ impl<'a> Checker<'a> {
             _ => {
                 let symbols = self.module_symbols.get(&module_id).unwrap_or(self.symbols);
                 if symbols.types.contains_key(name) {
-                    return Ty::Struct(name.to_string());
+                    return self.struct_ty(module_id, name);
                 }
                 if symbols.enums.contains_key(name) {
                     return Ty::Enum(name.to_string());
@@ -5476,7 +5499,7 @@ impl<'a> Checker<'a> {
                 if let Some(link) = import_items.get(name) {
                     if let Some(symbols) = self.module_symbols.get(&link.id) {
                         if symbols.types.contains_key(name) {
-                            return Ty::Struct(name.to_string());
+                            return self.struct_ty(link.id, name);
                         }
                         if symbols.enums.contains_key(name) {
                             return Ty::Enum(name.to_string());
@@ -5669,6 +5692,12 @@ impl<'a> Checker<'a> {
         match (value, target) {
             (Ty::Boxed(value_inner), _) => self.is_assignable(value_inner, target),
             (_, Ty::Boxed(target_inner)) => self.is_assignable(value, target_inner),
+            // `std:i18n` builds its `Locale`s from the configured strings (RFC 0022).
+            (Ty::String, Ty::Locale) | (Ty::Locale, Ty::String)
+                if self.in_std_i18n_module(self.module_id) =>
+            {
+                true
+            }
             (Ty::Refined { base, .. }, _) => self.is_assignable(base, target),
             (Ty::Result(value_ok, value_err), Ty::Result(target_ok, target_err)) => {
                 self.is_assignable(value_ok, target_ok) && self.is_assignable(value_err, target_err)

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use fuse_rt::{config as rt_config, error as rt_error, json as rt_json, validate as rt_validate};
 
-use crate::ast::{Expr, HttpVerb, Ident, TypeRef, TypeRefKind};
+use crate::ast::{Expr, HttpVerb, TypeRef, TypeRefKind};
 use crate::callbind::{ParamBinding, ParamSpec, bind_positional_args};
 use crate::interp::{Task, TaskResult, Value, format_error_value};
 use crate::ir::{
@@ -25,7 +25,6 @@ use crate::observability;
 use crate::refinement::{
     NumberLiteral, RefinementConstraint, base_is_string_like, parse_constraints,
 };
-use crate::span::Span;
 use jit::{JitCallError, JitRuntime, ObjectArtifactSet};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1295,13 +1294,7 @@ impl<'a> NativeVm<'a> {
             let mut matched = true;
             for (seg, req) in route_segments.iter().zip(req_segments.iter()) {
                 if let Some((name, ty_name)) = parse_route_param(seg) {
-                    let ty = TypeRef {
-                        kind: TypeRefKind::Simple(Ident {
-                            name: ty_name.to_string(),
-                            span: Span::default(),
-                        }),
-                        span: Span::default(),
-                    };
+                    let ty = crate::runtime_types::route_param_type_ref(&ty_name);
                     let value = self
                         .parse_env_value(&ty, req)
                         .map_err(|err| self.map_parse_error(err, &name))?;

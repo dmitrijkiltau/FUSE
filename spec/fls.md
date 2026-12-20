@@ -448,6 +448,12 @@ See also: [Grammar (EBNF approximation)](#grammar-ebnf-approximation), [Type sys
 
 - `Int`, `Float`, `Bool`, `String`, `Bytes`, `Html`
 - `Id`, `Email`
+- `Locale`: exported by `std:i18n` only (RFC 0022). A nominal scalar whose values are the
+  configured `[i18n] locales`; `String` and `Locale` do not unify. It has no literal and no
+  constructor (`Locale(...)` is an error), no fields (`l.tag` is an error), and cannot be
+  interpolated (`"${l}"` is an error; use `I18n.tag(l)`). `==` and `!=` compare two `Locale`s.
+  `Locale?`, `List<Locale>` and `Map<String, Locale>` work like any element type. As a route
+  parameter it is written by its imported name: `{lang: Locale}`.
 - `Error`
 - `List<T>`, `Map<K,V>`, `Option<T>`, `Result<T,E>`
 - user-defined `type` and `enum` are nominal
@@ -635,7 +641,8 @@ Module import resolution rules:
 - `import X as Y from "path"` loads `path` and registers the module under alias `Y` for qualified access.
 - `import X from "std:htmx"` and `import X from "std:i18n"` load built-in stdlib modules (`std.Error` is the
   error-type module). `std:i18n` is generated from the `[i18n]` section of `fuse.toml`; it exports the
-  `Locale` type, which only the module can construct (see `runtime.md`).
+  `Locale` type, a built-in scalar like `Id` and `Email` that is not assignable from or to `String`
+  and has no literal, field or interpolation form (RFC 0022; see `runtime.md`).
 - `import X from "i18n:<name>"` loads the module generated from the message catalog `<name>` declared
   in `[i18n.catalogs]`: one function per message key, typed from the default locale's file (see
   `runtime.md`). `i18n:` and `std:` are the reserved import prefixes.

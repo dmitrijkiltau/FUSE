@@ -37,6 +37,25 @@ pub(crate) trait RuntimeTypeHost {
     ) -> Result<(), Self::Error>;
 }
 
+/// The type of a route parameter written `{name: <ty_name>}`. `Locale(en|de)` is how the
+/// compiler spells `std:i18n`'s `Locale` in a path (see `frontend::locale_desugar`).
+pub fn route_param_type_ref(ty_name: &str) -> TypeRef {
+    if let Some(tags) = ty_name
+        .strip_prefix("Locale(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        let tags: Vec<String> = tags.split('|').map(str::to_string).collect();
+        return crate::i18n::locale_type_ref(&tags);
+    }
+    TypeRef {
+        kind: TypeRefKind::Simple(crate::ast::Ident {
+            name: ty_name.to_string(),
+            span: crate::span::Span::default(),
+        }),
+        span: crate::span::Span::default(),
+    }
+}
+
 pub fn split_type_name(name: &str) -> (Option<&str>, &str) {
     if name.starts_with("std.") {
         return (None, name);

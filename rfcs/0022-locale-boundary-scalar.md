@@ -1,6 +1,6 @@
 # RFC 0022: `Locale` as a Boundary Scalar
 
-- Status: Proposed
+- Status: Implemented
 - Authors: FUSE maintainers (draft)
 - Created: 2026-12-20
 - Updated: 2026-12-20
@@ -196,3 +196,22 @@ decisions 3 and 18 get a pointer to this RFC.
 ## Decision log
 
 - 2026-12-20: Proposed (draft).
+- 2026-12-20: Accepted and implemented.
+  - Open question 1: interpolation stays an error; `I18n.tag(l)` is the one way to read the text.
+  - Open question 2: the generated module still declares `type Locale` with one field refined to
+    the configured tags. It carries the set and gives the name something to export and resolve.
+    The checker maps it to the scalar `Ty::Locale`; the backends never see it. `frontend/
+    locale_desugar.rs` (run at the end of `desugar_registry`, so both backends and AOT get it)
+    rewrites every `Locale` type reference to `String(regex("^(en|de)$"))`, drops the declaration,
+    and rewrites `{lang: Locale}` in route paths to `{lang: Locale(en|de)}`, which
+    `runtime_types::route_param_type_ref` turns into the same refined type. Boundary validation is
+    therefore the existing refinement path, identical on AST, native and AOT, with no new value
+    kind. Inside `std:i18n` alone, `String` converts to and from `Locale`; that is how its
+    functions build values.
+  - Open question 3: not specified; `Map` keys keep following `String`-only keys.
+  - Open question 4: an unconfigured path segment is a `400` with the parameter name as path, like
+    a failed refinement. A `404` can be chosen later without changing callers.
+  - Open question 5: unchanged, `{lang: I18n.Locale}` stays an error.
+  - A failed boundary check reports the refinement message (`value does not match regex ...`).
+  - `form T` routes are not bound by the AST interpreter at all (independent of this RFC), so the
+    form cases are tested on native.

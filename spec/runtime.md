@@ -891,11 +891,27 @@ import I18n from "std:i18n"
 | `I18n.from_request()` | `() -> Locale` | route handlers only: cookie, then `Accept-Language`, then default |
 | `I18n.locales()` | `() -> List<Locale>` | configured order |
 
-`Locale` is exported by the module (`I18n.Locale`, or `import { Locale } from "std:i18n"`). A
-program cannot build one: `I18n.Locale(tag=...)` outside the module is `FUSE_I18N_LOCALE_LITERAL`,
-so every `Locale` is a configured one. Its single field is refined to the configured tags, so a
-`Locale` inside a `body`, `form` or config type that does not match is rejected at the boundary
-(wire shape `{"tag": "de"}`). `Locale` is read only through `I18n.tag`.
+`Locale` is exported by the module (`I18n.Locale`, or `import { Locale } from "std:i18n"`). It is
+a built-in opaque scalar (RFC 0022): a program cannot build one (`I18n.Locale(tag=...)` is an
+error), so every `Locale` is a configured one, and it is read only through `I18n.tag`. At run time
+it is a string holding a canonical configured tag, on every backend. On the wire it is a plain
+string: `"de"`, `"de-AT"`.
+
+Boundaries validate a `Locale` against the configured set, strictly (`DE` and `de-at` are
+rejected; leniency lives in `I18n.parse`). A value that is not configured, or not a string, is a
+validation failure for that field, in the usual shape and with the usual status:
+
+| Entry point | Behavior |
+|---|---|
+| `body T` / `form T` field of type `Locale` or `Locale?` | validated; `null` / missing follows the field's optional and default rules; path `body.<field>` / `form.<field>` |
+| route parameter `{lang: Locale}` | path segment validated like any other typed parameter (`400`, path `lang`) |
+| `json.encode` | a JSON string holding the tag |
+| config and environment values | not supported; they stay `String` |
+
+Untyped `json.decode(text)` does not validate typed values and is unchanged. OpenAPI documents a
+`Locale` as `type: string` with `enum` set to the configured tags in configured order. The
+configured set travels with the generated module, so AST, native and AOT validate against the same
+tags with no file access at run time.
 
 `I18n.negotiate(header)` (identical on every backend):
 
@@ -998,7 +1014,6 @@ Diagnostics:
 | `FUSE_I18N_CONFIG` | missing or invalid `[i18n]` or `[i18n.catalogs]` entry (see above) |
 | `FUSE_I18N_LOCALE_UNSUPPORTED` | configured language has no plural rule |
 | `FUSE_I18N_WRONG_CONTEXT` | `I18n.from_request` in a module without `requires network` |
-| `FUSE_I18N_LOCALE_LITERAL` | a `Locale` built by hand |
 | `FUSE_I18N_INTERNAL` | use of the internal `i18n.*` builtins outside `std:i18n` and catalog modules |
 | `FUSE_I18N_CATALOG_UNKNOWN` | `i18n:<name>` is not in `[i18n.catalogs]` |
 | `FUSE_I18N_CATALOG_MISSING` | no readable `<locale>.json` for a configured locale |

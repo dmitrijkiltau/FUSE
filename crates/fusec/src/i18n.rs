@@ -10,7 +10,6 @@ pub const CLDR_VERSION: &str = "49";
 pub const FUSE_I18N_CONFIG: &str = "FUSE_I18N_CONFIG";
 pub const FUSE_I18N_LOCALE_UNSUPPORTED: &str = "FUSE_I18N_LOCALE_UNSUPPORTED";
 pub const FUSE_I18N_WRONG_CONTEXT: &str = "FUSE_I18N_WRONG_CONTEXT";
-pub const FUSE_I18N_LOCALE_LITERAL: &str = "FUSE_I18N_LOCALE_LITERAL";
 pub const FUSE_I18N_INTERNAL: &str = "FUSE_I18N_INTERNAL";
 pub const FUSE_I18N_CATALOG_UNKNOWN: &str = "FUSE_I18N_CATALOG_UNKNOWN";
 pub const FUSE_I18N_CATALOG_MISSING: &str = "FUSE_I18N_CATALOG_MISSING";
@@ -329,24 +328,29 @@ fn match_entry(tag: &str, locales: &[&str]) -> Option<String> {
 
 /// Source of the `std:i18n` module for a validated configuration. The locale list is embedded as
 /// literals, so AST, native and AOT builds carry the configuration with the program.
+///
+/// `Locale` is a built-in scalar (RFC 0022). The checker maps the name to `Ty::Locale`, and inside
+/// this module alone a `String` converts to and from it, which is how the functions below build
+/// values. The `type Locale` declaration only carries the configured set (see [`locale_tags`]) and
+/// gives the name something to export and resolve; it is dropped before either backend runs.
 pub fn module_source(config: &I18nConfig) -> String {
     let joined = config.locales.join(",");
     let list = config
         .locales
         .iter()
-        .map(|tag| format!("Locale(tag=\"{tag}\")"))
+        .map(|tag| format!("\"{tag}\""))
         .collect::<Vec<_>>()
         .join(", ");
-    let pattern = config.locales.join("|");
+    let pattern = locale_pattern(&config.locales);
     format!(
         r#"
-## A configured locale. Obtain one with `parse`, `negotiate`, `from_request` or `default`.
+## A configured locale: a value of `[i18n] locales`, `"de"` on the wire. Obtain one with `parse`, `negotiate`, `from_request`, `default`, or from a route parameter, `body` or `form` field.
 type Locale:
-  tag: String(regex("^({pattern})$"))
+  configured: String(regex("{pattern}"))
 
 ## The locale from `default` in `[i18n]`.
 fn default() -> Locale:
-  return Locale(tag="{default}")
+  return "{default}"
 
 ## Every configured locale, in `[i18n] locales` order.
 fn locales() -> List<Locale>:
@@ -354,30 +358,99 @@ fn locales() -> List<Locale>:
 
 ## Canonical tag of `l`, for `<html lang>` or a cookie.
 fn tag(l: Locale) -> String:
-  return l.tag
+  return l
 
 ## Match `tag` against the configured locales, ignoring case. `null` when it is not configured.
 fn parse(tag: String) -> Locale?:
   let canonical = i18n.parse(tag, "{joined}") ?? ""
   if canonical == "":
     return null
-  return Locale(tag=canonical)
+  return canonical
 
 ## Pick a locale from an `Accept-Language` value. A missing or unmatched header gives the default.
 fn negotiate(header: String?) -> Locale:
-  return Locale(tag=i18n.negotiate(header, "{joined}", "{default}"))
+  return i18n.negotiate(header, "{joined}", "{default}")
 
 ## Locale of the current request: the language cookie, then `Accept-Language`, then the default. Route handlers only (`requires network`).
 fn from_request() -> Locale:
   let raw = request.cookie("{cookie}") ?? ""
   let canonical = i18n.parse(raw, "{joined}") ?? ""
   if canonical != "":
-    return Locale(tag=canonical)
-  return Locale(tag=i18n.negotiate(request.header("accept-language"), "{joined}", "{default}"))
+    return canonical
+  return i18n.negotiate(request.header("accept-language"), "{joined}", "{default}")
 "#,
         default = config.default,
         cookie = config.cookie,
     )
+}
+
+/// Regex that accepts exactly the configured tags.
+fn locale_pattern(locales: &[String]) -> String {
+    format!("^({})$", locales.join("|"))
+}
+
+/// The configured tags a `std:i18n` module carries in its `type Locale` declaration, in
+/// `[i18n] locales` order. `None` when `program` is not that module.
+pub fn locale_tags(program: &crate::ast::Program) -> Option<Vec<String>> {
+    use crate::ast::{ExprKind, Item, Literal, TypeRefKind};
+    let decl = program.items.iter().find_map(|item| match item {
+        Item::Type(decl) if decl.name.name == "Locale" => Some(decl),
+        _ => None,
+    })?;
+    let [field] = decl.fields.as_slice() else {
+        return None;
+    };
+    let TypeRefKind::Refined { args, .. } = &field.ty.kind else {
+        return None;
+    };
+    let ExprKind::Call { args, .. } = &args.first()?.kind else {
+        return None;
+    };
+    let ExprKind::Literal(Literal::String(pattern)) = &args.first()?.value.kind else {
+        return None;
+    };
+    let inner = pattern.strip_prefix("^(")?.strip_suffix(")$")?;
+    Some(inner.split('|').map(str::to_string).collect())
+}
+
+/// `String(regex("^(en|de)$"))`: what a `Locale` is once the checker is done with it.
+pub fn locale_type_ref(tags: &[String]) -> crate::ast::TypeRef {
+    use crate::ast::{CallArg, Expr, ExprKind, Ident, Literal, TypeRef, TypeRefKind};
+    use crate::span::Span;
+    let span = Span::default();
+    let ident = |name: &str| Ident {
+        name: name.to_string(),
+        span,
+    };
+    let pattern = Expr {
+        kind: ExprKind::Literal(Literal::String(locale_pattern(tags))),
+        span,
+    };
+    let regex = Expr {
+        kind: ExprKind::Call {
+            callee: Box::new(Expr {
+                kind: ExprKind::Ident(ident("regex")),
+                span,
+            }),
+            args: vec![CallArg {
+                name: None,
+                value: pattern,
+                span,
+                comma_before: None,
+                is_block_sugar: false,
+            }],
+            type_args: Vec::new(),
+            slot_fills: Vec::new(),
+        },
+        span,
+    };
+    TypeRef {
+        kind: TypeRefKind::Refined {
+            base: ident("String"),
+            args: vec![regex],
+        },
+        span,
+    }
 }
 
 #[cfg(test)]

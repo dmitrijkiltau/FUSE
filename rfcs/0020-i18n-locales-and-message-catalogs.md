@@ -356,7 +356,7 @@ Made when stage 1 was accepted and implemented (2026-12-20):
    and AOT share it with no backend-specific code. The two string-heavy operations (`parse`,
    `negotiate`) are the internal builtins `i18n.parse` / `i18n.negotiate` in `runtime_tooling.rs`;
    using them outside the module is `FUSE_I18N_INTERNAL`.
-3. **`Locale`** is a type exported by the module rather than a global opaque built-in. Closedness
+3. **`Locale`** is a type exported by the module rather than a global opaque built-in. (Superseded by [RFC 0022](0022-locale-boundary-scalar.md): it is now a built-in scalar with a plain-string wire shape and `FUSE_I18N_LOCALE_LITERAL` is retired.) Closedness
    is enforced twice: `FUSE_I18N_LOCALE_LITERAL` at compile time, and a regex refinement on its
    one field listing the configured tags, so boundary decoding (`body`, `form`, config) rejects an
    unconfigured value with `validation_error`. Open question 3 stays open: a `Locale` in a boundary
@@ -401,7 +401,7 @@ Made when stage 2 was implemented (2026-12-20):
     per locale. Hover on `std:i18n` (and `std:htmx`) members shows the signature and a short
     description, taken from `##` doc comments in the generated module source; the module has no
     file, so go-to-definition, references, rename and workspace symbols skip it.
-18. **Open question 3 is decided: no `Locale` route parameter, query or form field.** Route
+18. **Open question 3 is decided: no `Locale` route parameter, query or form field.** (Superseded by [RFC 0022](0022-locale-boundary-scalar.md), which makes `{lang: Locale}` valid.) Route
     parameters are scalar, and `Locale` is a record so that it cannot be forged; a
     `{loc: I18n.Locale}` route is the existing error `unsupported route param type I18n.Locale`.
     Read the tag as a `String` and validate it with `I18n.parse(tag)`, which returns `Locale?`

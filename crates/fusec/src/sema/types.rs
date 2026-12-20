@@ -32,6 +32,8 @@ pub enum Ty {
     Html,
     Id,
     Email,
+    /// `std:i18n`'s `Locale`: a value of the configured `[i18n] locales` (RFC 0022).
+    Locale,
     Error,
     SelfType,
     TypeParam(String),
@@ -47,7 +49,10 @@ pub enum Ty {
     Task(Box<Ty>),
     Boxed(Box<Ty>),
     Range(Box<Ty>),
-    Refined { base: Box<Ty>, repr: String },
+    Refined {
+        base: Box<Ty>,
+        repr: String,
+    },
     Module(String),
 }
 
@@ -81,6 +86,7 @@ impl fmt::Display for Ty {
             Ty::Html => write!(f, "Html"),
             Ty::Id => write!(f, "Id"),
             Ty::Email => write!(f, "Email"),
+            Ty::Locale => write!(f, "Locale"),
             Ty::Error => write!(f, "Error"),
             Ty::SelfType => write!(f, "Self"),
             Ty::TypeParam(name) => write!(f, "{name}"),

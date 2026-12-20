@@ -1139,7 +1139,9 @@ service Site at "/":
 - `I18n.default()`, `I18n.locales()`, `I18n.tag(l)`
 - `I18n.parse(tag)` returns `Locale?`; `I18n.negotiate(header)` and `I18n.from_request()` return `Locale`
 - only `from_request` needs `requires network`; the rest are pure
-- a `Locale` cannot be built by hand, so every value is a configured one
+- `Locale` is a built-in scalar: no literal, no constructor, no `.tag` field, not interpolatable, so
+  every value is a configured one; `"de"` on the wire; valid as a `body`/`form` field and as a
+  route parameter `{lang: Locale}` (imported by name), where any other tag is a `400`
 
 Typed message catalogs: declare `[i18n.catalogs]` and `import T from "i18n:ui"`; each message key
 becomes a function `T.key(locale, ...)` checked against the default locale's file.

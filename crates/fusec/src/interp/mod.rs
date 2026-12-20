@@ -4156,13 +4156,7 @@ impl Interpreter {
             let mut matched = true;
             for (seg, req) in route_segments.iter().zip(req_segments.iter()) {
                 if let Some((name, ty_name)) = parse_route_param(seg) {
-                    let ty = TypeRef {
-                        kind: TypeRefKind::Simple(Ident {
-                            name: ty_name.to_string(),
-                            span: crate::span::Span::default(),
-                        }),
-                        span: crate::span::Span::default(),
-                    };
+                    let ty = crate::runtime_types::route_param_type_ref(&ty_name);
                     let value = self
                         .parse_env_value(&ty, req)
                         .map_err(|err| self.map_parse_error(err, &name))?;
