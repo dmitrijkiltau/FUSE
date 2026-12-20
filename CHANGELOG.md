@@ -44,6 +44,9 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- The native backend returns a function's last statement value when the body has no `return`
+  (`fn f(x: Int) -> Int:` with body `x + 1`, an `if`/`else` of values, a `match`), as the AST
+  backend does; it used to return `()`.
 - The native heap is now collected inside a running call, at loop back-edges and user-function
   calls, and not only when the call returns to Rust: a loop that allocates 3M small lists and
   strings peaked at 3.9 GB and now stays near 40 MB. The collector scans the native stack

@@ -480,6 +480,14 @@ Reserved namespace:
     constructor in expression position; a top-level `fn` or `type` with that name gets a warning.
   - `return Err(e)` behaves like `return null ?! e`; `return Ok(x)` like `return x`.
 
+### Function values
+
+- A function returns the value of its last statement when its body does not `return`: the value of
+  an expression statement, `()` for `let`, `var`, assignments and loops, and for an `if` without
+  `else` whose condition is false. Both backends behave this way.
+- An inline `match` arm `pattern -> expr` returns from the function; use the block form to continue
+  after the `match`.
+
 ### Refined types
 
 Refinements attach predicates to primitive base types in type positions:

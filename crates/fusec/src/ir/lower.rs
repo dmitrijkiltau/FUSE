@@ -497,7 +497,7 @@ impl<'a> Lowerer<'a> {
             builder.declare_param(&param.name);
         }
         builder.lower_block(&decl.body);
-        builder.ensure_return();
+        builder.return_body_value();
         let (func, errors, extra) = builder.finish();
         if let Some(func) = func {
             self.functions.insert(fn_name, func);
@@ -1166,6 +1166,14 @@ impl FuncBuilder {
             }
         }
         None
+    }
+
+    /// A function body's value is its last statement's value, which `lower_block` leaves on the
+    /// stack (`Unit` for `let`, loops, and an `if` without `else`), as the AST backend returns it.
+    fn return_body_value(&mut self) {
+        if !matches!(self.code.last(), Some(Instr::Return)) {
+            self.emit(Instr::Return);
+        }
     }
 
     fn ensure_return(&mut self) {

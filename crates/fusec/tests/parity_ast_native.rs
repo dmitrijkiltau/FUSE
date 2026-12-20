@@ -2238,3 +2238,70 @@ app "demo":
     assert_eq!(ctor_ast, bang_ast);
     assert_eq!(ctor_ast.0, 409, "body={}", ctor_ast.1);
 }
+
+/// A function's value is its last statement's value; native must return it like AST does.
+#[test]
+fn parity_function_tail_expression_values() {
+    let program = r####"type R:
+  n: Int
+
+fn plus(x: Int) -> Int:
+  x + 1
+
+fn pick(x: Int) -> Int:
+  if x > 1:
+    5
+  else:
+    6
+
+fn doubled(x: Int) -> Int:
+  let y = x
+  y * 2
+
+fn label(x: Int) -> String:
+  "s${x}"
+
+fn nothing():
+  let z = 1
+
+fn make(x: Int) -> R:
+  R(n=x)
+
+fn total(xs: List<Int>) -> Int:
+  var t = 0
+  for v in xs:
+    t = t + v
+  t
+
+fn kind(n: Int) -> Int:
+  match n:
+    1 -> 10
+    _ -> 20
+
+fn wrapped(x: Int) -> Int!R:
+  Ok(x + 1)
+
+app "p":
+  print(plus(4))
+  print(pick(7))
+  print(pick(0))
+  print(doubled(4))
+  print(label(3))
+  print(nothing())
+  print(make(2).n)
+  print(total([1, 2, 3]))
+  print(kind(1))
+  print(kind(2))
+  match wrapped(1):
+    Ok(v) -> print("ok ${v}")
+    Err(e) -> print("err")
+"####;
+    let expected = "5\n5\n6\n8\ns3\n()\n2\n6\n10\n20\nok 2\n";
+    for backend in ["ast", "native"] {
+        let output = run_temp_program(backend, program, &[]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend} failed: {stderr}");
+        assert_eq!(stdout, expected, "{backend} stdout");
+    }
+}
