@@ -1,0 +1,15 @@
+# i18n_demo service: `I18n.from_request` reads the `lang` cookie, then `Accept-Language`.
+
+requires network
+
+import I18n from "std:i18n"
+
+config App:
+  port: Int = 3000
+
+service Demo at "/":
+  get "/locale" -> String:
+    return I18n.tag(I18n.from_request())
+
+app "i18n_service":
+  serve(App.port)

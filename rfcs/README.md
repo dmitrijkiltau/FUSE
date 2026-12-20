@@ -46,3 +46,4 @@ See `CONTRIBUTING.md` for criteria on when RFCs are required.
 - `0017-bootstrap-lexer.md` (`Implemented`)
 - `0018-replace-lexer-rs.md` (`Implemented`)
 - `0019-result-constructors.md` (`Implemented`)
+- `0020-i18n-locales-and-message-catalogs.md` (`Accepted`; stage 1 implemented)

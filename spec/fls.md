@@ -622,6 +622,9 @@ Module import resolution rules:
 - `import X from "path"` loads `path` relative to current file; `.fuse` is added if missing.
 - `import {A, B} from "path"` loads module and imports listed names into local scope.
 - `import X as Y from "path"` loads `path` and registers the module under alias `Y` for qualified access.
+- `import X from "std:htmx"` and `import X from "std:i18n"` load built-in stdlib modules (`std.Error` is the
+  error-type module). `std:i18n` is generated from the `[i18n]` section of `fuse.toml`; it exports the
+  `Locale` type, which only the module can construct (see `runtime.md`).
 - `import X from "root:path/to/module"` loads from package root (`fuse.toml` directory); if no manifest is found, root falls back to the entry module directory.
 
 Asset import rules:

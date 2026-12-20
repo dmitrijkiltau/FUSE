@@ -13,6 +13,7 @@ pub mod format;
 pub mod frontend;
 pub mod html_tags;
 mod http_client;
+pub mod i18n;
 pub mod interp;
 pub mod ir;
 pub mod lexer;

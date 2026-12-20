@@ -854,6 +854,97 @@ Operational constraints:
 - these helpers are only valid in HTTP route-handler execution context
 - semantic analysis enforces this together with `requires network` via `FUSE_HTMX_WRONG_CONTEXT`
 
+### `std:i18n`
+
+`std:i18n` (RFC 0020) is a built-in stdlib import for locales: a closed set of configured
+languages, `Accept-Language` negotiation, and the cardinal plural rules that typed message catalogs
+will build on. It has no runtime mode and reads no files at run time.
+
+Configuration is the `[i18n]` section of `fuse.toml` (the nearest one above the entry file):
+
+```toml
+[i18n]
+default = "en"                      # must be one of `locales`
+locales = ["en", "de-AT", "de"]     # configured order matters for matching
+cookie = "lang"                     # optional; letters, digits, `_`, `-`
+```
+
+- Tags are `language` (2–3 ASCII letters) or `language-REGION` (REGION is 2 ASCII letters), in any
+  case; they are stored canonically (`de`, `de-AT`). Duplicates after canonicalization are errors.
+- Every language needs a plural rule (table below); otherwise `FUSE_I18N_LOCALE_UNSUPPORTED`.
+- The section is validated where `std:i18n` is imported. A missing section, a bad tag, an empty
+  list, a `default` outside `locales`, or a bad `cookie` is `FUSE_I18N_CONFIG` at that import.
+- The configuration is compiled into the program, so AOT binaries do not read `fuse.toml`.
+
+Import and API:
+
+```fuse
+import I18n from "std:i18n"
+```
+
+| Function | Signature | Notes |
+|---|---|---|
+| `I18n.default()` | `() -> Locale` | the configured default |
+| `I18n.parse(tag)` | `(tag: String) -> Locale?` | exact match against configured tags, case-insensitive; `null` if not configured |
+| `I18n.tag(l)` | `(l: Locale) -> String` | canonical tag, for `<html lang=...>` and cookies |
+| `I18n.negotiate(header)` | `(header: String?) -> Locale` | pure; see below |
+| `I18n.from_request()` | `() -> Locale` | route handlers only: cookie, then `Accept-Language`, then default |
+| `I18n.locales()` | `() -> List<Locale>` | configured order |
+
+`Locale` is exported by the module (`I18n.Locale`, or `import { Locale } from "std:i18n"`). A
+program cannot build one: `I18n.Locale(tag=...)` outside the module is `FUSE_I18N_LOCALE_LITERAL`,
+so every `Locale` is a configured one. Its single field is refined to the configured tags, so a
+`Locale` inside a `body`, `form` or config type that does not match is rejected at the boundary
+(wire shape `{"tag": "de"}`). `Locale` is read only through `I18n.tag`.
+
+`I18n.negotiate(header)` (identical on every backend):
+
+1. `null`, empty, or whitespace-only gives the default.
+2. Split on `,`. An entry is `tag` followed by `;` parameters; `q=value` sets the weight (name
+   case-insensitive), other parameters are ignored. An empty tag or `*` is skipped.
+3. `q` defaults to `1`. It must be `0` or `1` optionally followed by `.` and one to three digits,
+   with a value in `0..=1`; anything else drops the entry. `q=0` also drops it ("not
+   acceptable", RFC 9110).
+4. Entries are ordered by `q` descending; equal `q` keeps header order.
+5. For each entry: a case-insensitive exact match of a configured tag; else the configured tag
+   equal to the entry's language subtag (`de-CH` gives `de`); else the first configured tag with
+   that language (`de` gives the first configured `de-*`). The first entry that matches wins.
+6. No match gives the default.
+
+`I18n.from_request()` reads the cookie named by `[i18n] cookie` (default `lang`) like
+`request.cookie`; a value that `I18n.parse` rejects is ignored. It then negotiates the
+`Accept-Language` header, then falls back to the default. It is only valid in route handlers;
+semantic analysis enforces this the way it does for `std:htmx`: the calling module must declare
+`requires network`, otherwise `FUSE_I18N_WRONG_CONTEXT`. All other functions are pure, need no
+capability, and are valid anywhere.
+
+`std:i18n` never sets cookies; persist a choice with `response.cookie("lang", I18n.tag(locale))`.
+
+Plural rules (CLDR 49, cardinal, integer operands; negative `n` uses `|n|`; regions inherit the
+language rule). This is the table typed catalogs will use:
+
+| Language | Categories | Rule |
+|---|---|---|
+| `en`, `de`, `nl` | `one`, `other` | `one` if `n = 1` |
+| `es`, `it` | `one`, `many`, `other` | `one` if `n = 1`; `many` if `n != 0` and `n % 1000000 = 0` |
+| `ja`, `ko`, `zh` | `other` | always `other` |
+
+Other languages (Slavic, Arabic, French, ...) are not supported yet; configuring one is
+`FUSE_I18N_LOCALE_UNSUPPORTED`.
+
+Diagnostics:
+
+| Code | Trigger |
+|---|---|
+| `FUSE_I18N_CONFIG` | missing or invalid `[i18n]` section (see above) |
+| `FUSE_I18N_LOCALE_UNSUPPORTED` | configured language has no plural rule |
+| `FUSE_I18N_WRONG_CONTEXT` | `I18n.from_request` in a module without `requires network` |
+| `FUSE_I18N_LOCALE_LITERAL` | a `Locale` built by hand |
+| `FUSE_I18N_INTERNAL` | use of the internal `i18n.*` builtins outside `std:i18n` |
+
+The `i18n.parse` / `i18n.negotiate` builtins that implement the module are internal, not part of
+the language surface.
+
 ### Database (SQLite only)
 
 Database access is intentionally minimal and currently uses SQLite via a pooled set of

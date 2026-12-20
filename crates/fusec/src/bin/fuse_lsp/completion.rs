@@ -662,6 +662,47 @@ fn builtin_member_signature_info(base: &str, member: &str) -> Option<SignatureIn
                     .to_string(),
             ),
         }),
+        ("I18n", "default") => Some(SignatureInfo {
+            label: "fn I18n.default() -> Locale".to_string(),
+            params: vec![],
+            documentation: Some("The configured default locale (`[i18n] default`).".to_string()),
+        }),
+        ("I18n", "parse") => Some(SignatureInfo {
+            label: "fn I18n.parse(tag: String) -> Locale?".to_string(),
+            params: vec!["tag: String".to_string()],
+            documentation: Some(
+                "Matches `tag` case-insensitively against the configured locales; `null` if it is not configured."
+                    .to_string(),
+            ),
+        }),
+        ("I18n", "tag") => Some(SignatureInfo {
+            label: "fn I18n.tag(l: Locale) -> String".to_string(),
+            params: vec!["l: Locale".to_string()],
+            documentation: Some(
+                "The canonical tag (`de`, `de-AT`), for `<html lang>` and cookies.".to_string(),
+            ),
+        }),
+        ("I18n", "negotiate") => Some(SignatureInfo {
+            label: "fn I18n.negotiate(header: String?) -> Locale".to_string(),
+            params: vec!["header: String?".to_string()],
+            documentation: Some(
+                "Picks a configured locale from an `Accept-Language` value; the default if none matches. Pure."
+                    .to_string(),
+            ),
+        }),
+        ("I18n", "from_request") => Some(SignatureInfo {
+            label: "fn I18n.from_request() -> Locale".to_string(),
+            params: vec![],
+            documentation: Some(
+                "Route handlers only (`requires network`): the `lang` cookie, then `Accept-Language`, then the default."
+                    .to_string(),
+            ),
+        }),
+        ("I18n", "locales") => Some(SignatureInfo {
+            label: "fn I18n.locales() -> List<Locale>".to_string(),
+            params: vec![],
+            documentation: Some("The configured locales, in configured order.".to_string()),
+        }),
         ("Htmx", "is_request") => Some(SignatureInfo {
             label: "fn Htmx.is_request() -> Bool".to_string(),
             params: vec![],
@@ -2433,6 +2474,14 @@ fn builtin_receiver_methods(receiver: &str) -> &'static [&'static str] {
         "list" => &["len"],
         "fs" => &["read", "write"],
         "process" => &["exit"],
+        "I18n" => &[
+            "default",
+            "parse",
+            "tag",
+            "negotiate",
+            "from_request",
+            "locales",
+        ],
         "Htmx" => &[
             "is_request",
             "is_boosted",

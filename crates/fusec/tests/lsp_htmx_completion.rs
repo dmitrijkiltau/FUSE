@@ -513,3 +513,52 @@ service Api at "/api":
     lsp.shutdown();
     let _ = fs::remove_dir_all(dir);
 }
+
+/// `I18n.*` members appear in completion after `I18n.` (RFC 0020).
+#[test]
+fn lsp_i18n_member_completion() {
+    let dir = temp_project_dir("fuse_lsp_i18n_member");
+    fs::create_dir_all(&dir).expect("create temp dir");
+    write_project_file(
+        &dir.join("fuse.toml"),
+        "[package]\nentry = \"main.fuse\"\n\n[i18n]\ndefault = \"en\"\nlocales = [\"en\", \"de\"]\n",
+    );
+
+    let src = r#"import I18n from "std:i18n"
+
+app "demo":
+  I18n.
+  print("ok")
+"#;
+    let path = dir.join("main.fuse");
+    write_project_file(&path, src);
+    let root_uri = path_to_uri(&dir);
+    let uri = path_to_uri(&path);
+
+    let mut lsp = LspClient::spawn_with_root(&root_uri);
+    lsp.open_document(&uri, src, 1);
+    let _ = lsp.wait_diagnostics(&uri);
+
+    let (line, col) = line_col_of(src, "I18n.\n");
+    let completion = lsp.request(
+        "textDocument/completion",
+        completion_params(&uri, line, col + 5),
+    );
+    for member in [
+        "default",
+        "parse",
+        "tag",
+        "negotiate",
+        "from_request",
+        "locales",
+    ] {
+        assert!(
+            has_completion(&completion, member),
+            "expected I18n.{member} in completions; got: {:?}",
+            completion_labels(&completion)
+        );
+    }
+
+    lsp.shutdown();
+    let _ = fs::remove_dir_all(dir);
+}

@@ -1105,6 +1105,35 @@ These helpers require `requires network` and are valid only inside route handler
 HTMX requests are still ordinary routes; returning `Html` sets
 `Content-Type: text/html; charset=utf-8`.
 
+### Locales (`std:i18n`)
+
+`std:i18n` gives server-rendered apps a closed set of configured languages (RFC 0020). Declare them
+in `fuse.toml`:
+
+```toml
+[i18n]
+default = "en"
+locales = ["en", "de"]
+```
+
+```fuse
+requires network
+import I18n from "std:i18n"
+
+service Site at "/":
+  get "/" -> Html:
+    let locale = I18n.from_request()   # `lang` cookie, then Accept-Language, then default
+    return html(lang=I18n.tag(locale)):
+      body(): "..."
+```
+
+- `I18n.default()`, `I18n.locales()`, `I18n.tag(l)`
+- `I18n.parse(tag)` returns `Locale?`; `I18n.negotiate(header)` and `I18n.from_request()` return `Locale`
+- only `from_request` needs `requires network`; the rest are pure
+- a `Locale` cannot be built by hand, so every value is a configured one
+
+Full rules: [guides/i18n.md](i18n.md) and `spec/runtime.md`.
+
 ### HTML builtins
 
 `html.text(s)`, `html.raw(s)`, `html.node(tag, attrs, children)`, `html.render(h) -> String`

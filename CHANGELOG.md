@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- `std:i18n` (RFC 0020, stage 1): `import I18n from "std:i18n"` gives `Locale`, `I18n.default`,
+  `I18n.locales`, `I18n.parse`, `I18n.tag`, `I18n.negotiate` (`Accept-Language` with q-values and
+  language-subtag fallback) and `I18n.from_request` (cookie, then header, then default). The
+  languages come from the new `[i18n]` section of `fuse.toml` and are compiled into the program, so
+  AOT binaries need no files. A `Locale` cannot be built by hand. Only `from_request` needs
+  `requires network`. Diagnostics: `FUSE_I18N_CONFIG`, `FUSE_I18N_LOCALE_UNSUPPORTED`,
+  `FUSE_I18N_WRONG_CONTEXT`, `FUSE_I18N_LOCALE_LITERAL`, `FUSE_I18N_INTERNAL`. The cardinal plural
+  table (CLDR 49: `en`, `de`, `nl`, `es`, `it`, `ja`, `ko`, `zh`) is in place for typed catalogs
+  (stage 2, not yet implemented). `fusec` now depends on `toml` to read `[i18n]`.
+
 ## [1.4.0] - 2026-12-20
 
 ### Added

@@ -3020,7 +3020,7 @@ macro_rules! tooling_hostcalls {
                 tooling_hostcall($builtin, heap, args, len, out)
             }
         )*
-        const TOOLING_HOSTCALLS: [(&str, &str, ToolingHostcall); 14] = [
+        const TOOLING_HOSTCALLS: [(&str, &str, ToolingHostcall); 16] = [
             $(($builtin, stringify!($symbol), $symbol)),*
         ];
     };
@@ -3037,6 +3037,8 @@ tooling_hostcalls! {
     "fs.read" => fuse_native_fs_read,
     "fs.write" => fuse_native_fs_write,
     "process.exit" => fuse_native_process_exit,
+    "i18n.parse" => fuse_native_i18n_parse,
+    "i18n.negotiate" => fuse_native_i18n_negotiate,
     "index.optional" => fuse_native_index_optional,
     "list.append_one" => fuse_native_list_append_one,
     "result.ok" => fuse_native_result_ok,

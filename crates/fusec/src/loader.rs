@@ -9,6 +9,7 @@ use crate::manifest::build_transitive_deps;
 
 use crate::ast::{FieldDecl, ImportDecl, ImportSpec, Item, Program, TypeDecl, TypeDerive};
 use crate::diag::{Diag, Diagnostics};
+use crate::i18n::{self, I18nConfig};
 use crate::parse_source;
 use crate::span::Span;
 
@@ -237,6 +238,9 @@ pub fn classify_import_path(raw: &str) -> ImportPathKind {
         return ImportPathKind::Module;
     }
     if raw == "std:htmx" || raw == "<std:htmx>" {
+        return ImportPathKind::Module;
+    }
+    if raw == "std:i18n" || raw == "<std:i18n>" {
         return ImportPathKind::Module;
     }
     classify_path_extension(Path::new(raw))
@@ -512,10 +516,12 @@ impl ModuleLoader {
                 }
                 ImportSpec::ModuleFrom { name, path } => match classify_import_path(&path.value) {
                     ImportPathKind::Module => {
-                        let module_id = self.load_std_module(&path.value, span).or_else(|| {
-                            let path = self.resolve_path(&base_dir, &path.value, path.span);
-                            self.load_module(&path, None, span)
-                        });
+                        let module_id = self
+                            .load_std_module(&path.value, &importer_path, span)
+                            .or_else(|| {
+                                let path = self.resolve_path(&base_dir, &path.value, path.span);
+                                self.load_module(&path, None, span)
+                            });
                         if let Some(module_id) = module_id {
                             self.insert_module_alias(&mut module_map, &name.name, module_id);
                         }
@@ -540,10 +546,12 @@ impl ModuleLoader {
                 ImportSpec::AliasFrom { alias, path, .. } => {
                     match classify_import_path(&path.value) {
                         ImportPathKind::Module => {
-                            let module_id = self.load_std_module(&path.value, span).or_else(|| {
-                                let path = self.resolve_path(&base_dir, &path.value, path.span);
-                                self.load_module(&path, None, span)
-                            });
+                            let module_id = self
+                                .load_std_module(&path.value, &importer_path, span)
+                                .or_else(|| {
+                                    let path = self.resolve_path(&base_dir, &path.value, path.span);
+                                    self.load_module(&path, None, span)
+                                });
                             if let Some(module_id) = module_id {
                                 self.insert_module_alias(&mut module_map, &alias.name, module_id);
                             }
@@ -568,10 +576,12 @@ impl ModuleLoader {
                 }
                 ImportSpec::NamedFrom { names, path } => match classify_import_path(&path.value) {
                     ImportPathKind::Module => {
-                        let module_id = self.load_std_module(&path.value, span).or_else(|| {
-                            let path = self.resolve_path(&base_dir, &path.value, path.span);
-                            self.load_module(&path, None, span)
-                        });
+                        let module_id = self
+                            .load_std_module(&path.value, &importer_path, span)
+                            .or_else(|| {
+                                let path = self.resolve_path(&base_dir, &path.value, path.span);
+                                self.load_module(&path, None, span)
+                            });
                         let Some(module_id) = module_id else {
                             continue;
                         };
@@ -812,7 +822,7 @@ impl ModuleLoader {
         let Some(unit) = self.modules.get(&module_id) else {
             return;
         };
-        if is_std_error_virtual_path(&unit.path) {
+        if is_std_error_virtual_path(&unit.path) || is_std_i18n_virtual_path(&unit.path) {
             return;
         }
         for item in &unit.program.items {
@@ -949,7 +959,12 @@ impl ModuleLoader {
         Some(self.workspace_root.join(normalized_rel))
     }
 
-    fn load_std_module(&mut self, name: &str, span: Span) -> Option<ModuleId> {
+    fn load_std_module(
+        &mut self,
+        name: &str,
+        importer_path: &Path,
+        span: Span,
+    ) -> Option<ModuleId> {
         if name == "std.Error" || name == "<std.Error>" {
             let path = std_error_virtual_path();
             if let Some(id) = self.by_path.get(&path) {
@@ -964,7 +979,41 @@ impl ModuleLoader {
             }
             return self.load_module(&path, Some(STD_HTMX_MODULE), span);
         }
+        if name == "std:i18n" || name == "<std:i18n>" {
+            let path = std_i18n_virtual_path();
+            if let Some(id) = self.by_path.get(&path) {
+                return Some(*id);
+            }
+            let config = self.i18n_config(importer_path, span);
+            let source = i18n::module_source(&config);
+            return self.load_module(&path, Some(&source), span);
+        }
         None
+    }
+
+    /// The validated `[i18n]` configuration of the workspace's `fuse.toml` (RFC 0020). Problems
+    /// are reported at the import; a one-locale fallback keeps the module loadable so they do not
+    /// cascade into unrelated errors.
+    fn i18n_config(&mut self, importer_path: &Path, span: Span) -> I18nConfig {
+        let manifest = crate::manifest::parse_manifest(&self.workspace_root);
+        match I18nConfig::validate(manifest.as_ref().and_then(|m| m.i18n.as_ref())) {
+            Ok(config) => config,
+            Err(problems) => {
+                for (code, message) in problems {
+                    self.diags.error_at_path_with_code(
+                        importer_path.to_path_buf(),
+                        span,
+                        code,
+                        message,
+                    );
+                }
+                I18nConfig {
+                    default: "en".to_string(),
+                    locales: vec!["en".to_string()],
+                    cookie: i18n::DEFAULT_COOKIE.to_string(),
+                }
+            }
+        }
     }
 
     fn load_asset(
@@ -1046,6 +1095,9 @@ impl ModuleLoader {
         if is_std_htmx_virtual_path(path) {
             return std_htmx_virtual_path();
         }
+        if is_std_i18n_virtual_path(path) {
+            return std_i18n_virtual_path();
+        }
         if let Ok(canon) = path.canonicalize() {
             canon
         } else {
@@ -1105,6 +1157,17 @@ pub fn is_std_htmx_virtual_path(path: &Path) -> bool {
         return true;
     }
     matches!(path.file_name(), Some(name) if name == OsStr::new("<std:htmx>"))
+}
+
+pub fn std_i18n_virtual_path() -> PathBuf {
+    PathBuf::from("<std:i18n>")
+}
+
+pub fn is_std_i18n_virtual_path(path: &Path) -> bool {
+    if path.to_string_lossy() == "<std:i18n>" {
+        return true;
+    }
+    matches!(path.file_name(), Some(name) if name == OsStr::new("<std:i18n>"))
 }
 
 fn asset_import_form_message() -> &'static str {

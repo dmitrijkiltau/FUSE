@@ -467,3 +467,57 @@ app "lexer_sketch":
     );
     let _ = fs::remove_dir_all(dir);
 }
+
+/// `std:i18n` (RFC 0020): the `[i18n]` configuration is compiled in, so the AOT binary agrees with
+/// both backends and needs neither `fuse.toml` nor any file at run time.
+#[test]
+fn aot_parity_lock_i18n_is_embedded() {
+    let dir = temp_project_dir();
+    fs::create_dir_all(&dir).expect("create temp dir");
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/i18n_demo");
+    fs::copy(examples.join("cli.fuse"), dir.join("main.fuse")).expect("copy program");
+    fs::write(
+        dir.join("fuse.toml"),
+        r#"
+[package]
+entry = "main.fuse"
+app = "i18n_demo"
+
+[i18n]
+default = "en"
+locales = ["en", "de-AT", "de", "es"]
+"#,
+    )
+    .expect("write fuse.toml");
+    build_release_aot(&dir);
+
+    let mut outputs: Vec<(RuntimeKind, String)> = Vec::new();
+    for kind in [RuntimeKind::Ast, RuntimeKind::Native] {
+        let output = run_mode(&dir, kind, "i18n", None);
+        outputs.push((kind, assert_success("i18n", kind, &output).0));
+    }
+    // An empty working directory: the binary cannot read fuse.toml or the program.
+    let empty = temp_project_dir();
+    fs::create_dir_all(&empty).expect("create empty dir");
+    let output = Command::new(default_aot_binary_path(&dir))
+        .current_dir(&empty)
+        .env("FUSE_COLOR", "never")
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("run aot binary");
+    outputs.push((
+        RuntimeKind::Aot,
+        assert_success("i18n", RuntimeKind::Aot, &output).0,
+    ));
+
+    assert_all_equal("i18n", &outputs);
+    assert!(
+        outputs[0]
+            .1
+            .starts_with("default en\nnegotiate de\nnegotiate es\n"),
+        "{}",
+        outputs[0].1
+    );
+    let _ = fs::remove_dir_all(dir);
+    let _ = fs::remove_dir_all(empty);
+}

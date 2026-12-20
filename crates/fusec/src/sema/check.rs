@@ -1,3 +1,4 @@
+use crate::i18n::{FUSE_I18N_INTERNAL, FUSE_I18N_LOCALE_LITERAL, FUSE_I18N_WRONG_CONTEXT};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -1329,6 +1330,18 @@ impl<'a> Checker<'a> {
                         .get(&module_id)
                         .map(|p| crate::loader::is_std_htmx_virtual_path(p))
                         .unwrap_or(false);
+                    if self.in_std_i18n_module(module_id)
+                        && name.name == "from_request"
+                        && !self
+                            .declared_capabilities
+                            .contains(&crate::ast::Capability::Network)
+                    {
+                        self.diags.error_with_code(
+                            span,
+                            FUSE_I18N_WRONG_CONTEXT,
+                            "I18n.from_request requires `requires network`; it reads the HTTP request and is only valid in route handler scope",
+                        );
+                    }
                     if is_htmx {
                         if !self
                             .declared_capabilities
@@ -2178,6 +2191,13 @@ impl<'a> Checker<'a> {
             Some((self.module_id, name.name.clone(), info.fields.clone()))
         });
         if let Some((owner_id, type_name, field_defs)) = found {
+            if owner_id != self.module_id && self.in_std_i18n_module(owner_id) {
+                self.diags.error_with_code(
+                    span,
+                    FUSE_I18N_LOCALE_LITERAL,
+                    "a Locale cannot be built by hand; get one from `I18n.parse`, `I18n.negotiate`, `I18n.from_request`, `I18n.default` or `I18n.locales`",
+                );
+            }
             let mut seen = HashSet::new();
             for field in fields {
                 if !seen.insert(field.name.name.clone()) {
@@ -3127,7 +3147,9 @@ impl<'a> Checker<'a> {
             "http.error" => self.lookup_http_error_member(name),
             "time" => self.lookup_time_member(name),
             "crypto" => self.lookup_crypto_member(name),
-            "text" | "list" | "fs" | "process" => self.lookup_tooling_member(external, name),
+            "text" | "list" | "fs" | "process" | "i18n" => {
+                self.lookup_tooling_member(external, name)
+            }
             FS_ERROR if matches!(name.name.as_str(), "code" | "message" | "path") => Ty::String,
             _ => {
                 self.diags.error(
@@ -3158,6 +3180,18 @@ impl<'a> Checker<'a> {
                 Self::fs_result(Ty::Unit),
             ),
             ("process", "exit") => (vec![("code", Ty::Int)], Ty::Unit),
+            ("i18n", "parse") => (
+                vec![("tag", Ty::String), ("locales", Ty::String)],
+                Ty::Option(Box::new(Ty::String)),
+            ),
+            ("i18n", "negotiate") => (
+                vec![
+                    ("header", Ty::Option(Box::new(Ty::String))),
+                    ("locales", Ty::String),
+                    ("default", Ty::String),
+                ],
+                Ty::String,
+            ),
             _ => {
                 self.diags.error(
                     name.span,
@@ -3177,6 +3211,16 @@ impl<'a> Checker<'a> {
                 self.require_capability(name.span, Capability::Fs, "fs call");
             }
             "process" => self.check_exit_context(name.span),
+            "i18n" if !self.in_std_i18n_module(self.module_id) => {
+                self.diags.error_with_code(
+                    name.span,
+                    FUSE_I18N_INTERNAL,
+                    format!(
+                        "i18n.{} is internal to `std:i18n`; use `import I18n from \"std:i18n\"`",
+                        name.name
+                    ),
+                );
+            }
             _ => {}
         }
         Ty::Fn(FnSig {
@@ -3191,6 +3235,12 @@ impl<'a> Checker<'a> {
                 .collect(),
             ret: Box::new(ret),
         })
+    }
+
+    fn in_std_i18n_module(&self, module_id: ModuleId) -> bool {
+        self.module_paths
+            .get(&module_id)
+            .is_some_and(|p| crate::loader::is_std_i18n_virtual_path(p))
     }
 
     fn fs_result(ok: Ty) -> Ty {
