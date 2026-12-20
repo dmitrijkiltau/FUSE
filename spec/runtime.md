@@ -921,7 +921,7 @@ capability, and are valid anywhere.
 `std:i18n` never sets cookies; persist a choice with `response.cookie("lang", I18n.tag(locale))`.
 
 Plural rules (CLDR 49, cardinal, integer operands; negative `n` uses `|n|`; regions inherit the
-language rule). This is the table typed catalogs will use:
+language rule). Typed catalogs choose a form with this table:
 
 | Language | Categories | Rule |
 |---|---|---|
@@ -932,18 +932,83 @@ language rule). This is the table typed catalogs will use:
 Other languages (Slavic, Arabic, French, ...) are not supported yet; configuring one is
 `FUSE_I18N_LOCALE_UNSUPPORTED`.
 
+#### Typed message catalogs (`i18n:`)
+
+Catalogs (RFC 0020, stage 2) turn translations into ordinary typed functions. Declare them next to
+`[i18n]` in `fuse.toml`:
+
+```toml
+[i18n.catalogs]
+app = "i18n/app"      # a directory with one <locale>.json per configured locale
+```
+
+`i18n/app/en.json` (the default locale defines every signature) and `i18n/app/de.json`:
+
+```json
+{
+  "greeting": "Hello ${name}!",
+  "inbox": { "one": "${count} message", "other": "${count} messages" },
+  "save": "Save"
+}
+```
+
+```fuse
+import I18n from "std:i18n"
+import App from "i18n:app"
+
+fn header(l: I18n.Locale, user: String) -> String:
+  return App.greeting(l, user)
+
+fn inbox_label(l: I18n.Locale, n: Int) -> String:
+  return App.inbox(l, n)
+```
+
+- `import X from "i18n:<name>"` resolves `<name>` through `[i18n.catalogs]`; `i18n:` is a second
+  reserved import prefix next to `std:`. An unknown name is `FUSE_I18N_CATALOG_UNKNOWN`. The
+  directory is relative to `fuse.toml`; files are `<canonical tag>.json` (`de-AT.json`).
+- The module exports one function per top-level key of the default locale's file. Keys must be
+  identifiers and not keywords or the reserved names `i18n`, `I18n`, `locale`, `locale_tag`,
+  `category` (`FUSE_I18N_SYNTAX`); for example `delete` and `post` are keywords.
+- Parameters: first `locale: Locale`; then `count: Int` for a plural message; then the other
+  placeholders as `String`, sorted by name (bytewise). Arguments are positional: named arguments on
+  function calls do not exist yet (`App.greeting(l, name = user)` is not valid FUSE).
+- A message is a string or a plural object. In a string `${ident}` is a placeholder, `$$` is a
+  literal `$`, and any other `$` is itself. An unterminated `${`, an invalid or reserved
+  placeholder name, or a value that is neither string nor object is `FUSE_I18N_SYNTAX`.
+- A plural object requires `other` and allows `zero | one | two | few | many | other`, each form a
+  string that may use `${count}`. The category comes from the plural table above applied to `count`
+  for the locale; a form the locale cannot produce is `FUSE_I18N_PLURAL_FORM`, as are a missing
+  `other`, an unknown category, a nested plural, and a message that is plural in one locale and
+  plain in another. A category the locale can produce but the file omits falls back to `other`.
+- The placeholders of a key (excluding the plural `count`) must be the same set in every locale; for
+  a plural the set is the union over its forms. Otherwise `FUSE_I18N_PLACEHOLDER_MISMATCH`.
+  A key in one locale only is `FUSE_I18N_KEY_MISSING`; a configured locale with no file is
+  `FUSE_I18N_CATALOG_MISSING`.
+- Substitution is literal: a placeholder value is never scanned again for `${...}` or `$$`. The
+  result is a plain `String`, escaped by HTML rendering like any other text.
+- Catalogs are read while loading and compiled into the program, so AOT binaries read no files. A
+  catalog problem is reported on the catalog file at the key; the importer then sees the default
+  locale's signatures, so it does not get follow-up errors. The CLI treats catalog files as inputs
+  of its check and IR caches.
+
 Diagnostics:
 
 | Code | Trigger |
 |---|---|
-| `FUSE_I18N_CONFIG` | missing or invalid `[i18n]` section (see above) |
+| `FUSE_I18N_CONFIG` | missing or invalid `[i18n]` or `[i18n.catalogs]` entry (see above) |
 | `FUSE_I18N_LOCALE_UNSUPPORTED` | configured language has no plural rule |
 | `FUSE_I18N_WRONG_CONTEXT` | `I18n.from_request` in a module without `requires network` |
 | `FUSE_I18N_LOCALE_LITERAL` | a `Locale` built by hand |
-| `FUSE_I18N_INTERNAL` | use of the internal `i18n.*` builtins outside `std:i18n` |
+| `FUSE_I18N_INTERNAL` | use of the internal `i18n.*` builtins outside `std:i18n` and catalog modules |
+| `FUSE_I18N_CATALOG_UNKNOWN` | `i18n:<name>` is not in `[i18n.catalogs]` |
+| `FUSE_I18N_CATALOG_MISSING` | no readable `<locale>.json` for a configured locale |
+| `FUSE_I18N_KEY_MISSING` | a key is in the default locale but not another, or the reverse |
+| `FUSE_I18N_PLACEHOLDER_MISMATCH` | placeholder sets differ between locales for a key |
+| `FUSE_I18N_PLURAL_FORM` | missing `other`, unknown or unproducible category, nested plural, plural/plain mismatch |
+| `FUSE_I18N_SYNTAX` | invalid JSON, bad key, malformed `${`, invalid placeholder, wrong value type |
 
-The `i18n.parse` / `i18n.negotiate` builtins that implement the module are internal, not part of
-the language surface.
+The `i18n.parse` / `i18n.negotiate` / `i18n.plural` builtins that implement the modules are
+internal, not part of the language surface.
 
 ### Database (SQLite only)
 

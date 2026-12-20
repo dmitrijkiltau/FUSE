@@ -1,0 +1,31 @@
+{
+  "title": "Notizen",
+  "subtitle": "HTMX-Referenz-App · v1.3",
+  "posting_as": "Du schreibst als ${name}",
+  "clear_name": "Namen löschen",
+  "set_name": "Namen festlegen",
+  "new_note": "Neue Notiz",
+  "need_name": "Lege einen Anzeigenamen fest, um Notizen zu schreiben.",
+  "all_notes": "Alle Notizen",
+  "notes_count": {
+    "one": "${count} Notiz",
+    "other": "${count} Notizen"
+  },
+  "no_notes": "Noch keine Notizen — schreib die erste.",
+  "remove": "Löschen",
+  "by": "von ${author}",
+  "label_title": "Titel",
+  "label_content": "Inhalt",
+  "ph_title": "Titel der Notiz",
+  "ph_content": "Schreib etwas...",
+  "submit": "Senden",
+  "login_heading": "Lege deinen Anzeigenamen fest",
+  "login_hint": "Wähle einen Namen, um Notizen zu schreiben.",
+  "label_name": "Anzeigename",
+  "ph_name": "Wähle einen Namen",
+  "page_title": "Notizen · HTMX",
+  "login_page_title": "Namen festlegen · Notizen",
+  "err_name_empty": "Der Anzeigename darf nicht leer sein.",
+  "err_title_empty": "Der Titel darf nicht leer sein.",
+  "err_content_empty": "Der Inhalt darf nicht leer sein."
+}

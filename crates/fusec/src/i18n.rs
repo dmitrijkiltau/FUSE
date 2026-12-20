@@ -12,6 +12,12 @@ pub const FUSE_I18N_LOCALE_UNSUPPORTED: &str = "FUSE_I18N_LOCALE_UNSUPPORTED";
 pub const FUSE_I18N_WRONG_CONTEXT: &str = "FUSE_I18N_WRONG_CONTEXT";
 pub const FUSE_I18N_LOCALE_LITERAL: &str = "FUSE_I18N_LOCALE_LITERAL";
 pub const FUSE_I18N_INTERNAL: &str = "FUSE_I18N_INTERNAL";
+pub const FUSE_I18N_CATALOG_UNKNOWN: &str = "FUSE_I18N_CATALOG_UNKNOWN";
+pub const FUSE_I18N_CATALOG_MISSING: &str = "FUSE_I18N_CATALOG_MISSING";
+pub const FUSE_I18N_KEY_MISSING: &str = "FUSE_I18N_KEY_MISSING";
+pub const FUSE_I18N_PLACEHOLDER_MISMATCH: &str = "FUSE_I18N_PLACEHOLDER_MISMATCH";
+pub const FUSE_I18N_PLURAL_FORM: &str = "FUSE_I18N_PLURAL_FORM";
+pub const FUSE_I18N_SYNTAX: &str = "FUSE_I18N_SYNTAX";
 
 pub const DEFAULT_COOKIE: &str = "lang";
 
@@ -36,6 +42,20 @@ impl PluralCategory {
             PluralCategory::Many => "many",
             PluralCategory::Other => "other",
         }
+    }
+}
+
+impl PluralCategory {
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "zero" => PluralCategory::Zero,
+            "one" => PluralCategory::One,
+            "two" => PluralCategory::Two,
+            "few" => PluralCategory::Few,
+            "many" => PluralCategory::Many,
+            "other" => PluralCategory::Other,
+            _ => return None,
+        })
     }
 }
 
@@ -103,6 +123,8 @@ pub struct RawI18nConfig {
     pub default: Option<String>,
     pub locales: Option<Vec<String>>,
     pub cookie: Option<String>,
+    /// `[i18n.catalogs]`: catalog name to directory (relative to the directory of `fuse.toml`).
+    pub catalogs: Vec<(String, String)>,
 }
 
 /// Validated `[i18n]` configuration. Tags are canonical and unique; `default` is one of them.
@@ -111,6 +133,8 @@ pub struct I18nConfig {
     pub default: String,
     pub locales: Vec<String>,
     pub cookie: String,
+    /// Catalog name to directory, in the order written.
+    pub catalogs: Vec<(String, String)>,
 }
 
 /// A configuration problem: a diagnostic code and its message.
@@ -188,11 +212,30 @@ impl I18nConfig {
                 format!("[i18n] `cookie` (`{cookie}`) must be letters, digits, `_` or `-`"),
             ));
         }
+        for (name, dir) in &raw.catalogs {
+            let valid_name = !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+            if !valid_name {
+                problems.push((
+                    FUSE_I18N_CONFIG,
+                    format!("[i18n.catalogs] name `{name}` must be letters, digits, `_` or `-`"),
+                ));
+            }
+            if dir.is_empty() {
+                problems.push((
+                    FUSE_I18N_CONFIG,
+                    format!("[i18n.catalogs] `{name}` needs a directory"),
+                ));
+            }
+        }
         if problems.is_empty() {
             Ok(I18nConfig {
                 default,
                 locales,
                 cookie,
+                catalogs: raw.catalogs.clone(),
             })
         } else {
             Err(problems)
@@ -510,6 +553,7 @@ mod tests {
             default: Some(default.to_string()),
             locales: Some(locales.iter().map(|s| s.to_string()).collect()),
             cookie: None,
+            ..RawI18nConfig::default()
         };
         let ok = I18nConfig::validate(Some(&raw("EN", &["en", "de-at"]))).unwrap();
         assert_eq!(ok.locales, ["en", "de-AT"]);

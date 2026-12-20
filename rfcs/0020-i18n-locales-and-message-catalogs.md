@@ -1,6 +1,6 @@
 # RFC 0020: i18n — Locales and Typed Message Catalogs
 
-- Status: Accepted (stage 1 implemented; stage 2 not started)
+- Status: Implemented
 - Authors: FUSE maintainers
 - Created: 2026-12-16
 - Updated: 2026-12-20
@@ -145,15 +145,17 @@ Import:
 ```fuse
 import App from "i18n:app"
 
-fn header(l: Locale, user: String) -> String:
-  return App.greeting(l, name = user)
+fn header(l: I18n.Locale, user: String) -> String:
+  return App.greeting(l, user)
 
-fn inbox_label(l: Locale, n: Int) -> String:
-  return App.inbox(l, count = n)
+fn inbox_label(l: I18n.Locale, n: Int) -> String:
+  return App.inbox(l, n)
 
-fn save_label(l: Locale) -> String:
+fn save_label(l: I18n.Locale) -> String:
   return App.save(l)
 ```
+
+(As implemented: `Locale` is `I18n.Locale`, and arguments are positional; see "Decisions".)
 
 Semantics:
 
@@ -161,15 +163,16 @@ Semantics:
   reserved built-in prefix, in the same closed-set spirit as `std:` (see Open questions for the
   alternative of reusing a directory import).
 - The module exports one function per top-level key. The first parameter is always `Locale`.
-- Placeholders `${ident}` become additional `String` parameters, named after the placeholder.
-  The set of placeholders of a key must be identical in every locale; the **default locale
-  defines the signature**.
+- Placeholders `${ident}` become additional `String` parameters, named after the placeholder and
+  ordered by name. The set of placeholders of a key must be identical in every locale; the
+  **default locale defines the signature**.
 - A plural object requires `other` and allows any subset of the CLDR categories
   `zero | one | two | few | many | other`. It adds a required `count: Int` parameter, and each form
   may also use `${count}`. One plural dimension per message; nesting is rejected.
 - Placeholder substitution is literal. A placeholder value is never re-scanned for `${...}`, and
   the result is a plain `String` (escaped by HTML rendering like any other text).
-- `$$` in a catalog string produces a literal `$`. An unterminated or malformed `${` is a check error.
+- `$$` in a catalog string produces a literal `$`; a `$` followed by anything else is itself. An
+  unterminated or malformed `${` is a check error.
 - Catalogs are loaded and validated during load/check, like imported assets, and are embedded in
   AOT binaries; no runtime file reads.
 
@@ -184,6 +187,7 @@ Check-time diagnostics (JSON diagnostics output, same style as existing codes):
 | `FUSE_I18N_PLURAL_FORM` | missing `other`, unknown category, a category the locale never produces, or nested plural |
 | `FUSE_I18N_SYNTAX` | malformed `${`, invalid placeholder identifier, non-string/non-object value |
 | `FUSE_I18N_WRONG_CONTEXT` | `I18n.from_request` outside route handler scope |
+| `FUSE_I18N_CATALOG_UNKNOWN` | `i18n:<name>` is not declared in `[i18n.catalogs]` |
 
 Implementation note (non-normative): the existing precedent is that generic callables are
 monomorphized in the frontend before interpreter and native lowering. Catalog modules can follow
@@ -320,14 +324,15 @@ catalog layer after stage 1 is in use; this RFC proposes A.
 
 ## Open questions
 
-1. `i18n:` prefix versus a directory import such as `import App from "./i18n/app/"`; the latter adds
-   no reserved prefix but needs a rule for importing a directory.
+1. ~~`i18n:` prefix versus a directory import.~~ Decided: the `i18n:` prefix, as proposed. The
+   catalog directories are named in `fuse.toml`, so the import cannot name an arbitrary path.
 2. ~~Whether member calls on an imported module accept named arguments.~~ Checked on 2026-12-20:
    they do not. `Lib.greet("en", name = "x")` fails (`unknown type Lib.greet` on the AST backend,
    `unknown struct type` on native) because the call is parsed as a struct literal. This blocks
-   stage 2 as written (`App.greeting(l, name = user)`). Stage 2 needs either named arguments on
-   module-qualified calls (itself a language change needing an RFC) or a different call shape; this
-   must be settled before stage 2 starts.
+   stage 2 as written (`App.greeting(l, name = user)`). Plain function calls have no named
+   arguments either (`greet("en", name = "x")` fails the same way), so this is a language gap, not
+   a module rule. Decided: stage 2 uses positional parameters (see "Decisions"); named arguments
+   on function calls need their own RFC and, when they land, work with the generated names.
 3. Whether `Locale` should be usable as a route parameter, `query`, or `form` field type, validated
    against configured locales at the boundary.
 4. Cookie attributes for the language cookie (path, SameSite, expiry) belong to a general
@@ -343,9 +348,8 @@ catalog layer after stage 1 is in use; this RFC proposes A.
 
 Made when stage 1 was accepted and implemented (2026-12-20):
 
-1. **Scope: stage 1 only.** The recommendation above stands: ship `std:i18n` core first and decide
-   A versus B for catalogs once it is in use. Stage 2 is not started; open question 2 is a
-   prerequisite for A.
+1. **Stage 1 first.** The recommendation above stood: ship `std:i18n` core first and decide A
+   versus B for catalogs once it is in use. Stage 2 followed the same day (decision 9).
 2. **Implementation.** `std:i18n` is a virtual module like `std:htmx`, generated at load time from
    the validated `[i18n]` section, so the configured locales are source literals and AST, native
    and AOT share it with no backend-specific code. The two string-heavy operations (`parse`,
@@ -366,7 +370,35 @@ Made when stage 1 was accepted and implemented (2026-12-20):
 8. **Open question 4** (cookie attributes): unchanged; `response.cookie` currently emits
    `Path=/; HttpOnly; SameSite=Lax`.
 
+Made when stage 2 was implemented (2026-12-20):
+
+9. **Stage 2 follows the recommendation: alternative A** (typed catalogs). Alternative B (a runtime
+   lookup with a lint) was not built, so there is no second way to do it to deprecate later.
+10. **Parameters are positional**: `locale`, then `count` for a plural, then the other placeholders
+    sorted by name. Reordering the words of a message does not change its signature. Named
+    arguments are not added by this RFC.
+11. **A catalog module imports `std:i18n`** and uses its `Locale`; the generated function takes
+    `I18n.Locale`. Keys are function names: identifiers that are not keywords (`delete` and `post`
+    are taken) and not `i18n`, `I18n`, `locale`, `locale_tag`, `category`. Placeholder names follow
+    the same rule.
+12. **Plural forms** a locale can produce but a file omits fall back to `other`. A placeholder set
+    for a plural is the union over its forms, so a `one` form may omit `${count}` or a name the
+    `other` form uses.
+13. **Diagnostics** point at the catalog file and key. When any problem exists the importer sees
+    the default locale's signatures only, so a catalog error does not become errors at every call.
+    Added `FUSE_I18N_CATALOG_UNKNOWN`.
+14. **A lone `$`** is a literal `$` (`"costs $5"`); only `$$` and `${` are special.
+15. **Caches.** `fuse` hashes catalog files as inputs of its check and IR caches. Without that, a
+    catalog edit with no source edit was served from the cached check.
+16. **JSON strings.** `fuse-rt`'s JSON decoder turned each non-ASCII byte into a Latin-1 character
+    and rejected surrogate-pair escapes, which broke every catalog with an umlaut. Fixed in the
+    same change; it also corrects `json.decode`, JSON asset imports and request bodies.
+17. **Not done:** go-to-definition from a catalog function to its catalog key (the LSP completes
+    catalog members and reports catalog diagnostics on the JSON file, but definitions of virtual
+    modules are not navigable).
+
 ## Decision log
 
 - 2026-12-16: Proposed (draft)
-- 2026-12-20: Accepted; stage 1 (`std:i18n` core) implemented. Stage 2 (typed catalogs) remains proposed and blocked on open question 2.
+- 2026-12-20: Accepted; stage 1 (`std:i18n` core) implemented.
+- 2026-12-20: Stage 2 (typed catalogs) implemented with positional parameters; Implemented.

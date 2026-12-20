@@ -14,7 +14,24 @@ All notable changes to this project are documented in this file.
   `requires network`. Diagnostics: `FUSE_I18N_CONFIG`, `FUSE_I18N_LOCALE_UNSUPPORTED`,
   `FUSE_I18N_WRONG_CONTEXT`, `FUSE_I18N_LOCALE_LITERAL`, `FUSE_I18N_INTERNAL`. The cardinal plural
   table (CLDR 49: `en`, `de`, `nl`, `es`, `it`, `ja`, `ko`, `zh`) is in place for typed catalogs
-  (stage 2, not yet implemented). `fusec` now depends on `toml` to read `[i18n]`.
+  (see below). `fusec` now depends on `toml` to read `[i18n]`.
+- Typed message catalogs (RFC 0020, stage 2): `[i18n.catalogs]` in `fuse.toml` and
+  `import T from "i18n:ui"` give one typed function per message key, from `<locale>.json` files.
+  The default locale defines the signature; a missing key, a missing locale file, a placeholder
+  mismatch, or a bad plural form is a check error that points at the catalog key
+  (`FUSE_I18N_CATALOG_UNKNOWN`, `_CATALOG_MISSING`, `_KEY_MISSING`, `_PLACEHOLDER_MISMATCH`,
+  `_PLURAL_FORM`, `_SYNTAX`). Plurals use the CLDR table; substitution is literal; catalogs are
+  compiled into the program (AOT reads no files). Parameters are positional (locale, `count`, then
+  the other placeholders sorted by name). `fuse` caches treat catalog files as inputs, and the
+  language server completes `T.` members. `examples/notes-htmx/` is now English and German with a
+  language switch.
+
+### Fixed
+
+- JSON decoding (`json.decode`, JSON asset imports, request bodies) turned every non-ASCII byte of a
+  string into a Latin-1 character (`"さん"` became `"ã\u0081\u0095ã\u0082\u0093"`), and rejected `\u`
+  escapes of characters outside the BMP written as surrogate pairs. Strings now decode as UTF-8 and
+  surrogate pairs combine.
 
 ## [1.4.0] - 2026-12-20
 

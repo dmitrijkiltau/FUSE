@@ -315,10 +315,21 @@ fn parse_i18n_section(contents: &str) -> Option<RawI18nConfig> {
                 .map(|item| item.as_str().unwrap_or("").to_string())
                 .collect()
         });
+    let catalogs = table
+        .get("catalogs")
+        .and_then(|v| v.as_table())
+        .map(|catalogs| {
+            catalogs
+                .iter()
+                .map(|(name, dir)| (name.clone(), dir.as_str().unwrap_or("").to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
     Some(RawI18nConfig {
         default: string("default"),
         locales,
         cookie: string("cookie"),
+        catalogs,
     })
 }
 

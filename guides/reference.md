@@ -1132,6 +1132,9 @@ service Site at "/":
 - only `from_request` needs `requires network`; the rest are pure
 - a `Locale` cannot be built by hand, so every value is a configured one
 
+Typed message catalogs: declare `[i18n.catalogs]` and `import T from "i18n:ui"`; each message key
+becomes a function `T.key(locale, ...)` checked against the default locale's file.
+
 Full rules: [guides/i18n.md](i18n.md) and `spec/runtime.md`.
 
 ### HTML builtins

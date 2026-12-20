@@ -521,3 +521,88 @@ locales = ["en", "de-AT", "de", "es"]
     let _ = fs::remove_dir_all(dir);
     let _ = fs::remove_dir_all(empty);
 }
+
+/// `i18n:` catalogs (RFC 0020, stage 2) are compiled into the program: the AOT binary agrees with
+/// both backends and reads no catalog file at run time.
+#[test]
+fn aot_parity_lock_i18n_catalogs_are_embedded() {
+    let dir = temp_project_dir();
+    fs::create_dir_all(dir.join("i18n/app")).expect("create catalog dir");
+    fs::write(
+        dir.join("fuse.toml"),
+        r#"
+[package]
+entry = "main.fuse"
+app = "catalogs"
+
+[i18n]
+default = "en"
+locales = ["en", "de", "ja"]
+
+[i18n.catalogs]
+app = "i18n/app"
+"#,
+    )
+    .expect("write fuse.toml");
+    let catalogs = [
+        (
+            "en",
+            r#"{"hi": "Hi ${name}! $$5", "n": {"one": "${count} item", "other": "${count} items"}}"#,
+        ),
+        (
+            "de",
+            r#"{"hi": "Grüße ${name}! $$5", "n": {"one": "${count} Ding", "other": "${count} Dinge"}}"#,
+        ),
+        (
+            "ja",
+            r#"{"hi": "${name}さん $$5", "n": {"other": "${count}個"}}"#,
+        ),
+    ];
+    for (locale, text) in catalogs {
+        fs::write(dir.join(format!("i18n/app/{locale}.json")), text).expect("write catalog");
+    }
+    fs::write(
+        dir.join("main.fuse"),
+        r#"
+import I18n from "std:i18n"
+import App from "i18n:app"
+
+app "catalogs":
+  for l in I18n.locales():
+    print("${I18n.tag(l)} ${App.hi(l, "Ann")} ${App.n(l, 1)} ${App.n(l, 7)}")
+"#,
+    )
+    .expect("write main.fuse");
+    build_release_aot(&dir);
+
+    let mut outputs: Vec<(RuntimeKind, String)> = Vec::new();
+    for kind in [RuntimeKind::Ast, RuntimeKind::Native] {
+        let output = run_mode(&dir, kind, "catalogs", None);
+        outputs.push((kind, assert_success("catalogs", kind, &output).0));
+    }
+    let aot = default_aot_binary_path(&dir);
+    // Move the project away and run from an empty directory: nothing may be read from disk.
+    let empty = temp_project_dir();
+    fs::create_dir_all(&empty).expect("create empty dir");
+    let moved = empty.join("program.aot");
+    fs::copy(&aot, &moved).expect("copy binary");
+    fs::remove_dir_all(dir.join("i18n")).expect("remove catalogs");
+    let output = Command::new(&moved)
+        .current_dir(&empty)
+        .env("FUSE_COLOR", "never")
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("run aot binary");
+    outputs.push((
+        RuntimeKind::Aot,
+        assert_success("catalogs", RuntimeKind::Aot, &output).0,
+    ));
+
+    assert_all_equal("catalogs", &outputs);
+    assert_eq!(
+        outputs[0].1,
+        "en Hi Ann! $5 1 item 7 items\nde Grüße Ann! $5 1 Ding 7 Dinge\nja Annさん $5 1個 7個\n"
+    );
+    let _ = fs::remove_dir_all(dir);
+    let _ = fs::remove_dir_all(empty);
+}

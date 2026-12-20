@@ -1043,3 +1043,125 @@ fn run_uses_the_cached_build_only_for_the_entry_it_was_built_from() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// RFC 0020: a catalog file is an input of the module generated for `i18n:`; changing it must
+/// invalidate the cached check and the cached IR.
+fn write_catalog_project(dir: &Path) {
+    fs::create_dir_all(dir.join("i18n/app")).expect("create catalog dir");
+    fs::write(
+        dir.join("fuse.toml"),
+        r#"
+[package]
+entry = "main.fuse"
+app = "Demo"
+
+[i18n]
+default = "en"
+locales = ["en", "de"]
+
+[i18n.catalogs]
+app = "i18n/app"
+"#,
+    )
+    .expect("write fuse.toml");
+    fs::write(
+        dir.join("i18n/app/en.json"),
+        r#"{"save": "Save", "hi": "Hi ${name}"}"#,
+    )
+    .expect("write en.json");
+    fs::write(
+        dir.join("i18n/app/de.json"),
+        r#"{"save": "Speichern", "hi": "Hallo ${name}"}"#,
+    )
+    .expect("write de.json");
+    fs::write(
+        dir.join("main.fuse"),
+        r#"
+import I18n from "std:i18n"
+import App from "i18n:app"
+
+app "Demo":
+  print(App.hi(I18n.default(), "x") + App.save(I18n.default()))
+"#,
+    )
+    .expect("write main.fuse");
+}
+
+#[test]
+fn check_sees_catalog_changes_without_source_changes() {
+    let dir = temp_project_dir();
+    write_catalog_project(&dir);
+
+    let first = run_check_project(&dir);
+    assert!(
+        first.status.success(),
+        "check stderr: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+
+    // Drop a key from one locale: nothing but a catalog changed.
+    fs::write(dir.join("i18n/app/de.json"), r#"{"hi": "Hallo ${name}"}"#).expect("rewrite de.json");
+    let second = run_check_project(&dir);
+    assert!(!second.status.success(), "check unexpectedly succeeded");
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert!(
+        stderr.contains("FUSE_I18N_KEY_MISSING") || stderr.contains("missing in `de`"),
+        "stderr: {stderr}"
+    );
+
+    // The default locale defines the signature: renaming a key there breaks the importer.
+    fs::write(
+        dir.join("i18n/app/de.json"),
+        r#"{"store": "S", "hi": "Hallo ${name}"}"#,
+    )
+    .expect("rewrite de.json");
+    fs::write(
+        dir.join("i18n/app/en.json"),
+        r#"{"store": "S", "hi": "Hi ${name}"}"#,
+    )
+    .expect("rewrite en.json");
+    let third = run_check_project(&dir);
+    assert!(!third.status.success(), "check unexpectedly succeeded");
+    let stderr = String::from_utf8_lossy(&third.stderr);
+    assert!(stderr.contains("main.fuse"), "stderr: {stderr}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn run_sees_catalog_changes_after_a_cached_run() {
+    let dir = temp_project_dir();
+    write_catalog_project(&dir);
+    let exe = env!("CARGO_BIN_EXE_fuse");
+    let run = |dir: &Path| {
+        Command::new(exe)
+            .arg("run")
+            .arg("--manifest-path")
+            .arg(dir)
+            .env("FUSE_COLOR", "never")
+            .output()
+            .expect("run fuse run")
+    };
+    let first = run(&dir);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&first.stdout).trim(), "Hi xSave");
+
+    fs::write(
+        dir.join("i18n/app/en.json"),
+        r#"{"save": "Keep", "hi": "Hi ${name}"}"#,
+    )
+    .expect("rewrite en.json");
+    let second = run(&dir);
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&second.stdout).trim(), "Hi xKeep");
+
+    let _ = fs::remove_dir_all(&dir);
+}

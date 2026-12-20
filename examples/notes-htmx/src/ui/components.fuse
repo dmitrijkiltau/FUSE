@@ -16,28 +16,36 @@ component Button:
 #
 #   All attrs — including class, hx_post, hx_target, hx_swap, id, … — are spread
 #   onto the <form> element unchanged (Pattern 5 — hx_* passthrough).
-component NoteForm:
+#
+#   title_label, content_label, title_placeholder, content_placeholder — the visible
+#          texts, supplied by the caller (they come from the `ui` message catalog).
+component NoteForm(
+  title_label: String = "Title",
+  content_label: String = "Content",
+  title_placeholder: String = "Note title",
+  content_placeholder: String = "Write something...",
+):
   slot errors: Html = html.raw("")
   return form(attrs):
     slot.errors
     div(class="form-group"):
       label(class="form-label" for="note-title"):
-        "Title"
+        html.text(title_label)
       input(
         class="form-input"
         type="text"
         id="note-title"
         name="title"
-        placeholder="Note title"
+        placeholder=title_placeholder
       )
     div(class="form-group"):
       label(class="form-label" for="note-content"):
-        "Content"
+        html.text(content_label)
       textarea(
         class="form-textarea"
         id="note-content"
         name="content"
-        placeholder="Write something..."
+        placeholder=content_placeholder
       ):
         ""
     div(class="form-footer"):

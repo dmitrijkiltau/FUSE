@@ -9,7 +9,7 @@ use crate::interp::Value;
 /// Builtin namespaces that any user declaration of the same name shadows.
 pub const NAMESPACES: [&str; 5] = ["text", "list", "fs", "process", "i18n"];
 
-pub const BUILTINS: [&str; 12] = [
+pub const BUILTINS: [&str; 13] = [
     "text.len",
     "text.byte_len",
     "text.chars",
@@ -22,6 +22,7 @@ pub const BUILTINS: [&str; 12] = [
     "process.exit",
     "i18n.parse",
     "i18n.negotiate",
+    "i18n.plural",
 ];
 
 /// Internal name native code uses for `x?[i]`.
@@ -86,6 +87,11 @@ pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
                 header, &locales, default,
             )))
         }
+        ("i18n.plural", [Value::String(tag), Value::Int(n)]) => Ok(Value::String(
+            crate::i18n::plural_category(tag, *n)
+                .map_or("other", crate::i18n::PluralCategory::as_str)
+                .to_string(),
+        )),
         ("list.len", [Value::List(items)]) => Ok(int(items.len())),
         ("fs.read", [Value::String(path)]) => Ok(fs_result(path, read(path).map(Value::String))),
         ("fs.write", [Value::String(path), Value::String(contents)]) => {

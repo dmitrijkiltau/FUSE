@@ -562,3 +562,53 @@ app "demo":
     lsp.shutdown();
     let _ = fs::remove_dir_all(dir);
 }
+
+/// Catalog functions appear after `App.` for `import App from "i18n:app"` (RFC 0020, stage 2).
+#[test]
+fn lsp_i18n_catalog_member_completion() {
+    let dir = temp_project_dir("fuse_lsp_i18n_catalog");
+    fs::create_dir_all(dir.join("i18n/app")).expect("create catalog dir");
+    write_project_file(
+        &dir.join("fuse.toml"),
+        "[package]\nentry = \"main.fuse\"\n\n[i18n]\ndefault = \"en\"\nlocales = [\"en\", \"de\"]\n\n[i18n.catalogs]\napp = \"i18n/app\"\n",
+    );
+    write_project_file(
+        &dir.join("i18n/app/en.json"),
+        r#"{"greeting": "Hello ${name}", "save": "Save"}"#,
+    );
+    write_project_file(
+        &dir.join("i18n/app/de.json"),
+        r#"{"greeting": "Hallo ${name}", "save": "Speichern"}"#,
+    );
+
+    let src = r#"import App from "i18n:app"
+
+app "demo":
+  App.
+  print("ok")
+"#;
+    let path = dir.join("main.fuse");
+    write_project_file(&path, src);
+    let root_uri = path_to_uri(&dir);
+    let uri = path_to_uri(&path);
+
+    let mut lsp = LspClient::spawn_with_root(&root_uri);
+    lsp.open_document(&uri, src, 1);
+    let _ = lsp.wait_diagnostics(&uri);
+
+    let (line, col) = line_col_of(src, "App.\n");
+    let completion = lsp.request(
+        "textDocument/completion",
+        completion_params(&uri, line, col + 4),
+    );
+    for member in ["greeting", "save"] {
+        assert!(
+            has_completion(&completion, member),
+            "expected App.{member} in completions; got: {:?}",
+            completion_labels(&completion)
+        );
+    }
+
+    lsp.shutdown();
+    let _ = fs::remove_dir_all(dir);
+}

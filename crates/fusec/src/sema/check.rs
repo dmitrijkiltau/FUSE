@@ -3184,6 +3184,7 @@ impl<'a> Checker<'a> {
                 vec![("tag", Ty::String), ("locales", Ty::String)],
                 Ty::Option(Box::new(Ty::String)),
             ),
+            ("i18n", "plural") => (vec![("tag", Ty::String), ("n", Ty::Int)], Ty::String),
             ("i18n", "negotiate") => (
                 vec![
                     ("header", Ty::Option(Box::new(Ty::String))),
@@ -3211,7 +3212,7 @@ impl<'a> Checker<'a> {
                 self.require_capability(name.span, Capability::Fs, "fs call");
             }
             "process" => self.check_exit_context(name.span),
-            "i18n" if !self.in_std_i18n_module(self.module_id) => {
+            "i18n" if !self.in_generated_i18n_module(self.module_id) => {
                 self.diags.error_with_code(
                     name.span,
                     FUSE_I18N_INTERNAL,
@@ -3234,6 +3235,14 @@ impl<'a> Checker<'a> {
                 })
                 .collect(),
             ret: Box::new(ret),
+        })
+    }
+
+    /// `std:i18n` and the modules generated from catalogs may use the internal `i18n.*` builtins.
+    fn in_generated_i18n_module(&self, module_id: ModuleId) -> bool {
+        self.module_paths.get(&module_id).is_some_and(|p| {
+            crate::loader::is_std_i18n_virtual_path(p)
+                || crate::loader::is_i18n_catalog_virtual_path(p)
         })
     }
 

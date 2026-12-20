@@ -21,6 +21,7 @@ These tests define language/runtime behavior expected to remain stable:
 - `openapi_result_schema.rs` - OpenAPI schema semantics for tagged `Result`
 - `tooling_surface.rs` - `text`/`list`/`fs`/`process` builtins, including `text.to_int`/`text.to_float`
 - `i18n_module.rs` - `std:i18n` (RFC 0020): `[i18n]` config diagnostics, sema rules, AST/native parity, `from_request`, `Locale` boundary validation (AOT: `crates/fuse/tests/aot_parity_lock.rs`)
+- `i18n_catalogs.rs` - `i18n:` typed catalogs (RFC 0020, stage 2): one failing fixture per `FUSE_I18N_*` catalog code, call-site typing, literal substitution and CLDR plurals on both backends, HTML escaping, `notes-htmx` (AOT: `aot_parity_lock.rs`; cache: `project_cli/run_dev_build.rs`)
 - `bootstrap_lexer_parity.rs` - FUSE lexer (`crates/fusec/src/lexer.fuse`, driver in `bootstrap/lexer/`) equals `lexer.rs` token by token
   (RFC 0017): levels 1-2, level 3 mutants (`--ignored`), `q01`..`q15` pins of `lexer.rs` quirks;
   AOT level 1 is `crates/fuse/tests/bootstrap_lexer_aot.rs`; `scripts/bootstrap_lexer_check.sh`

@@ -625,6 +625,9 @@ Module import resolution rules:
 - `import X from "std:htmx"` and `import X from "std:i18n"` load built-in stdlib modules (`std.Error` is the
   error-type module). `std:i18n` is generated from the `[i18n]` section of `fuse.toml`; it exports the
   `Locale` type, which only the module can construct (see `runtime.md`).
+- `import X from "i18n:<name>"` loads the module generated from the message catalog `<name>` declared
+  in `[i18n.catalogs]`: one function per message key, typed from the default locale's file (see
+  `runtime.md`). `i18n:` and `std:` are the reserved import prefixes.
 - `import X from "root:path/to/module"` loads from package root (`fuse.toml` directory); if no manifest is found, root falls back to the entry module directory.
 
 Asset import rules:

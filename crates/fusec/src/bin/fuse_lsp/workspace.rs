@@ -2936,6 +2936,15 @@ fn build_workspace_from_registry(
         for (alias, module_id) in &module_aliases {
             if let Some(exports) = exports_by_module.get(module_id) {
                 alias_exports.insert(alias.clone(), exports.keys().cloned().collect());
+            } else if let Some(target) = registry.get(*module_id) {
+                // Modules generated from `i18n:` catalogs have no file; their functions come
+                // straight from the registry.
+                if fusec::loader::is_i18n_catalog_virtual_path(&target.path) {
+                    alias_exports.insert(
+                        alias.clone(),
+                        target.exports.functions.iter().cloned().collect(),
+                    );
+                }
             }
         }
         if !alias_exports.is_empty() {
