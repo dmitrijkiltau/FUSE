@@ -320,6 +320,26 @@ app "t":
     assert_eq!(sema_messages(&dir, ok), Vec::<String>::new());
 }
 
+#[test]
+fn catalog_functions_accept_placeholders_by_name() {
+    let dir = project("named", |_| {});
+    let src = r#"
+import I18n from "std:i18n"
+import App from "i18n:app"
+
+app "t":
+  let l = I18n.default()
+  print(App.greeting(l, name = "Ann"))
+  print(App.inbox(count = 5, locale = l))
+  print(App.price(l, b = "B", a = "A"))
+  print(App.inbox(l, 1))
+"#;
+    std::fs::write(dir.join("main.fuse"), src).unwrap();
+    let expected = "Hello Ann!\n5 messages\nCosts $5 AB \"q\" <b>\n1 message\n";
+    assert_eq!(run("ast", &dir), expected);
+    assert_eq!(run("native", &dir), expected);
+}
+
 // ── substitution at run time ──────────────────────────────────────────────────
 
 const RUN: &str = r#"

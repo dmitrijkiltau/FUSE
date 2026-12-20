@@ -331,8 +331,9 @@ catalog layer after stage 1 is in use; this RFC proposes A.
    `unknown struct type` on native) because the call is parsed as a struct literal. This blocks
    stage 2 as written (`App.greeting(l, name = user)`). Plain function calls have no named
    arguments either (`greet("en", name = "x")` fails the same way), so this is a language gap, not
-   a module rule. Decided: stage 2 uses positional parameters (see "Decisions"); named arguments
-   on function calls need their own RFC and, when they land, work with the generated names.
+   a module rule. Decided: stage 2 uses positional parameters (see "Decisions"). Update: RFC 0021
+   added named arguments, and catalog functions accept their placeholders by name
+   (`App.greeting(l, name = user)`).
 3. Whether `Locale` should be usable as a route parameter, `query`, or `form` field type, validated
    against configured locales at the boundary.
 4. Cookie attributes for the language cookie (path, SameSite, expiry) belong to a general
@@ -376,7 +377,7 @@ Made when stage 2 was implemented (2026-12-20):
    lookup with a lint) was not built, so there is no second way to do it to deprecate later.
 10. **Parameters are positional**: `locale`, then `count` for a plural, then the other placeholders
     sorted by name. Reordering the words of a message does not change its signature. Named
-    arguments are not added by this RFC.
+    arguments are not added by this RFC (RFC 0021 later added them; catalog calls may use names).
 11. **A catalog module imports `std:i18n`** and uses its `Locale`; the generated function takes
     `I18n.Locale`. Keys are function names: identifiers that are not keywords (`delete` and `post`
     are taken) and not `i18n`, `I18n`, `locale`, `locale_tag`, `category`. Placeholder names follow

@@ -26,6 +26,17 @@ All notable changes to this project are documented in this file.
   language server completes `T.` members. `examples/notes-htmx/` is now English and German with a
   language switch.
 
+- Named arguments on function calls (RFC 0021): `add(1, b = 5)`, `rect(h = 5, w = 6)`,
+  `Lib.rect(w = 4)`, `p.scale(k = 2)`. Positional arguments come first; named ones fill the rest
+  in any order and defaults can be skipped. New diagnostics `FUSE_CALL_UNKNOWN_ARGUMENT`,
+  `FUSE_CALL_DUPLICATE_ARGUMENT`, `FUSE_CALL_POSITIONAL_AFTER_NAMED`; missing or extra arguments
+  are `FUSE_WRONG_ARITY`. Catalog functions take placeholders by name. Builtins stay positional.
+
+### Changed
+
+- `T(1, x = 2)` (a positional argument mixed with names on a type) is now an error instead of
+  silently dropping the positional argument.
+
 ### Fixed
 
 - JSON decoding (`json.decode`, JSON asset imports, request bodies) turned every non-ASCII byte of a

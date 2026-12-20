@@ -434,7 +434,15 @@ fn range_check(value: Int, min: Int = 0, max: Int = 100) -> Bool:
   return value >= min and value <= max
 
 range_check(value = 50, max = 80)
+range_check(50, max = 80)         # positional first, then named
+range_check(max = 80, value = 50) # named arguments in any order
 ```
+
+Positional arguments come first. A name must be a parameter of the function, each parameter can be
+given once, and a parameter without a default must be given. Arguments are evaluated in the order
+you write them. Named arguments work for functions, imported and module-qualified functions
+(`Lib.range_check(value = 1)`), and methods; builtins such as `print` take positional arguments
+only.
 
 Functions are module-scoped. Unqualified calls resolve in the current module first,
 then named imports.

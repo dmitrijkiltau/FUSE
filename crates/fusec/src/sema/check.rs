@@ -6,6 +6,7 @@ use crate::ast::{
     Block, CallArg, Capability, Expr, ExprKind, Item, Literal, Pattern, PatternKind, Program,
     RouteDecl, Stmt, StmtKind,
 };
+use crate::callbind::{CallArgSpec, CallBindError, ParamSpec, bind_call_args};
 use crate::diag::Diagnostics;
 use crate::frontend::html_shorthand::{CanonicalizationPhase, validate_named_args_for_phase};
 use crate::frontend::html_tag_builtin::should_use_html_tag_builtin;
@@ -44,6 +45,9 @@ const FUSE_INTERFACE_DYNAMIC_USE: &str = "FUSE_INTERFACE_DYNAMIC_USE";
 const FUSE_GENERIC_DUPLICATE_TYPE_PARAM: &str = "FUSE_GENERIC_DUPLICATE_TYPE_PARAM";
 const FUSE_GENERIC_CALL_TYPE_ARG: &str = "FUSE_GENERIC_CALL_TYPE_ARG";
 const FUSE_GENERIC_INFERENCE: &str = "FUSE_GENERIC_INFERENCE";
+const FUSE_CALL_UNKNOWN_ARGUMENT: &str = "FUSE_CALL_UNKNOWN_ARGUMENT";
+const FUSE_CALL_DUPLICATE_ARGUMENT: &str = "FUSE_CALL_DUPLICATE_ARGUMENT";
+const FUSE_CALL_POSITIONAL_AFTER_NAMED: &str = "FUSE_CALL_POSITIONAL_AFTER_NAMED";
 const FUSE_WHERE_UNKNOWN_INTERFACE: &str = "FUSE_WHERE_UNKNOWN_INTERFACE";
 const FUSE_WHERE_MULTI_CONSTRAINT: &str = "FUSE_WHERE_MULTI_CONSTRAINT";
 const FUSE_FORM_BODY_CONFLICT: &str = "FUSE_FORM_BODY_CONFLICT";
@@ -1940,13 +1944,9 @@ impl<'a> Checker<'a> {
                                 "html block form requires a function that returns Html",
                             );
                         }
-                        for arg in args {
-                            if arg.name.is_some() {
-                                self.diags.error(
-                                    arg.span,
-                                    "named arguments are not supported for function calls",
-                                );
-                            }
+                        if args.iter().any(|arg| arg.name.is_some()) {
+                            self.check_named_call_args(expr.span, &sig, args);
+                            return *sig.ret;
                         }
                         let provided = args.len();
                         let total = sig.params.len();
@@ -1990,6 +1990,16 @@ impl<'a> Checker<'a> {
                         // Builtins have no signature, but their arguments still
                         // need checking.
                         for arg in args {
+                            if let Some(name) = &arg.name {
+                                self.diags.error_with_code(
+                                    arg.span,
+                                    FUSE_CALL_UNKNOWN_ARGUMENT,
+                                    format!(
+                                        "unknown argument `{}`: builtins do not take named arguments",
+                                        name.name
+                                    ),
+                                );
+                            }
                             self.check_dynamic_value(&arg.value);
                         }
                         Ty::Unknown
@@ -2418,6 +2428,83 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Checks a call that names at least one argument against the callee's parameters:
+    /// positional arguments fill parameters in order, then named arguments fill the rest,
+    /// and every parameter without a default must end up filled exactly once.
+    fn check_named_call_args(&mut self, span: Span, sig: &FnSig, args: &[CallArg]) {
+        let (arg_to_param, errors) = bind_args_to_params(&sig.params, args);
+        let mut seen_named = false;
+        for arg in args {
+            if arg.name.is_some() {
+                seen_named = true;
+            } else if seen_named && !arg.is_block_sugar {
+                self.diags.error_with_code(
+                    arg.span,
+                    FUSE_CALL_POSITIONAL_AFTER_NAMED,
+                    "positional argument cannot follow a named argument",
+                );
+            }
+        }
+        let arg_span = |name: &str| {
+            args.iter()
+                .rev()
+                .find(|arg| arg.name.as_ref().is_some_and(|n| n.name == name))
+                .map(|arg| arg.span)
+                .unwrap_or(span)
+        };
+        for err in &errors {
+            match err {
+                CallBindError::UnknownArgument(name) => self.diags.error_with_code(
+                    arg_span(name),
+                    FUSE_CALL_UNKNOWN_ARGUMENT,
+                    format!("unknown argument `{name}`"),
+                ),
+                CallBindError::DuplicateArgument(name) => self.diags.error_with_code(
+                    arg_span(name),
+                    FUSE_CALL_DUPLICATE_ARGUMENT,
+                    format!("argument `{name}` is given more than once"),
+                ),
+                CallBindError::TooManyArguments => self.diags.error_with_code(
+                    span,
+                    "FUSE_WRONG_ARITY",
+                    format!(
+                        "expected at most {} arguments, got {}",
+                        sig.params.len(),
+                        args.len()
+                    ),
+                ),
+            }
+        }
+        if errors.is_empty() {
+            let mut filled = vec![false; sig.params.len()];
+            for idx in arg_to_param.iter().flatten() {
+                filled[*idx] = true;
+            }
+            for (param, filled) in sig.params.iter().zip(filled) {
+                if !filled && !param.has_default {
+                    self.diags.error_with_code(
+                        span,
+                        "FUSE_WRONG_ARITY",
+                        format!("missing argument `{}`", param.name),
+                    );
+                }
+            }
+        }
+        for (arg, param_idx) in args.iter().zip(arg_to_param) {
+            match param_idx.map(|idx| &sig.params[idx]) {
+                Some(param) => {
+                    let arg_ty = self.check_expr_expecting(&arg.value, Some(&param.ty));
+                    if !self.is_assignable(&arg_ty, &param.ty) {
+                        self.type_mismatch(arg.span, &param.ty, &arg_ty);
+                    }
+                }
+                None => {
+                    self.check_expr(&arg.value);
+                }
+            }
+        }
+    }
+
     fn instantiate_function_call_sig(
         &mut self,
         span: Span,
@@ -2439,9 +2526,14 @@ impl<'a> Checker<'a> {
 
         // A component's slot map mixes value types, so it takes no part in inference.
         let is_component = sig.params.iter().any(|param| param.name == "children");
+        let (arg_to_param, _) = bind_args_to_params(&sig.params, args);
         let arg_tys: Vec<Ty> = args
             .iter()
-            .zip(sig.params.iter().map(Some).chain(std::iter::repeat(None)))
+            .zip(
+                arg_to_param
+                    .iter()
+                    .map(|idx| idx.map(|idx| &sig.params[idx])),
+            )
             .map(|(arg, param)| {
                 let is_slot_map = is_component
                     && param.is_some_and(|param| param.name == "slot")
@@ -2470,8 +2562,10 @@ impl<'a> Checker<'a> {
                 bindings.insert(param.name.clone(), self.resolve_type_ref(ty_arg));
             }
         } else {
-            for (param, arg_ty) in sig.params.iter().zip(arg_tys.iter()) {
-                self.collect_type_param_inference(&param.ty, arg_ty, &mut bindings);
+            for (param_idx, arg_ty) in arg_to_param.iter().zip(arg_tys.iter()) {
+                if let Some(idx) = param_idx {
+                    self.collect_type_param_inference(&sig.params[*idx].ty, arg_ty, &mut bindings);
+                }
             }
             let mut missing = Vec::new();
             for param in &sig.type_params {
@@ -6544,4 +6638,27 @@ fn block_can_end_without_value(block: &Block) -> bool {
             .iter()
             .any(|(_, block)| block_can_end_without_value(block)),
     }
+}
+
+/// Maps each call argument to the parameter it fills (`None` when it fits no parameter).
+/// Without named arguments this pairs arguments with parameters by position.
+fn bind_args_to_params(
+    params: &[ParamSig],
+    args: &[CallArg],
+) -> (Vec<Option<usize>>, Vec<CallBindError>) {
+    let params: Vec<ParamSpec<'_>> = params
+        .iter()
+        .map(|param| ParamSpec {
+            name: &param.name,
+            has_default: param.has_default,
+        })
+        .collect();
+    let args: Vec<CallArgSpec<'_>> = args
+        .iter()
+        .map(|arg| CallArgSpec {
+            name: arg.name.as_ref().map(|name| name.name.as_str()),
+        })
+        .collect();
+    let (plan, errors) = bind_call_args(&params, &args);
+    (plan.arg_to_param, errors)
 }

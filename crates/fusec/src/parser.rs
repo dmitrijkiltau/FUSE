@@ -1759,7 +1759,9 @@ impl<'a> Parser<'a> {
                 let end = self.expect_punct(Punct::RParen);
                 let span = expr.span.merge(end);
                 self.validate_html_attr_call_syntax(&expr, &args);
-                let has_named = args.iter().any(|arg| arg.name.is_some());
+                // Only a call with nothing but named arguments can be a struct literal;
+                // whether it is one or a call to a function is decided by name resolution.
+                let has_named = !args.is_empty() && args.iter().all(|arg| arg.name.is_some());
                 let struct_name = if has_named && type_args.is_empty() {
                     self.struct_literal_name(&expr).filter(|name| {
                         !html_tags::is_html_tag(&name.name)

@@ -47,3 +47,4 @@ See `CONTRIBUTING.md` for criteria on when RFCs are required.
 - `0018-replace-lexer-rs.md` (`Implemented`)
 - `0019-result-constructors.md` (`Implemented`)
 - `0020-i18n-locales-and-message-catalogs.md` (`Implemented`)
+- `0021-named-call-arguments.md` (`Implemented`)

@@ -970,8 +970,8 @@ fn inbox_label(l: I18n.Locale, n: Int) -> String:
   identifiers and not keywords or the reserved names `i18n`, `I18n`, `locale`, `locale_tag`,
   `category` (`FUSE_I18N_SYNTAX`); for example `delete` and `post` are keywords.
 - Parameters: first `locale: Locale`; then `count: Int` for a plural message; then the other
-  placeholders as `String`, sorted by name (bytewise). Arguments are positional: named arguments on
-  function calls do not exist yet (`App.greeting(l, name = user)` is not valid FUSE).
+  placeholders as `String`, sorted by name (bytewise). Parameter names are the placeholder names (and
+  `count`, `locale`), so calls may use named arguments (RFC 0021): `App.greeting(l, name = user)`.
 - A message is a string or a plural object. In a string `${ident}` is a placeholder, `$$` is a
   literal `$`, and any other `$` is itself. An unterminated `${`, an invalid or reserved
   placeholder name, or a value that is neither string nor object is `FUSE_I18N_SYNTAX`.

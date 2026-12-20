@@ -1754,6 +1754,10 @@ impl Interpreter {
                 type_args,
                 ..
             } => {
+                let arg_names: Vec<Option<String>> = args
+                    .iter()
+                    .map(|arg| arg.name.as_ref().map(|name| name.name.clone()))
+                    .collect();
                 if let ExprKind::Ident(ident) = &callee.kind {
                     if self.should_use_html_tag_builtin(&ident.name)
                         || force_html_input_tag_call(&ident.name, args)
@@ -1774,12 +1778,12 @@ impl Interpreter {
                         arg_vals.push(self.eval_expr(&arg.value)?);
                     }
                     if let Some(value) = self.eval_module_member(base, &name.name)? {
-                        return self.eval_call(value, arg_vals);
+                        return self.eval_call_named(value, arg_vals, &arg_names);
                     }
                     if let ExprKind::Ident(ident) = &base.kind {
                         if self.enums.contains_key(&ident.name) {
                             let callee_val = self.eval_enum_member(&ident.name, &name.name)?;
-                            return self.eval_call(callee_val, arg_vals);
+                            return self.eval_call_named(callee_val, arg_vals, &arg_names);
                         }
                     }
                     let base_val = self.eval_expr(base)?.unboxed();
@@ -1812,14 +1816,14 @@ impl Interpreter {
                         return self.eval_builtin(&format!("query.{}", name.name), query_args);
                     }
                     let callee_val = self.eval_member(base_val, &name.name)?;
-                    return self.eval_call(callee_val, arg_vals);
+                    return self.eval_call_named(callee_val, arg_vals, &arg_names);
                 }
                 let callee_val = self.eval_expr(callee)?.unboxed();
                 let mut arg_vals = Vec::new();
                 for arg in args {
                     arg_vals.push(self.eval_expr(&arg.value)?);
                 }
-                self.eval_call(callee_val, arg_vals)
+                self.eval_call_named(callee_val, arg_vals, &arg_names)
             }
             ExprKind::Member { base, name } => {
                 if let Some(value) = self.eval_module_member(base, &name.name)? {
@@ -2092,6 +2096,25 @@ impl Interpreter {
 
     fn validate_html_tag_named_args(&self, args: &[crate::ast::CallArg]) -> Option<&'static str> {
         validate_named_args_for_phase(args, CanonicalizationPhase::Execution)
+    }
+
+    /// Calls `callee` with arguments evaluated in source order; `names[i]` is the parameter
+    /// that argument `i` is named for, if any.
+    fn eval_call_named(
+        &mut self,
+        callee: Value,
+        args: Vec<Value>,
+        names: &[Option<String>],
+    ) -> ExecResult<Value> {
+        if names.iter().all(Option::is_none) {
+            return self.eval_call(callee, args);
+        }
+        match callee.unboxed() {
+            Value::Function(func) => self.eval_function_named(&func, args, names),
+            _ => Err(ExecError::Runtime(
+                "named arguments are only supported for function calls".to_string(),
+            )),
+        }
     }
 
     fn eval_call(&mut self, callee: Value, args: Vec<Value>) -> ExecResult<Value> {
@@ -3597,6 +3620,15 @@ impl Interpreter {
     }
 
     fn eval_function(&mut self, func: &FunctionRef, args: Vec<Value>) -> ExecResult<Value> {
+        self.eval_function_named(func, args, &[])
+    }
+
+    fn eval_function_named(
+        &mut self,
+        func: &FunctionRef,
+        args: Vec<Value>,
+        names: &[Option<String>],
+    ) -> ExecResult<Value> {
         let decl = match self.function_decl(func) {
             Some(decl) => decl.clone(),
             None => {
@@ -3614,14 +3646,31 @@ impl Interpreter {
                 has_default: param.default.is_some(),
             })
             .collect();
-        let (plan, bind_errors) = bind_positional_args(&param_specs, args.len());
-        if !bind_errors.is_empty() {
-            return Err(ExecError::Runtime(format!(
-                "invalid call to {}: expected at most {} args, got {}",
-                func.name,
-                decl.params.len(),
-                args.len()
-            )));
+        let (plan, bind_errors) = if names.is_empty() {
+            bind_positional_args(&param_specs, args.len())
+        } else {
+            let arg_specs: Vec<CallArgSpec<'_>> = names
+                .iter()
+                .map(|name| CallArgSpec {
+                    name: name.as_deref(),
+                })
+                .collect();
+            bind_call_args(&param_specs, &arg_specs)
+        };
+        if let Some(err) = bind_errors.first() {
+            return Err(ExecError::Runtime(match err {
+                CallBindError::TooManyArguments => format!(
+                    "invalid call to {}: expected at most {} args, got {}",
+                    func.name,
+                    decl.params.len(),
+                    args.len()
+                ),
+                other => format!(
+                    "invalid call to {}: {}",
+                    func.name,
+                    self.format_named_call_bind_error(other)
+                ),
+            }));
         }
 
         let prev_module = self.current_module;
