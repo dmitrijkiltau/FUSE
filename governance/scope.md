@@ -129,15 +129,19 @@ Completed in `1.3.0`:
    universal `_` -> `-` attribute normalization and documented `hx_*` passthrough.
 3. Guide/spec expansion for server-rendered fragment patterns and HTMX-oriented service structure.
 
-Next priorities (post-`1.3.0`):
+Completed in `1.4.0`:
+
+1. Tooling surface (RFC 0015, 0017): `text`, `list`, `fs`, and `process` builtins and the `fs` capability.
+2. `Ok(expr)` / `Err(expr)` Result construction (RFC 0019).
+3. The compiler lexes with the FUSE lexer (RFC 0018); list/map/field update performance and native GC.
+
+Next priorities (post-`1.4.0`):
 
 1. Broaden component/UI ergonomics while keeping the static boundary model strict.
 2. Continue package/dependency workflow evolution for publishable multi-package repos.
 3. Refine LSP relevance and indexing UX beyond current latency/scalability gates.
 4. Expand DB/runtime ergonomics without crossing into full ORM territory.
 5. Strengthen release artifact integrity/provenance automation in CI.
-6. Tooling surface for `1.4.0` (RFC 0015): `text`, `list`, `fs`, and `process` builtins and the
-   `fs` capability.
 
 Likely future candidates (not committed MVP scope):
 

@@ -58,7 +58,7 @@ The runtime applies those contracts at boundaries instead of requiring repeated 
 
 ## Status
 
-FUSE `v1.3.x` is the current stable line. `v1.0.0` froze the additive `0.9.x` surface, and later
+FUSE `v1.4.x` is the current stable line. `v1.0.0` froze the additive `0.9.x` surface, and later
 `1.x` minor releases only add to it. Release notes are in `CHANGELOG.md`.
 
 Compatibility is defined by documented behavior in `spec/fls.md`, `spec/runtime.md`, `governance/scope.md`, and
