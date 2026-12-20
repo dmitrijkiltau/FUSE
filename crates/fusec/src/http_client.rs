@@ -757,6 +757,9 @@ fn build_tls_client_config() -> Result<Arc<ClientConfig>, String> {
             load_errors.join("; ")
         ));
     }
+    // `ring` stays the TLS backend: rustls deprecated its provider only because it lacks
+    // post-quantum key exchange, and `aws-lc-rs` would add a C toolchain to every build.
+    #[allow(deprecated)]
     let provider = rustls::crypto::ring::default_provider();
     let builder = ClientConfig::builder_with_provider(provider.into())
         .with_safe_default_protocol_versions()
