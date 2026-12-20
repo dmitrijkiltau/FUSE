@@ -23,14 +23,18 @@ All notable changes to this project are documented in this file.
   `_PLURAL_FORM`, `_SYNTAX`). Plurals use the CLDR table; substitution is literal; catalogs are
   compiled into the program (AOT reads no files). Parameters are positional (locale, `count`, then
   the other placeholders sorted by name). `fuse` caches treat catalog files as inputs, and the
-  language server completes `T.` members. `examples/notes-htmx/` is now English and German with a
-  language switch.
+  language server completes `T.` members, shows a message's signature and every locale's text
+  on hover, and jumps from a call to its key in the default-locale JSON file.
+  `examples/notes-htmx/` is now English and German with a language switch.
 
 - Named arguments on function calls (RFC 0021): `add(1, b = 5)`, `rect(h = 5, w = 6)`,
   `Lib.rect(w = 4)`, `p.scale(k = 2)`. Positional arguments come first; named ones fill the rest
   in any order and defaults can be skipped. New diagnostics `FUSE_CALL_UNKNOWN_ARGUMENT`,
   `FUSE_CALL_DUPLICATE_ARGUMENT`, `FUSE_CALL_POSITIONAL_AFTER_NAMED`; missing or extra arguments
   are `FUSE_WRONG_ARITY`. Catalog functions take placeholders by name. Builtins stay positional.
+  In the editor, signature help follows the argument name, completion offers `name = ` for the
+  parameters not yet given, and renaming a parameter renames the names at call sites.
+- Hover on `std:i18n` and `std:htmx` members shows their signature and a short description.
 
 ### Changed
 
@@ -39,6 +43,8 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Renaming a variable in the editor also renamed a named argument of the same name
+  (`rect(width = width)`).
 - JSON decoding (`json.decode`, JSON asset imports, request bodies) turned every non-ASCII byte of a
   string into a Latin-1 character (`"さん"` became `"ã\u0081\u0095ã\u0082\u0093"`), and rejected `\u`
   escapes of characters outside the BMP written as surrogate pairs. Strings now decode as UTF-8 and

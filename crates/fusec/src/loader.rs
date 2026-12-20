@@ -40,48 +40,62 @@ const FUSE_SYMBOL_DUPLICATE: &str = "FUSE_SYMBOL_DUPLICATE";
 const STD_HTMX_MODULE: &str = r#"
 requires network
 
+## True when the request was made by htmx (`HX-Request`).
 fn is_request() -> Bool:
   return (request.header("hx-request") ?? "") == "true"
 
+## True when the request comes from an `hx-boost` element (`HX-Boosted`).
 fn is_boosted() -> Bool:
   return (request.header("hx-boosted") ?? "") == "true"
 
+## Id of the target element (`HX-Target`), if any.
 fn target() -> String?:
   return request.header("hx-target")
 
+## Id of the element that triggered the request (`HX-Trigger`), if any.
 fn trigger_id() -> String?:
   return request.header("hx-trigger")
 
+## Name of the element that triggered the request (`HX-Trigger-Name`), if any.
 fn trigger_name() -> String?:
   return request.header("hx-trigger-name")
 
+## Browser URL when the request was made (`HX-Current-URL`), if any.
 fn current_url() -> String?:
   return request.header("hx-current-url")
 
+## Ask the browser to fire `event` after the response (`HX-Trigger`).
 fn trigger(event: String):
   response.header("HX-Trigger", event)
 
+## Like `trigger`, with a JSON `payload` as the event detail. An invalid payload is logged and ignored.
 fn trigger_with(event: String, payload: String):
   if json.is_valid(payload):
     response.header("HX-Trigger", "{\"${event}\": ${payload}}")
   else:
     log("warn", "Htmx.trigger_with: payload is not valid JSON; call has no effect")
 
+## Redirect the browser client-side (`HX-Redirect`).
 fn redirect(url: String):
   response.header("HX-Redirect", url)
 
+## Push `url` onto the browser history (`HX-Push-Url`).
 fn push_url(url: String):
   response.header("HX-Push-Url", url)
 
+## Replace the current browser URL (`HX-Replace-Url`).
 fn replace_url(url: String):
   response.header("HX-Replace-Url", url)
 
+## Make the browser reload the page (`HX-Refresh`).
 fn refresh():
   response.header("HX-Refresh", "true")
 
+## Swap into the element matching `selector` instead (`HX-Retarget`).
 fn retarget(selector: String):
   response.header("HX-Retarget", selector)
 
+## Override the swap mode of the response (`HX-Reswap`).
 fn reswap(mode: String):
   response.header("HX-Reswap", mode)
 "#;
@@ -266,6 +280,31 @@ pub struct ModuleRegistry {
     /// Files read for `i18n:` catalogs. They are not modules, but a change to one changes the
     /// generated module, so caches must treat them as inputs.
     pub i18n_inputs: Vec<PathBuf>,
+    /// What editors need to show a catalog function: its default-locale file and one entry per
+    /// key. Keyed by the catalog module's virtual path.
+    pub i18n_catalog_docs: HashMap<PathBuf, CatalogDocs>,
+    /// Source text of the built-in `std:` modules that are generated rather than read from a
+    /// file, keyed by virtual path. Editors index it to hover on their members.
+    pub virtual_sources: HashMap<PathBuf, String>,
+}
+
+/// The default-locale catalog file behind one `i18n:` module.
+#[derive(Clone, Debug, Default)]
+pub struct CatalogDocs {
+    pub file: PathBuf,
+    pub text: String,
+    pub keys: Vec<CatalogKeyDoc>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CatalogKeyDoc {
+    pub name: String,
+    /// The quoted key in `file`.
+    pub span: Span,
+    /// `fn name(locale: I18n.Locale, ...) -> String`
+    pub signature: String,
+    /// `(locale, message)` for every locale that defines the key.
+    pub messages: Vec<(String, String)>,
 }
 
 impl ModuleRegistry {
@@ -300,6 +339,8 @@ pub fn load_program_with_modules_and_deps(
         root,
         modules: loader.modules,
         i18n_inputs: loader.i18n_inputs,
+        i18n_catalog_docs: loader.i18n_catalog_docs,
+        virtual_sources: loader.virtual_sources,
     };
     crate::frontend::canonicalize::canonicalize_registry(&mut registry);
     (registry, loader.diags.into_vec())
@@ -324,6 +365,8 @@ pub fn load_program_with_modules_and_deps_and_overrides(
         root,
         modules: loader.modules,
         i18n_inputs: loader.i18n_inputs,
+        i18n_catalog_docs: loader.i18n_catalog_docs,
+        virtual_sources: loader.virtual_sources,
     };
     crate::frontend::canonicalize::canonicalize_registry(&mut registry);
     (registry, loader.diags.into_vec())
@@ -346,6 +389,8 @@ struct ModuleLoader {
     diags: Diagnostics,
     global_names: HashMap<String, (ModuleId, Span)>,
     i18n_inputs: Vec<PathBuf>,
+    i18n_catalog_docs: HashMap<PathBuf, CatalogDocs>,
+    virtual_sources: HashMap<PathBuf, String>,
     i18n_config: Option<(I18nConfig, bool)>,
 }
 
@@ -363,6 +408,8 @@ impl ModuleLoader {
             diags: Diagnostics::default(),
             global_names: HashMap::new(),
             i18n_inputs: Vec::new(),
+            i18n_catalog_docs: HashMap::new(),
+            virtual_sources: HashMap::new(),
             i18n_config: None,
         }
     }
@@ -392,6 +439,8 @@ impl ModuleLoader {
             diags: Diagnostics::default(),
             global_names: HashMap::new(),
             i18n_inputs: Vec::new(),
+            i18n_catalog_docs: HashMap::new(),
+            virtual_sources: HashMap::new(),
             i18n_config: None,
         }
     }
@@ -453,6 +502,9 @@ impl ModuleLoader {
                 }
             }
         };
+        if is_std_htmx_virtual_path(&key) || is_std_i18n_virtual_path(&key) {
+            self.virtual_sources.insert(key.clone(), src.clone());
+        }
         let (program, mut diags) = parse_source(&src);
         for diag in &mut diags {
             diag.path = Some(key.clone());
@@ -1116,20 +1168,56 @@ impl ModuleLoader {
                 Some((_, path, text)) => (path.clone(), text.as_str()),
                 None => (importer_path.to_path_buf(), ""),
             };
+            let spans = i18n_catalog::key_spans(text);
             let at = problem
                 .key
                 .as_deref()
-                .and_then(|key| {
-                    text.find(&format!("\"{key}\""))
-                        .map(|at| (at, key.len() + 2))
-                })
-                .map(|(at, len)| Span::new(at, at + len))
+                .and_then(|key| spans.get(key))
+                .map(|(start, end)| Span::new(*start, *end))
                 .unwrap_or_default();
             self.diags
                 .error_at_path_with_code(path, at, problem.code, problem.message);
         }
         if failed {
             parsed.retain(|(locale, _)| *locale == config.default);
+        }
+        if let Some((_, file, text)) = texts
+            .iter()
+            .find(|(locale, _, _)| *locale == config.default)
+        {
+            let spans = i18n_catalog::key_spans(text);
+            let default = parsed
+                .iter()
+                .find(|(locale, _)| *locale == config.default)
+                .map(|(_, messages)| messages);
+            let keys = default
+                .into_iter()
+                .flatten()
+                .map(|(name, message)| CatalogKeyDoc {
+                    name: name.clone(),
+                    span: spans
+                        .get(name)
+                        .map(|(start, end)| Span::new(*start, *end))
+                        .unwrap_or_default(),
+                    signature: i18n_catalog::signature(name, message),
+                    messages: parsed
+                        .iter()
+                        .filter_map(|(locale, messages)| {
+                            messages
+                                .get(name)
+                                .map(|found| (locale.clone(), i18n_catalog::preview(found)))
+                        })
+                        .collect(),
+                })
+                .collect();
+            self.i18n_catalog_docs.insert(
+                i18n_catalog_virtual_path(catalog),
+                CatalogDocs {
+                    file: file.clone(),
+                    text: text.clone(),
+                    keys,
+                },
+            );
         }
         i18n_catalog::module_source(&config, &parsed)
     }

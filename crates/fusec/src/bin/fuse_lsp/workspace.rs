@@ -1374,6 +1374,18 @@ pub(crate) struct WorkspaceIndex {
     /// Depth 0 = directly imported, depth 1 = imported by a direct import, etc.
     /// Clamped at 7. Derived from `imported_module_uris`; not persisted.
     pub(crate) transitive_import_depth: HashMap<String, HashMap<String, u8>>,
+    /// `name = value` arguments whose callee resolved to a definition (RFC 0021).
+    pub(crate) named_args: Vec<WorkspaceNamedArg>,
+    /// Function parameter (global def id) to the function that declares it.
+    pub(crate) param_owners: HashMap<usize, usize>,
+}
+
+/// A named argument at a call site, with the definition of the function it calls.
+pub(crate) struct WorkspaceNamedArg {
+    pub(crate) uri: String,
+    pub(crate) name: String,
+    pub(crate) span: Span,
+    pub(crate) callee: usize,
 }
 
 pub(crate) struct WorkspaceFile {
@@ -1499,6 +1511,22 @@ impl WorkspaceIndex {
                     .entry(reference.uri.clone())
                     .or_default()
                     .push(reference.span);
+            }
+        }
+        // A parameter is also written as `name = value` at call sites.
+        if let (Some(def), Some(owner)) =
+            (self.def_for_target(def_id), self.param_owners.get(&def_id))
+        {
+            if def.def.kind == SymbolKind::Param {
+                let callees = self.related_targets_for_def(*owner);
+                for site in &self.named_args {
+                    if site.name == def.def.name && callees.contains(&site.callee) {
+                        spans_by_uri
+                            .entry(site.uri.clone())
+                            .or_default()
+                            .push(site.span);
+                    }
+                }
             }
         }
         let mut edits_by_uri = HashMap::new();
@@ -2353,7 +2381,30 @@ fn serialize_workspace_index(index: &WorkspaceIndex) -> Option<String> {
     }
 
     let mut root = BTreeMap::new();
-    root.insert("v".to_string(), JsonValue::Number(2.0));
+    root.insert("v".to_string(), JsonValue::Number(3.0));
+    root.insert(
+        "named_args".to_string(),
+        JsonValue::Array(
+            index
+                .named_args
+                .iter()
+                .map(|site| {
+                    let mut m = BTreeMap::new();
+                    m.insert("uri".to_string(), JsonValue::String(site.uri.clone()));
+                    m.insert("name".to_string(), JsonValue::String(site.name.clone()));
+                    m.insert("s".to_string(), JsonValue::Number(site.span.start as f64));
+                    m.insert("e".to_string(), JsonValue::Number(site.span.end as f64));
+                    m.insert("callee".to_string(), JsonValue::Number(site.callee as f64));
+                    JsonValue::Object(m)
+                })
+                .collect(),
+        ),
+    );
+    let mut owners_obj = BTreeMap::new();
+    for (param, owner) in &index.param_owners {
+        owners_obj.insert(format!("{param}"), JsonValue::Number(*owner as f64));
+    }
+    root.insert("param_owners".to_string(), JsonValue::Object(owners_obj));
     root.insert("files".to_string(), JsonValue::Array(files_json));
     root.insert("defs".to_string(), JsonValue::Array(global_defs_json));
     root.insert("refs".to_string(), JsonValue::Array(global_refs_json));
@@ -2379,7 +2430,7 @@ fn deserialize_workspace_index(json: &str) -> Option<WorkspaceIndex> {
         return None;
     };
     match root.get("v") {
-        Some(JsonValue::Number(v)) if *v as u32 == 2 => {}
+        Some(JsonValue::Number(v)) if *v as u32 == 3 => {}
         _ => return None,
     }
 
@@ -2549,6 +2600,7 @@ fn deserialize_workspace_index(json: &str) -> Option<WorkspaceIndex> {
                 refs,
                 calls,
                 qualified_calls: qcalls,
+                ..Index::default()
             },
             def_map,
             qualified_refs,
@@ -2788,6 +2840,42 @@ fn deserialize_workspace_index(json: &str) -> Option<WorkspaceIndex> {
         _ => HashMap::new(),
     };
 
+    let named_args: Vec<WorkspaceNamedArg> = match root.get("named_args") {
+        Some(JsonValue::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| {
+                let JsonValue::Object(m) = v else {
+                    return None;
+                };
+                let number = |key: &str| match m.get(key) {
+                    Some(JsonValue::Number(n)) => Some(*n as usize),
+                    _ => None,
+                };
+                let text = |key: &str| match m.get(key) {
+                    Some(JsonValue::String(s)) => Some(s.clone()),
+                    _ => None,
+                };
+                Some(WorkspaceNamedArg {
+                    uri: text("uri")?,
+                    name: text("name")?,
+                    span: fusec::span::Span::new(number("s")?, number("e")?),
+                    callee: number("callee")?,
+                })
+            })
+            .collect(),
+        _ => return None,
+    };
+    let param_owners: HashMap<usize, usize> = match root.get("param_owners") {
+        Some(JsonValue::Object(obj)) => obj
+            .iter()
+            .filter_map(|(param, owner)| match (param.parse().ok(), owner) {
+                (Some(param), JsonValue::Number(owner)) => Some((param, *owner as usize)),
+                _ => None,
+            })
+            .collect(),
+        _ => return None,
+    };
+
     Some(WorkspaceIndex {
         files,
         file_by_uri,
@@ -2800,7 +2888,65 @@ fn deserialize_workspace_index(json: &str) -> Option<WorkspaceIndex> {
         import_path_targets,
         transitive_import_depth: compute_transitive_import_depth(&imported_module_uris),
         imported_module_uris,
+        named_args,
+        param_owners,
     })
+}
+
+/// URI scheme of indexed text that has no file on disk (generated `std:` modules).
+pub(crate) const VIRTUAL_URI_SCHEME: &str = "fuse-std";
+
+pub(crate) fn is_virtual_uri(uri: &str) -> bool {
+    uri.starts_with("fuse-std:")
+}
+
+/// Resolves each file's named-argument sites and parameter owners to global definition ids.
+fn collect_named_arg_data(
+    files: &[WorkspaceFile],
+    refs: &[WorkspaceRef],
+    defs: &[WorkspaceDef],
+) -> (Vec<WorkspaceNamedArg>, HashMap<usize, usize>) {
+    let mut targets: HashMap<(&str, usize, usize), usize> = HashMap::new();
+    for reference in refs {
+        targets
+            .entry((
+                reference.uri.as_str(),
+                reference.span.start,
+                reference.span.end,
+            ))
+            .or_insert(reference.target);
+    }
+    let mut named_args = Vec::new();
+    let mut param_owners = HashMap::new();
+    for file in files {
+        for site in &file.index.named_args {
+            let key = (file.uri.as_str(), site.callee.start, site.callee.end);
+            if let Some(callee) = targets.get(&key) {
+                named_args.push(WorkspaceNamedArg {
+                    uri: file.uri.clone(),
+                    name: site.name.clone(),
+                    span: site.span,
+                    callee: *callee,
+                });
+            }
+        }
+        for (param, fn_name_span) in &file.index.param_owners {
+            let owner = file
+                .index
+                .defs
+                .iter()
+                .position(|def| def.kind == SymbolKind::Function && def.span == *fn_name_span);
+            let (Some(owner), Some(param)) = (owner, file.def_map.get(*param)) else {
+                continue;
+            };
+            if let Some(owner) = file.def_map.get(owner) {
+                if defs.get(*owner).is_some() {
+                    param_owners.insert(*param, *owner);
+                }
+            }
+        }
+    }
+    (named_args, param_owners)
 }
 
 fn build_workspace_from_registry(
@@ -2842,6 +2988,96 @@ fn build_workspace_from_registry(
             qualified_refs: Vec::new(),
         });
         file_by_uri.insert(uri.clone(), file_idx);
+        module_to_file.insert(id, file_idx);
+    }
+
+    // An `i18n:` module has no source file; its functions are the keys of the default-locale
+    // catalog, so that file stands in for it.
+    let mut catalog_modules: Vec<(usize, &fusec::loader::ModuleUnit)> = registry
+        .modules
+        .iter()
+        .filter(|(_, unit)| fusec::loader::is_i18n_catalog_virtual_path(&unit.path))
+        .map(|(id, unit)| (*id, unit))
+        .collect();
+    catalog_modules.sort_by_key(|(id, _)| *id);
+    for (id, unit) in catalog_modules {
+        let Some(docs) = registry.i18n_catalog_docs.get(&unit.path) else {
+            continue;
+        };
+        let uri = path_to_uri(&docs.file);
+        if file_by_uri.contains_key(&uri) {
+            continue;
+        }
+        let defs: Vec<SymbolDef> = docs
+            .keys
+            .iter()
+            .map(|key| {
+                let mut doc = String::new();
+                for (locale, message) in &key.messages {
+                    doc.push_str(&format!("- `{locale}`: {message}\n"));
+                }
+                SymbolDef {
+                    name: key.name.clone(),
+                    span: key.span,
+                    kind: SymbolKind::Function,
+                    detail: key.signature.clone(),
+                    doc: Some(doc),
+                    container: None,
+                    deprecated: false,
+                }
+            })
+            .collect();
+        let def_map = vec![0; defs.len()];
+        let file_idx = files.len();
+        files.push(WorkspaceFile {
+            uri: uri.clone(),
+            text: docs.text.clone(),
+            index: Index {
+                defs,
+                refs: Vec::new(),
+                calls: Vec::new(),
+                qualified_calls: Vec::new(),
+                ..Index::default()
+            },
+            def_map,
+            qualified_refs: Vec::new(),
+        });
+        file_by_uri.insert(uri, file_idx);
+        module_to_file.insert(id, file_idx);
+    }
+
+    // `std:htmx` and `std:i18n` are generated from source held in the registry. Indexing that
+    // source lets hover and completion see their members; the URI has no file behind it, so
+    // navigation features skip it (`is_virtual_uri`).
+    let mut std_modules: Vec<(usize, &fusec::loader::ModuleUnit, &String)> = registry
+        .modules
+        .iter()
+        .filter_map(|(id, unit)| {
+            registry
+                .virtual_sources
+                .get(&unit.path)
+                .map(|text| (*id, unit, text))
+        })
+        .collect();
+    std_modules.sort_by_key(|(id, _, _)| *id);
+    for (id, unit, text) in std_modules {
+        let name = unit.path.to_string_lossy();
+        let name = name.trim_start_matches('<').trim_end_matches('>');
+        let uri = format!("{VIRTUAL_URI_SCHEME}:///{}", name.replace(':', "/"));
+        if file_by_uri.contains_key(&uri) {
+            continue;
+        }
+        let index = build_index_with_program(text, &unit.program);
+        let def_map = vec![0; index.defs.len()];
+        let file_idx = files.len();
+        files.push(WorkspaceFile {
+            uri: uri.clone(),
+            text: text.clone(),
+            index,
+            def_map,
+            qualified_refs: Vec::new(),
+        });
+        file_by_uri.insert(uri, file_idx);
         module_to_file.insert(id, file_idx);
     }
 
@@ -3115,6 +3351,8 @@ fn build_workspace_from_registry(
         is_callable_def_kind(from.def.kind) && is_callable_def_kind(to.def.kind)
     });
 
+    let (named_args, param_owners) = collect_named_arg_data(&files, &refs, &defs);
+
     Some(WorkspaceIndex {
         files,
         file_by_uri,
@@ -3127,6 +3365,8 @@ fn build_workspace_from_registry(
         import_path_targets,
         transitive_import_depth: compute_transitive_import_depth(&imported_module_uris),
         imported_module_uris,
+        named_args,
+        param_owners,
     })
 }
 

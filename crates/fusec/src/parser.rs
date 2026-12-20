@@ -2688,9 +2688,19 @@ impl<'a> Parser<'a> {
 
 /// Rebuilds the callee of `Name(...)` or `Module.Name(...)` from a struct literal name.
 pub(crate) fn dotted_callee(name: &Ident) -> Expr {
-    let mut parts = name.name.split('.').map(|part| Ident {
-        name: part.to_string(),
-        span: name.span,
+    // Each segment gets its own span (`Lib.rect` is written without spaces), so editors can tell
+    // the module from the function.
+    let mut offset = name.span.start;
+    let mut parts = name.name.split('.').map(|part| {
+        let start = offset;
+        offset += part.len() + 1;
+        Ident {
+            name: part.to_string(),
+            span: Span {
+                start,
+                end: (start + part.len()).min(name.span.end),
+            },
+        }
     });
     let first = parts.next().unwrap_or_else(|| name.clone());
     let mut callee = Expr {

@@ -403,3 +403,29 @@ app "s":
         assert_eq!(good.body, r#""de-AT""#, "{backend}");
     }
 }
+
+#[test]
+fn locale_is_not_a_route_parameter_type() {
+    let dir = project("route_param", GOOD_CONFIG);
+    let src = r#"
+requires network
+
+import I18n from "std:i18n"
+
+service Demo at "/":
+  get "/l/{loc: I18n.Locale}" -> String:
+    return I18n.tag(loc)
+
+app "t":
+  serve(3000)
+"#;
+    let (registry, diags) = load_diags(&dir, src);
+    assert!(diags.is_empty(), "{diags:?}");
+    let (_analysis, sema_diags) = sema::analyze_registry(&registry);
+    assert!(
+        sema_diags.iter().any(|d| d
+            .message
+            .contains("unsupported route param type I18n.Locale")),
+        "{sema_diags:?}"
+    );
+}

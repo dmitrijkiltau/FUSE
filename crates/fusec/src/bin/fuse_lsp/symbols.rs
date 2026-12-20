@@ -8,11 +8,23 @@ use fusec::ast::{
 use fusec::loader::{ImportPathKind, classify_import_path};
 use fusec::span::Span;
 
+#[derive(Default)]
 pub(crate) struct Index {
     pub(crate) defs: Vec<SymbolDef>,
     pub(crate) refs: Vec<SymbolRef>,
     pub(crate) calls: Vec<CallRef>,
     pub(crate) qualified_calls: Vec<QualifiedCallRef>,
+    /// `name = value` arguments of calls (RFC 0021), for renaming parameters.
+    pub(crate) named_args: Vec<NamedArgSite>,
+    /// Each function parameter (local def id) with the span of its function's name.
+    pub(crate) param_owners: Vec<(usize, Span)>,
+}
+
+/// A named argument at a call site: where its name is written and where the callee's name is.
+pub(crate) struct NamedArgSite {
+    pub(crate) callee: Span,
+    pub(crate) name: String,
+    pub(crate) span: Span,
 }
 
 impl Index {
@@ -572,6 +584,8 @@ pub(crate) struct IndexBuilder<'a> {
     refs: Vec<SymbolRef>,
     calls: Vec<CallRef>,
     qualified_calls: Vec<QualifiedCallRef>,
+    named_args: Vec<NamedArgSite>,
+    param_owners: Vec<(usize, Span)>,
     scopes: Vec<HashMap<String, usize>>,
     globals: HashMap<String, usize>,
     app_defs: HashMap<String, usize>,
@@ -594,6 +608,8 @@ impl<'a> IndexBuilder<'a> {
             refs: Vec::new(),
             calls: Vec::new(),
             qualified_calls: Vec::new(),
+            named_args: Vec::new(),
+            param_owners: Vec::new(),
             scopes: Vec::new(),
             globals: HashMap::new(),
             app_defs: HashMap::new(),
@@ -614,6 +630,8 @@ impl<'a> IndexBuilder<'a> {
             refs: self.refs,
             calls: self.calls,
             qualified_calls: self.qualified_calls,
+            named_args: self.named_args,
+            param_owners: self.param_owners,
         }
     }
 
@@ -973,6 +991,7 @@ impl<'a> IndexBuilder<'a> {
                 container.clone(),
             );
             self.insert_local(&param.name.name, def_id);
+            self.param_owners.push((def_id, decl.name.span));
             self.visit_type_ref(&param.ty);
             if let Some(expr) = &param.default {
                 self.visit_expr(expr);
@@ -1183,11 +1202,22 @@ impl<'a> IndexBuilder<'a> {
             } => {
                 self.record_call(callee);
                 self.visit_expr(callee);
+                let callee_name_span = match &callee.kind {
+                    ExprKind::Ident(ident) => Some(ident.span),
+                    ExprKind::Member { name, .. } | ExprKind::OptionalMember { name, .. } => {
+                        Some(name.span)
+                    }
+                    _ => None,
+                };
                 for arg in args {
-                    if let Some(name) = &arg.name {
-                        if let Some(def_id) = self.resolve_value(&name.name) {
-                            self.add_ref(name.span, def_id);
-                        }
+                    // The name of a named argument belongs to the callee's parameter, not to
+                    // a variable that happens to be called the same.
+                    if let (Some(name), Some(callee)) = (&arg.name, callee_name_span) {
+                        self.named_args.push(NamedArgSite {
+                            callee,
+                            name: name.name.clone(),
+                            span: name.span,
+                        });
                     }
                     self.visit_expr(&arg.value);
                 }

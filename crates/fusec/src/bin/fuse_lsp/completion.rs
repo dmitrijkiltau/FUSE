@@ -70,6 +70,59 @@ struct CallContext {
     span: Span,
     target: SignatureTarget,
     active_arg: usize,
+    args: Vec<ArgInfo>,
+}
+
+/// One argument of a call as written: its name (`name = value`), where it is, and whether its
+/// value is a bare identifier (what an argument looks like while it is being typed).
+#[derive(Clone)]
+struct ArgInfo {
+    name: Option<String>,
+    span: Span,
+    value_is_ident: bool,
+}
+
+impl CallContext {
+    /// Name of the argument the cursor is in, when that argument is written `name = value`.
+    fn active_name(&self, cursor: usize) -> Option<&str> {
+        self.args
+            .iter()
+            .find(|arg| arg.span.start <= cursor && cursor <= arg.span.end)
+            .and_then(|arg| arg.name.as_deref())
+    }
+}
+
+fn call_args_info(args: &[CallArg]) -> Vec<ArgInfo> {
+    args.iter()
+        .map(|arg| ArgInfo {
+            name: arg.name.as_ref().map(|name| name.name.clone()),
+            span: arg.span,
+            value_is_ident: matches!(arg.value.kind, ExprKind::Ident(_)),
+        })
+        .collect()
+}
+
+/// A call with only named arguments is parsed as a struct literal until canonicalization
+/// resolves the name, so editors see it as one. Treat it as a call to the named function.
+fn struct_lit_call_target(name: &fusec::ast::Ident) -> SignatureTarget {
+    match name.name.rsplit_once('.') {
+        Some((base, item)) if !base.contains('.') => SignatureTarget::Member {
+            base: Some(base.to_string()),
+            base_span: Some(Span {
+                start: name.span.start,
+                end: name.span.start + base.len(),
+            }),
+            name: item.to_string(),
+            span: Span {
+                start: name.span.end.saturating_sub(item.len()),
+                end: name.span.end,
+            },
+        },
+        _ => SignatureTarget::Ident {
+            name: name.name.clone(),
+            span: name.span,
+        },
+    }
 }
 
 struct RankedSignature {
@@ -99,37 +152,48 @@ pub(crate) fn handle_signature_help(
     let offsets = line_offsets(&text);
     let cursor = line_col_to_offset(&text, &offsets, line, character);
     let (program, _parse_diags) = parse_source(&text);
-    let Some(call) = find_call_context(&program, cursor) else {
-        return JsonValue::Null;
-    };
-
+    let calls = find_call_contexts(&program, cursor);
     let index = build_workspace_index_cached(state, &uri);
-    let mut signatures = interface_signature_candidates_for_target(
-        index,
-        &uri,
-        &text,
-        &program,
-        cursor,
-        &call.target,
-    );
-    let fallback = signature_candidates_for_target(index, &uri, &offsets, &call.target);
-    for signature in fallback {
-        if signatures
-            .iter()
-            .any(|existing| existing.label == signature.label)
-        {
+    // A struct literal inside a call is also a candidate (it may be a call written with names
+    // only), so keep going outwards until some call has a signature.
+    for call in &calls {
+        let mut signatures = interface_signature_candidates_for_target(
+            index,
+            &uri,
+            &text,
+            &program,
+            cursor,
+            &call.target,
+        );
+        let fallback = signature_candidates_for_target(index, &uri, &offsets, &call.target);
+        for signature in fallback {
+            if signatures
+                .iter()
+                .any(|existing| existing.label == signature.label)
+            {
+                continue;
+            }
+            signatures.push(signature);
+        }
+        if signatures.is_empty() {
             continue;
         }
-        signatures.push(signature);
+        signatures.truncate(4);
+        return signature_help_json(&signatures, call.active_arg, call.active_name(cursor));
     }
-    if signatures.is_empty() {
-        return JsonValue::Null;
-    }
-    signatures.truncate(4);
-    signature_help_json(&signatures, call.active_arg)
+    JsonValue::Null
 }
 
-fn signature_help_json(signatures: &[SignatureInfo], active_arg: usize) -> JsonValue {
+/// Name part of a parameter label such as `count: Int` or `d: Int = 1`.
+fn signature_param_name(label: &str) -> &str {
+    label.split(':').next().unwrap_or(label).trim()
+}
+
+fn signature_help_json(
+    signatures: &[SignatureInfo],
+    active_arg: usize,
+    active_name: Option<&str>,
+) -> JsonValue {
     let signatures_json = signatures
         .iter()
         .map(|signature| {
@@ -160,10 +224,16 @@ fn signature_help_json(signatures: &[SignatureInfo], active_arg: usize) -> JsonV
 
     let active_signature = 0usize;
     let selected = &signatures[active_signature];
+    let by_name = active_name.and_then(|name| {
+        selected
+            .params
+            .iter()
+            .position(|label| signature_param_name(label) == name)
+    });
     let active_param = if selected.params.is_empty() {
         0usize
     } else {
-        active_arg.min(selected.params.len().saturating_sub(1))
+        by_name.unwrap_or_else(|| active_arg.min(selected.params.len().saturating_sub(1)))
     };
 
     let mut out = BTreeMap::new();
@@ -1387,15 +1457,17 @@ fn impl_decl_for_stub_completion(program: &Program, cursor: usize) -> Option<&Im
     best.map(|(decl, _)| decl)
 }
 
-fn find_call_context(program: &Program, cursor: usize) -> Option<CallContext> {
-    let mut best = None;
+/// Every call around the cursor, innermost first.
+fn find_call_contexts(program: &Program, cursor: usize) -> Vec<CallContext> {
+    let mut all = Vec::new();
     for item in &program.items {
-        collect_call_context_item(item, cursor, &mut best);
+        collect_call_context_item(item, cursor, &mut all);
     }
-    best
+    all.sort_by(compare_call_contexts);
+    all
 }
 
-fn collect_call_context_item(item: &Item, cursor: usize, best: &mut Option<CallContext>) {
+fn collect_call_context_item(item: &Item, cursor: usize, best: &mut Vec<CallContext>) {
     match item {
         Item::Import(_) => {}
         Item::Type(decl) => {
@@ -1451,7 +1523,7 @@ fn collect_call_context_item(item: &Item, cursor: usize, best: &mut Option<CallC
     }
 }
 
-fn collect_call_context_block(block: &Block, cursor: usize, best: &mut Option<CallContext>) {
+fn collect_call_context_block(block: &Block, cursor: usize, best: &mut Vec<CallContext>) {
     if !span_contains(block.span, cursor) {
         return;
     }
@@ -1460,7 +1532,7 @@ fn collect_call_context_block(block: &Block, cursor: usize, best: &mut Option<Ca
     }
 }
 
-fn collect_call_context_stmt(stmt: &Stmt, cursor: usize, best: &mut Option<CallContext>) {
+fn collect_call_context_stmt(stmt: &Stmt, cursor: usize, best: &mut Vec<CallContext>) {
     if !span_contains(stmt.span, cursor) {
         return;
     }
@@ -1516,7 +1588,7 @@ fn collect_call_context_stmt(stmt: &Stmt, cursor: usize, best: &mut Option<CallC
     }
 }
 
-fn collect_call_context_expr(expr: &Expr, cursor: usize, best: &mut Option<CallContext>) {
+fn collect_call_context_expr(expr: &Expr, cursor: usize, best: &mut Vec<CallContext>) {
     if !span_contains(expr.span, cursor) {
         return;
     }
@@ -1542,7 +1614,16 @@ fn collect_call_context_expr(expr: &Expr, cursor: usize, best: &mut Option<CallC
             collect_call_context_expr(base, cursor, best);
             collect_call_context_expr(index, cursor, best);
         }
-        ExprKind::StructLit { fields, .. } => {
+        ExprKind::StructLit { name, fields } => {
+            let args = fields
+                .iter()
+                .map(|field| ArgInfo {
+                    name: Some(field.name.name.clone()),
+                    span: field.span,
+                    value_is_ident: false,
+                })
+                .collect();
+            consider_call_target(best, expr.span, struct_lit_call_target(name), args, cursor);
             for field in fields {
                 collect_call_context_expr(&field.value, cursor, best);
             }
@@ -1610,7 +1691,7 @@ fn collect_call_context_expr(expr: &Expr, cursor: usize, best: &mut Option<CallC
     }
 }
 
-fn collect_call_context_type_ref(ty: &TypeRef, cursor: usize, best: &mut Option<CallContext>) {
+fn collect_call_context_type_ref(ty: &TypeRef, cursor: usize, best: &mut Vec<CallContext>) {
     if !span_contains(ty.span, cursor) {
         return;
     }
@@ -1637,7 +1718,7 @@ fn collect_call_context_type_ref(ty: &TypeRef, cursor: usize, best: &mut Option<
 }
 
 fn consider_call_context(
-    best: &mut Option<CallContext>,
+    best: &mut Vec<CallContext>,
     span: Span,
     callee: &Expr,
     args: &[CallArg],
@@ -1664,43 +1745,46 @@ fn consider_call_context(
         }
         _ => SignatureTarget::Other { span: callee.span },
     };
-    let candidate = CallContext {
-        span,
-        target,
-        active_arg: call_active_argument(args, cursor),
-    };
-    let span_len = candidate.span.end.saturating_sub(candidate.span.start);
-    let replace = best.as_ref().map_or(true, |current| {
-        let current_len = current.span.end.saturating_sub(current.span.start);
-        if span_len != current_len {
-            return span_len < current_len;
-        }
-
-        let candidate_rank = signature_target_rank(&candidate.target);
-        let current_rank = signature_target_rank(&current.target);
-        if candidate_rank != current_rank {
-            return candidate_rank < current_rank;
-        }
-
-        let candidate_target_len = signature_target_span(&candidate.target)
-            .end
-            .saturating_sub(signature_target_span(&candidate.target).start);
-        let current_target_len = signature_target_span(&current.target)
-            .end
-            .saturating_sub(signature_target_span(&current.target).start);
-        if candidate_target_len != current_target_len {
-            return candidate_target_len < current_target_len;
-        }
-
-        signature_target_name(&candidate.target).to_lowercase()
-            < signature_target_name(&current.target).to_lowercase()
-    });
-    if replace {
-        *best = Some(candidate);
-    }
+    consider_call_target(best, span, target, call_args_info(args), cursor);
 }
 
-fn call_active_argument(args: &[CallArg], cursor: usize) -> usize {
+fn consider_call_target(
+    best: &mut Vec<CallContext>,
+    span: Span,
+    target: SignatureTarget,
+    args: Vec<ArgInfo>,
+    cursor: usize,
+) {
+    best.push(CallContext {
+        span,
+        target,
+        active_arg: call_active_argument(&args, cursor),
+        args,
+    });
+}
+
+/// Orders call contexts so the most specific one comes first: the smallest call, then the
+/// simpler target, then the shorter and alphabetically earlier name.
+fn compare_call_contexts(candidate: &CallContext, current: &CallContext) -> std::cmp::Ordering {
+    let span_len = |ctx: &CallContext| ctx.span.end.saturating_sub(ctx.span.start);
+    let target_len = |ctx: &CallContext| {
+        let span = signature_target_span(&ctx.target);
+        span.end.saturating_sub(span.start)
+    };
+    span_len(candidate)
+        .cmp(&span_len(current))
+        .then_with(|| {
+            signature_target_rank(&candidate.target).cmp(&signature_target_rank(&current.target))
+        })
+        .then_with(|| target_len(candidate).cmp(&target_len(current)))
+        .then_with(|| {
+            signature_target_name(&candidate.target)
+                .to_lowercase()
+                .cmp(&signature_target_name(&current.target).to_lowercase())
+        })
+}
+
+fn call_active_argument(args: &[ArgInfo], cursor: usize) -> usize {
     if args.is_empty() {
         return 0;
     }
@@ -1804,6 +1888,23 @@ pub(crate) fn handle_completion(
                     0,
                 );
             }
+        }
+    }
+
+    // Inside a call's argument list, offer `name = ` for the parameters not yet given.
+    if member_base.is_none() {
+        for (name, detail) in
+            named_argument_candidates(index, &uri, &text, &program, &offsets, offset, prefix_start)
+        {
+            upsert_completion_candidate_with_insert(
+                &mut candidates,
+                &format!("{name} ="),
+                5,
+                Some(detail),
+                Some(format!("{name} = ")),
+                0,
+                0,
+            );
         }
     }
 
@@ -2012,6 +2113,77 @@ pub(crate) fn handle_completion(
         })
         .collect();
     completion_list_json(items)
+}
+
+/// Parameters that a call may still name at the cursor, as `(name, "name: Type")`. Only calls
+/// that resolve to a function written in FUSE qualify: builtins take positional arguments only.
+fn named_argument_candidates(
+    index: Option<&WorkspaceIndex>,
+    uri: &str,
+    text: &str,
+    program: &Program,
+    offsets: &[usize],
+    offset: usize,
+    prefix_start: usize,
+) -> Vec<(String, String)> {
+    let Some(call) = find_call_contexts(program, offset).into_iter().next() else {
+        return Vec::new();
+    };
+    let target_end = signature_target_span(&call.target).end;
+    let inside_parens = offset < call.span.end
+        && text
+            .get(target_end..offset)
+            .is_some_and(|between| between.contains('('));
+    if !inside_parens {
+        return Vec::new();
+    }
+    // The cursor must be where a new argument could start, or in the bare identifier being typed.
+    let enclosing = call
+        .args
+        .iter()
+        .position(|arg| arg.span.start <= offset && offset <= arg.span.end);
+    if let Some(pos) = enclosing {
+        let arg = &call.args[pos];
+        if arg.name.is_some() || !arg.value_is_ident || arg.span.end != offset {
+            return Vec::new();
+        }
+    }
+    let signature =
+        interface_signature_candidates_for_target(index, uri, text, program, offset, &call.target)
+            .into_iter()
+            .next()
+            .or_else(|| {
+                signature_def_for_symbol_ref(
+                    index,
+                    uri,
+                    offsets,
+                    signature_target_span(&call.target),
+                )
+                .and_then(|def| signature_info_from_workspace_def(&def))
+            });
+    let Some(signature) = signature else {
+        return Vec::new();
+    };
+    let given: HashSet<&str> = call
+        .args
+        .iter()
+        .filter_map(|arg| arg.name.as_deref())
+        .collect();
+    let positional = call
+        .args
+        .iter()
+        .enumerate()
+        .filter(|(pos, arg)| {
+            arg.name.is_none() && arg.span.end <= prefix_start && Some(*pos) != enclosing
+        })
+        .count();
+    signature
+        .params
+        .iter()
+        .skip(positional)
+        .map(|label| (signature_param_name(label).to_string(), label.clone()))
+        .filter(|(name, _)| name != "self" && !given.contains(name.as_str()))
+        .collect()
 }
 
 fn completion_item_json(

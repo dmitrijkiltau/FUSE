@@ -340,27 +340,34 @@ pub fn module_source(config: &I18nConfig) -> String {
     let pattern = config.locales.join("|");
     format!(
         r#"
+## A configured locale. Obtain one with `parse`, `negotiate`, `from_request` or `default`.
 type Locale:
   tag: String(regex("^({pattern})$"))
 
+## The locale from `default` in `[i18n]`.
 fn default() -> Locale:
   return Locale(tag="{default}")
 
+## Every configured locale, in `[i18n] locales` order.
 fn locales() -> List<Locale>:
   return [{list}]
 
+## Canonical tag of `l`, for `<html lang>` or a cookie.
 fn tag(l: Locale) -> String:
   return l.tag
 
+## Match `tag` against the configured locales, ignoring case. `null` when it is not configured.
 fn parse(tag: String) -> Locale?:
   let canonical = i18n.parse(tag, "{joined}") ?? ""
   if canonical == "":
     return null
   return Locale(tag=canonical)
 
+## Pick a locale from an `Accept-Language` value. A missing or unmatched header gives the default.
 fn negotiate(header: String?) -> Locale:
   return Locale(tag=i18n.negotiate(header, "{joined}", "{default}"))
 
+## Locale of the current request: the language cookie, then `Accept-Language`, then the default. Route handlers only (`requires network`).
 fn from_request() -> Locale:
   let raw = request.cookie("{cookie}") ?? ""
   let canonical = i18n.parse(raw, "{joined}") ?? ""

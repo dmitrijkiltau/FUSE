@@ -334,8 +334,8 @@ catalog layer after stage 1 is in use; this RFC proposes A.
    a module rule. Decided: stage 2 uses positional parameters (see "Decisions"). Update: RFC 0021
    added named arguments, and catalog functions accept their placeholders by name
    (`App.greeting(l, name = user)`).
-3. Whether `Locale` should be usable as a route parameter, `query`, or `form` field type, validated
-   against configured locales at the boundary.
+3. ~~Whether `Locale` should be usable as a route parameter, `query`, or `form` field type.~~
+   Decided: no (decision 18). Use a `String` and `I18n.parse`.
 4. Cookie attributes for the language cookie (path, SameSite, expiry) belong to a general
    `response.cookie` question and are not decided here.
 5. Number and date formatting: a separate RFC, probably starting with decimal/thousands separators
@@ -394,12 +394,26 @@ Made when stage 2 was implemented (2026-12-20):
 16. **JSON strings.** `fuse-rt`'s JSON decoder turned each non-ASCII byte into a Latin-1 character
     and rejected surrogate-pair escapes, which broke every catalog with an umlaut. Fixed in the
     same change; it also corrects `json.decode`, JSON asset imports and request bodies.
-17. **Not done:** go-to-definition from a catalog function to its catalog key (the LSP completes
-    catalog members and reports catalog diagnostics on the JSON file, but definitions of virtual
-    modules are not navigable).
+17. **Editor support.** The language server completes catalog members, shows a catalog function's
+    signature and every locale's message on hover, and jumps from a call to its key in the
+    default-locale file (`i18n/app/en.json`). The default-locale file stands in for the virtual
+    module in the workspace index. Rename of a catalog function is refused: a key is in one file
+    per locale. Hover on `std:i18n` (and `std:htmx`) members shows the signature and a short
+    description, taken from `##` doc comments in the generated module source; the module has no
+    file, so go-to-definition, references, rename and workspace symbols skip it.
+18. **Open question 3 is decided: no `Locale` route parameter, query or form field.** Route
+    parameters are scalar, and `Locale` is a record so that it cannot be forged; a
+    `{loc: I18n.Locale}` route is the existing error `unsupported route param type I18n.Locale`.
+    Read the tag as a `String` and validate it with `I18n.parse(tag)`, which returns `Locale?`
+    (`guides/i18n.md`). A `Locale` inside a `body` type keeps the wire shape `{"tag": "de"}`. Making
+    `Locale` a refined `String` would let a literal stand in for one and change how it is built;
+    that is a type-system change for its own RFC.
+19. **Remaining open questions** (4 cookie attributes, 5 number/date formatting, 6 fallback
+    chains, 7 translator metadata) stay out of scope, as the non-goals say.
 
 ## Decision log
 
 - 2026-12-16: Proposed (draft)
 - 2026-12-20: Accepted; stage 1 (`std:i18n` core) implemented.
 - 2026-12-20: Stage 2 (typed catalogs) implemented with positional parameters; Implemented.
+- 2026-12-20: Language-server hover and go-to-definition for catalog functions; open question 3 decided.

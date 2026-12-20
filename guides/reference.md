@@ -442,7 +442,8 @@ Positional arguments come first. A name must be a parameter of the function, eac
 given once, and a parameter without a default must be given. Arguments are evaluated in the order
 you write them. Named arguments work for functions, imported and module-qualified functions
 (`Lib.range_check(value = 1)`), and methods; builtins such as `print` take positional arguments
-only.
+only. In the editor, signature help follows the name you are typing, completion offers `name = `
+for the parameters not yet given, and renaming a parameter renames the names at call sites.
 
 Functions are module-scoped. Unqualified calls resolve in the current module first,
 then named imports.

@@ -161,10 +161,29 @@ works; add the rules), `guides/i18n.md` and `spec/runtime.md` (catalog calls may
 
 ## Open questions
 
-1. Language-server support: completing parameter names inside a call, and rename of a parameter
-   updating named arguments at call sites. Not part of this RFC.
-2. Whether to allow named arguments for builtins by adding parameter names to their signatures.
+1. Whether to allow named arguments for builtins by adding parameter names to their signatures.
+
+## Editor support
+
+Added after the first implementation; no language change.
+
+- **Signature help** follows the name under the cursor: in `rect(label = "q", width = |)` the
+  active parameter is `width`, not the second one. A call written with names only is a struct
+  literal to the parser, so the language server also treats a struct literal as a call and keeps
+  looking outwards when the name is a type and has no signature.
+- **Completion** inside a call's argument list offers `name = ` for the parameters not yet given
+  (not those taken by earlier positional arguments or already named). It does not offer them for a
+  value (`width = |`), inside a nested list or call, or for builtins, which are positional only.
+- **Rename** of a parameter also renames the names written at call sites, across files and through
+  imports and module aliases (`Lib.rect(width = 1)`). Calls on a method (`p.scale(k = 2)`) are not
+  followed yet, because member calls are not resolved to a definition in the index.
+- **Fix:** the name of a named argument used to be indexed as a reference to any variable of the
+  same name, so renaming the variable `width` in `rect(width = width)` also rewrote the argument
+  name. It is now a name of the callee's parameter only.
+- The persisted workspace index (`.fuse-cache/lsp-index-*.json`) is version 3; older files are
+  ignored and rebuilt.
 
 ## Decision log
 
 - 2026-12-20: Proposed, accepted and implemented together with RFC 0020 follow-up work.
+- 2026-12-20: Editor support (signature help, completion, parameter rename) added.

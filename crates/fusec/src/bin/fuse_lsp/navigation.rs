@@ -4,8 +4,8 @@ use fuse_rt::json::JsonValue;
 
 use super::super::{
     LspState, SymbolKind, WorkspaceDef, WorkspaceIndex, build_workspace_index_cached,
-    extract_include_declaration, extract_position, is_callable_def_kind, line_col_to_offset,
-    line_offsets, location_json, range_json, span_range_json,
+    extract_include_declaration, extract_position, is_callable_def_kind, is_virtual_uri,
+    line_col_to_offset, line_offsets, location_json, range_json, span_range_json,
 };
 use super::tokens::load_text_for_uri;
 
@@ -21,14 +21,23 @@ pub(crate) fn handle_definition(
         None => return JsonValue::Null,
     };
     if let Some(target_uri) = index.module_ref_target_at(&uri, line, character) {
+        if is_virtual_uri(target_uri) {
+            return JsonValue::Null;
+        }
         return JsonValue::Array(vec![zero_location_json(target_uri)]);
     }
     if let Some(target_uri) = index.import_path_target_at(&uri, line, character) {
+        if is_virtual_uri(target_uri) {
+            return JsonValue::Null;
+        }
         return JsonValue::Array(vec![zero_location_json(target_uri)]);
     }
     let Some(def) = index.definition_at(&uri, line, character) else {
         return JsonValue::Null;
     };
+    if is_virtual_uri(&def.uri) {
+        return JsonValue::Null;
+    }
     let Some(def_text) = index.file_text(&def.uri) else {
         return JsonValue::Null;
     };
@@ -110,6 +119,8 @@ pub(crate) fn handle_references(
     let Some(def) = index.definition_at(&uri, line, character) else {
         return JsonValue::Null;
     };
+    // A generated `std:` module has no file, so its declaration is not a location.
+    let include_declaration = include_declaration && !is_virtual_uri(&def.uri);
     JsonValue::Array(index.reference_locations(def.id, include_declaration))
 }
 
@@ -127,7 +138,7 @@ pub(crate) fn handle_prepare_call_hierarchy(
     let Some(def) = index.definition_at(&uri, line, character) else {
         return JsonValue::Null;
     };
-    if !is_callable_def_kind(def.def.kind) {
+    if !is_callable_def_kind(def.def.kind) || is_virtual_uri(&def.uri) {
         return JsonValue::Null;
     }
     let Some(item) = call_hierarchy_item_json(index, &def) else {

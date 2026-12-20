@@ -448,6 +448,76 @@ fn message_body(message: &Message, indent: usize) -> String {
     }
 }
 
+/// The declaration line of the function generated for `key`, without the trailing colon.
+pub fn signature(key: &str, message: &Message) -> String {
+    let mut params = vec!["locale: I18n.Locale".to_string()];
+    if message.is_plural() {
+        params.push("count: Int".to_string());
+    }
+    for name in message.placeholders() {
+        params.push(format!("{name}: String"));
+    }
+    format!("fn {key}({}) -> String", params.join(", "))
+}
+
+/// A message as a translator wrote it: placeholders as `${name}`, plural forms as
+/// `one: ... | other: ...`. For hover text.
+pub fn preview(message: &Message) -> String {
+    fn pieces_text(pieces: &[Piece]) -> String {
+        pieces
+            .iter()
+            .map(|piece| match piece {
+                Piece::Text(text) => text.replace('$', "$$"),
+                Piece::Placeholder(name) => format!("${{{name}}}"),
+            })
+            .collect()
+    }
+    match message {
+        Message::Text(pieces) => pieces_text(pieces),
+        Message::Plural(forms) => forms
+            .iter()
+            .map(|(key, pieces)| format!("{}: {}", key.category().as_str(), pieces_text(pieces)))
+            .collect::<Vec<_>>()
+            .join(" | "),
+    }
+}
+
+/// Byte ranges of the quoted top-level keys of a catalog file, `"key"` included.
+pub fn key_spans(text: &str) -> BTreeMap<String, (usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut out = BTreeMap::new();
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            b'"' => {
+                let start = i;
+                i += 1;
+                let mut raw = String::new();
+                while i < bytes.len() && bytes[i] != b'"' {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        i += 1;
+                    }
+                    raw.push(bytes[i] as char);
+                    i += 1;
+                }
+                let end = (i + 1).min(bytes.len());
+                if depth == 1 {
+                    let rest = text[end..].trim_start();
+                    if rest.starts_with(':') {
+                        out.entry(raw).or_insert((start, end));
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
 /// Source of the module for a validated set of catalogs: one function per default-locale key.
 /// Parameters are `locale`, then `count` for a plural, then the other placeholders sorted by name.
 pub fn module_source(config: &I18nConfig, catalogs: &[(String, Catalog)]) -> String {
@@ -459,14 +529,7 @@ pub fn module_source(config: &I18nConfig, catalogs: &[(String, Catalog)]) -> Str
         return out;
     };
     for (key, message) in default {
-        let mut params = vec!["locale: I18n.Locale".to_string()];
-        if message.is_plural() {
-            params.push("count: Int".to_string());
-        }
-        for name in message.placeholders() {
-            params.push(format!("{name}: String"));
-        }
-        out.push_str(&format!("\nfn {key}({}) -> String:\n", params.join(", ")));
+        out.push_str(&format!("\n{}:\n", signature(key, message)));
         out.push_str("  let locale_tag = I18n.tag(locale)\n");
         if message.is_plural() {
             out.push_str("  let category = i18n.plural(locale_tag, count)\n");
@@ -715,5 +778,39 @@ fn price(locale: I18n.Locale, a: String, b: String) -> String:
   return "\$5 \"q\" \\ ${a}${b}"
 "#;
         assert_eq!(src, expected);
+    }
+
+    #[test]
+    fn key_spans_find_top_level_keys_only() {
+        let text = "{\n  \"save\": \"say \\\"inbox\\\": ok\",\n  \"inbox\": {\"one\": \"a\", \"other\": \"b\"},\n  \"label\" : \"inbox\"\n}";
+        let spans = key_spans(text);
+        let keys: Vec<&str> = spans.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["inbox", "label", "save"]);
+        for (key, (start, end)) in &spans {
+            assert_eq!(&text[*start..*end], format!("\"{key}\""));
+        }
+        // The key, not the same word inside the `save` value or the `label` value.
+        assert_eq!(spans["inbox"].0, text.find("\"inbox\": {").unwrap());
+    }
+
+    #[test]
+    fn signature_and_preview_describe_a_message() {
+        let en = catalog(
+            "en",
+            r#"{"hi": "Hi ${name}, $$5", "n": {"one": "${count} item", "other": "${count} items"}}"#,
+        );
+        assert_eq!(
+            signature("hi", &en["hi"]),
+            "fn hi(locale: I18n.Locale, name: String) -> String"
+        );
+        assert_eq!(preview(&en["hi"]), "Hi ${name}, $$5");
+        assert_eq!(
+            signature("n", &en["n"]),
+            "fn n(locale: I18n.Locale, count: Int) -> String"
+        );
+        assert_eq!(
+            preview(&en["n"]),
+            "one: ${count} item | other: ${count} items"
+        );
     }
 }
