@@ -61,11 +61,25 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Stop the server and everything it started. `$SERVER_PID` is the `scripts/fuse` wrapper; killing
+# only it leaves `cargo run` and the `fuse run` server behind, reparented to init.
+kill_tree() {
+  local pid="$1" child
+  for child in $(pgrep -P "$pid" 2>/dev/null || true); do
+    kill_tree "$child"
+  done
+  kill "$pid" >/dev/null 2>&1 || true
+}
+
+stop_server() {
+  [[ -n "$SERVER_PID" ]] || return 0
+  kill_tree "$SERVER_PID"
+  wait "$SERVER_PID" >/dev/null 2>&1 || true
+  SERVER_PID=""
+}
+
 cleanup() {
-  if [[ -n "$SERVER_PID" ]]; then
-    kill "$SERVER_PID" >/dev/null 2>&1 || true
-    wait "$SERVER_PID" >/dev/null 2>&1 || true
-  fi
+  stop_server
   rm -rf "$TMP_ROOT"
 }
 trap cleanup EXIT
@@ -186,9 +200,7 @@ start_reference_service_runtime() {
     fi
 
     echo "reference-service readiness attempt ${attempt}/${attempts} failed (probe_code=${probe_code}); retrying..." >&2
-    kill "$SERVER_PID" >/dev/null 2>&1 || true
-    wait "$SERVER_PID" >/dev/null 2>&1 || true
-    SERVER_PID=""
+    stop_server
     sleep 0.2
   done
 
@@ -352,9 +364,7 @@ run_single_iteration() {
 
   notes_validation_error_overhead_ms="$(awk -v a="$notes_post_invalid_ms" -v b="$notes_post_ok_ms" 'BEGIN { d = a - b; if (d < 0) d = -d; printf "%.3f", d }')"
 
-  kill "$SERVER_PID" >/dev/null 2>&1 || true
-  wait "$SERVER_PID" >/dev/null 2>&1 || true
-  SERVER_PID=""
+  stop_server
 
   cli_check_samples+=("$cli_check_ms")
   cli_run_ok_samples+=("$cli_run_ok_ms")

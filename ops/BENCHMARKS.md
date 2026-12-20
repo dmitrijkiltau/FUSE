@@ -76,6 +76,7 @@ Baseline + thresholds live in `benchmarks/use_case_baseline.json`.
 - Results are environment-dependent; compare trends across runs on the same machine.
 - The harness intentionally checks status codes so failures are semantic regressions, not only performance noise.
 - Runtime HTTP metrics are required for `scripts/use_case_bench.sh`; that harness fails if the service cannot be started or reached on loopback.
+- `scripts/use_case_bench.sh` stops the service and its `cargo run` / `fuse run` children on exit. `scripts/cleanup_bench_processes.sh [--dry-run]` stops reference-service processes left by older versions of the harness (they accumulate and add load to later timings).
 - `scripts/check_use_case_bench_regression.sh` applies default thresholds everywhere, and adds explicit
   request-latency floor limits (plus a floor for the derived validation-overhead metric) for host
   classes with known loopback variance:
