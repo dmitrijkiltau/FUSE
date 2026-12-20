@@ -191,6 +191,48 @@ fn builtins_do_not_take_named_arguments() {
 }
 
 #[test]
+fn typed_builtin_members_do_not_take_named_arguments_either() {
+    // `text.slice` has a declared signature, so the checker once bound the names; the AST
+    // backend then refused at run time and native bound by position (`l` instead of `el`).
+    let found = problems(
+        "builtin_member_reordered",
+        "print(text.slice(\"hello\", count = 2, start = 1))",
+    );
+    // One diagnostic per named argument.
+    assert_eq!(found.len(), 2, "{found:?}");
+    for (code, message) in &found {
+        assert_eq!(
+            code.as_deref(),
+            Some("FUSE_CALL_UNKNOWN_ARGUMENT"),
+            "{found:?}"
+        );
+        assert!(
+            message.contains("builtins do not take named arguments"),
+            "{found:?}"
+        );
+    }
+    expect_one(
+        "builtin_member_single",
+        "print(text.slice(\"hello\", 1, count = 2))",
+        Some("FUSE_CALL_UNKNOWN_ARGUMENT"),
+        "unknown argument `count`",
+    );
+    // A call with names only is read as a struct literal, so it is still an error (with a
+    // less helpful message until RFC 0023 stage 2).
+    assert!(!problems("builtin_member_all_named", "print(text.to_int(s = \"5\"))").is_empty());
+    // Positional calls to the same builtins are fine.
+    assert!(
+        problems(
+            "builtin_member_positional",
+            "print(text.slice(\"hello\", 1, 2))"
+        )
+        .is_empty()
+    );
+    // A user function with the same member name is not a builtin and still takes names.
+    assert!(problems("user_fn_named", "print(add(b = 1, a = 2))").is_empty());
+}
+
+#[test]
 fn struct_literals_keep_working() {
     let dir = project("struct");
     let src = "type P:\n  x: Int\n  y: Int = 2\n\napp \"t\":\n  let p = P(x = 1)\n  print(p.y)\n";

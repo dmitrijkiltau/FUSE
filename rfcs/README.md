@@ -48,3 +48,5 @@ See `CONTRIBUTING.md` for criteria on when RFCs are required.
 - `0019-result-constructors.md` (`Implemented`)
 - `0020-i18n-locales-and-message-catalogs.md` (`Implemented`)
 - `0021-named-call-arguments.md` (`Implemented`)
+- `0022-locale-boundary-scalar.md` (`Proposed`)
+- `0023-builtin-named-arguments.md` (`Proposed`)

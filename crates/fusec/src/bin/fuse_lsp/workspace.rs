@@ -1376,16 +1376,27 @@ pub(crate) struct WorkspaceIndex {
     pub(crate) transitive_import_depth: HashMap<String, HashMap<String, u8>>,
     /// `name = value` arguments whose callee resolved to a definition (RFC 0021).
     pub(crate) named_args: Vec<WorkspaceNamedArg>,
-    /// Function parameter (global def id) to the function that declares it.
-    pub(crate) param_owners: HashMap<usize, usize>,
+    /// Function parameter (global def id) to what declares it.
+    pub(crate) param_owners: HashMap<usize, ParamOwner>,
 }
 
-/// A named argument at a call site, with the definition of the function it calls.
+/// What declares a parameter. Methods are not definitions in the index, so they are known by
+/// name; `unique` says that no other method in the workspace has that name and a parameter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ParamOwner {
+    Function(usize),
+    Method { name: String, unique: bool },
+}
+
+/// A named argument at a call site. `callee` is the definition of the function it calls, when
+/// that resolves (a method call does not).
 pub(crate) struct WorkspaceNamedArg {
     pub(crate) uri: String,
     pub(crate) name: String,
     pub(crate) span: Span,
-    pub(crate) callee: usize,
+    pub(crate) callee: Option<usize>,
+    pub(crate) callee_name: String,
+    pub(crate) member: bool,
 }
 
 pub(crate) struct WorkspaceFile {
@@ -1518,9 +1529,28 @@ impl WorkspaceIndex {
             (self.def_for_target(def_id), self.param_owners.get(&def_id))
         {
             if def.def.kind == SymbolKind::Param {
-                let callees = self.related_targets_for_def(*owner);
+                let callees = match owner {
+                    ParamOwner::Function(function) => self.related_targets_for_def(*function),
+                    ParamOwner::Method { .. } => HashSet::new(),
+                };
                 for site in &self.named_args {
-                    if site.name == def.def.name && callees.contains(&site.callee) {
+                    if site.name != def.def.name {
+                        continue;
+                    }
+                    let calls_owner = match owner {
+                        ParamOwner::Function(_) => {
+                            site.callee.is_some_and(|callee| callees.contains(&callee))
+                        }
+                        // A method call is not resolved to a definition, so go by its name,
+                        // when that is unambiguous.
+                        ParamOwner::Method { name, unique } => {
+                            *unique
+                                && site.member
+                                && site.callee.is_none()
+                                && site.callee_name == *name
+                        }
+                    };
+                    if calls_owner {
                         spans_by_uri
                             .entry(site.uri.clone())
                             .or_default()
@@ -2394,7 +2424,14 @@ fn serialize_workspace_index(index: &WorkspaceIndex) -> Option<String> {
                     m.insert("name".to_string(), JsonValue::String(site.name.clone()));
                     m.insert("s".to_string(), JsonValue::Number(site.span.start as f64));
                     m.insert("e".to_string(), JsonValue::Number(site.span.end as f64));
-                    m.insert("callee".to_string(), JsonValue::Number(site.callee as f64));
+                    if let Some(callee) = site.callee {
+                        m.insert("callee".to_string(), JsonValue::Number(callee as f64));
+                    }
+                    m.insert(
+                        "callee_name".to_string(),
+                        JsonValue::String(site.callee_name.clone()),
+                    );
+                    m.insert("member".to_string(), JsonValue::Bool(site.member));
                     JsonValue::Object(m)
                 })
                 .collect(),
@@ -2402,7 +2439,16 @@ fn serialize_workspace_index(index: &WorkspaceIndex) -> Option<String> {
     );
     let mut owners_obj = BTreeMap::new();
     for (param, owner) in &index.param_owners {
-        owners_obj.insert(format!("{param}"), JsonValue::Number(*owner as f64));
+        let value = match owner {
+            ParamOwner::Function(function) => JsonValue::Number(*function as f64),
+            ParamOwner::Method { name, unique } => {
+                let mut m = BTreeMap::new();
+                m.insert("method".to_string(), JsonValue::String(name.clone()));
+                m.insert("unique".to_string(), JsonValue::Bool(*unique));
+                JsonValue::Object(m)
+            }
+        };
+        owners_obj.insert(format!("{param}"), value);
     }
     root.insert("param_owners".to_string(), JsonValue::Object(owners_obj));
     root.insert("files".to_string(), JsonValue::Array(files_json));
@@ -2859,18 +2905,35 @@ fn deserialize_workspace_index(json: &str) -> Option<WorkspaceIndex> {
                     uri: text("uri")?,
                     name: text("name")?,
                     span: fusec::span::Span::new(number("s")?, number("e")?),
-                    callee: number("callee")?,
+                    callee: number("callee"),
+                    callee_name: text("callee_name")?,
+                    member: matches!(m.get("member"), Some(JsonValue::Bool(true))),
                 })
             })
             .collect(),
         _ => return None,
     };
-    let param_owners: HashMap<usize, usize> = match root.get("param_owners") {
+    let param_owners: HashMap<usize, ParamOwner> = match root.get("param_owners") {
         Some(JsonValue::Object(obj)) => obj
             .iter()
-            .filter_map(|(param, owner)| match (param.parse().ok(), owner) {
-                (Some(param), JsonValue::Number(owner)) => Some((param, *owner as usize)),
-                _ => None,
+            .filter_map(|(param, owner)| {
+                let param = param.parse().ok()?;
+                match owner {
+                    JsonValue::Number(function) => {
+                        Some((param, ParamOwner::Function(*function as usize)))
+                    }
+                    JsonValue::Object(m) => match (m.get("method"), m.get("unique")) {
+                        (Some(JsonValue::String(name)), Some(JsonValue::Bool(unique))) => Some((
+                            param,
+                            ParamOwner::Method {
+                                name: name.clone(),
+                                unique: *unique,
+                            },
+                        )),
+                        _ => None,
+                    },
+                    _ => None,
+                }
             })
             .collect(),
         _ => return None,
@@ -2904,8 +2967,7 @@ pub(crate) fn is_virtual_uri(uri: &str) -> bool {
 fn collect_named_arg_data(
     files: &[WorkspaceFile],
     refs: &[WorkspaceRef],
-    defs: &[WorkspaceDef],
-) -> (Vec<WorkspaceNamedArg>, HashMap<usize, usize>) {
+) -> (Vec<WorkspaceNamedArg>, HashMap<usize, ParamOwner>) {
     let mut targets: HashMap<(&str, usize, usize), usize> = HashMap::new();
     for reference in refs {
         targets
@@ -2916,33 +2978,55 @@ fn collect_named_arg_data(
             ))
             .or_insert(reference.target);
     }
+    // Methods that take parameters, by name: how many distinct declarations there are.
+    let mut methods: HashMap<&str, HashSet<(&str, usize)>> = HashMap::new();
+    for file in files {
+        for owner in file.index.param_owners.iter().filter(|owner| owner.method) {
+            methods
+                .entry(owner.fn_name.as_str())
+                .or_default()
+                .insert((file.uri.as_str(), owner.fn_span.start));
+        }
+    }
     let mut named_args = Vec::new();
     let mut param_owners = HashMap::new();
     for file in files {
         for site in &file.index.named_args {
             let key = (file.uri.as_str(), site.callee.start, site.callee.end);
-            if let Some(callee) = targets.get(&key) {
-                named_args.push(WorkspaceNamedArg {
-                    uri: file.uri.clone(),
-                    name: site.name.clone(),
-                    span: site.span,
-                    callee: *callee,
-                });
-            }
+            named_args.push(WorkspaceNamedArg {
+                uri: file.uri.clone(),
+                name: site.name.clone(),
+                span: site.span,
+                callee: targets.get(&key).copied(),
+                callee_name: site.callee_name.clone(),
+                member: site.member,
+            });
         }
-        for (param, fn_name_span) in &file.index.param_owners {
-            let owner = file
+        for owner in &file.index.param_owners {
+            let Some(param) = file.def_map.get(owner.param) else {
+                continue;
+            };
+            if owner.method {
+                let unique = methods
+                    .get(owner.fn_name.as_str())
+                    .is_some_and(|decls| decls.len() == 1);
+                param_owners.insert(
+                    *param,
+                    ParamOwner::Method {
+                        name: owner.fn_name.clone(),
+                        unique,
+                    },
+                );
+                continue;
+            }
+            let function = file
                 .index
                 .defs
                 .iter()
-                .position(|def| def.kind == SymbolKind::Function && def.span == *fn_name_span);
-            let (Some(owner), Some(param)) = (owner, file.def_map.get(*param)) else {
-                continue;
-            };
-            if let Some(owner) = file.def_map.get(owner) {
-                if defs.get(*owner).is_some() {
-                    param_owners.insert(*param, *owner);
-                }
+                .position(|def| def.kind == SymbolKind::Function && def.span == owner.fn_span)
+                .and_then(|local| file.def_map.get(local));
+            if let Some(function) = function {
+                param_owners.insert(*param, ParamOwner::Function(*function));
             }
         }
     }
@@ -3351,7 +3435,7 @@ fn build_workspace_from_registry(
         is_callable_def_kind(from.def.kind) && is_callable_def_kind(to.def.kind)
     });
 
-    let (named_args, param_owners) = collect_named_arg_data(&files, &refs, &defs);
+    let (named_args, param_owners) = collect_named_arg_data(&files, &refs);
 
     Some(WorkspaceIndex {
         files,

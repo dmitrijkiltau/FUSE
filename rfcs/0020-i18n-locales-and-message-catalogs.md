@@ -407,7 +407,8 @@ Made when stage 2 was implemented (2026-12-20):
     Read the tag as a `String` and validate it with `I18n.parse(tag)`, which returns `Locale?`
     (`guides/i18n.md`). A `Locale` inside a `body` type keeps the wire shape `{"tag": "de"}`. Making
     `Locale` a refined `String` would let a literal stand in for one and change how it is built;
-    that is a type-system change for its own RFC.
+    that is a type-system change for its own RFC: [RFC 0022](0022-locale-boundary-scalar.md)
+    proposes a built-in scalar instead.
 19. **Remaining open questions** (4 cookie attributes, 5 number/date formatting, 6 fallback
     chains, 7 translator metadata) stay out of scope, as the non-goals say.
 

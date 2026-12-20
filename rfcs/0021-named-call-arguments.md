@@ -161,7 +161,9 @@ works; add the rules), `guides/i18n.md` and `spec/runtime.md` (catalog calls may
 
 ## Open questions
 
-1. Whether to allow named arguments for builtins by adding parameter names to their signatures.
+1. Whether to allow named arguments for builtins by adding parameter names to their signatures:
+   proposed in [RFC 0023](0023-builtin-named-arguments.md), which also covers a bug where the
+   checker accepts names on typed builtin members but the backends do not bind them.
 
 ## Editor support
 
@@ -175,8 +177,10 @@ Added after the first implementation; no language change.
   (not those taken by earlier positional arguments or already named). It does not offer them for a
   value (`width = |`), inside a nested list or call, or for builtins, which are positional only.
 - **Rename** of a parameter also renames the names written at call sites, across files and through
-  imports and module aliases (`Lib.rect(width = 1)`). Calls on a method (`p.scale(k = 2)`) are not
-  followed yet, because member calls are not resolved to a definition in the index.
+  imports and module aliases (`Lib.rect(width = 1)`). Methods are not definitions in the index
+  and member calls are not resolved, so a method's parameter is renamed at `x.method(name = ...)`
+  calls by method name, and only when no other method with parameters has that name in the
+  workspace. With a duplicate name the calls are left alone: the receiver type decides.
 - **Fix:** the name of a named argument used to be indexed as a reference to any variable of the
   same name, so renaming the variable `width` in `rect(width = width)` also rewrote the argument
   name. It is now a name of the callee's parameter only.

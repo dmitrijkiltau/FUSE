@@ -142,6 +142,9 @@ pub struct Checker<'a> {
     inferred_calls: Vec<InferredCall>,
     /// Generic `impl` methods resolved by member access, keyed by member name.
     method_targets: HashMap<Span, MethodTarget>,
+    /// Names of builtin members (`time.format`, `text.slice`, ...) the checker typed as functions,
+    /// by span. A call through one of them takes positional arguments only (RFC 0023).
+    builtin_member_calls: HashSet<Span>,
     /// Type arguments bound by the most recent generic call.
     call_bindings: HashMap<String, Ty>,
     current_self_type: Option<Ty>,
@@ -272,6 +275,7 @@ impl<'a> Checker<'a> {
             inference_scope: String::new(),
             inferred_calls: Vec::new(),
             method_targets: HashMap::new(),
+            builtin_member_calls: HashSet::new(),
             call_bindings: HashMap::new(),
             current_self_type: None,
             type_param_scopes: vec![HashMap::new()],
@@ -1929,6 +1933,19 @@ impl<'a> Checker<'a> {
                             ExprKind::Member { name, .. } => self.method_targets.remove(&name.span),
                             _ => None,
                         };
+                        let builtin_member = match &callee.kind {
+                            ExprKind::Member { name, .. }
+                            | ExprKind::OptionalMember { name, .. } => {
+                                self.builtin_member_calls.remove(&name.span)
+                            }
+                            _ => false,
+                        };
+                        if builtin_member && args.iter().any(|arg| arg.name.is_some()) {
+                            // The backends pass builtin arguments by position, so a name would be
+                            // dropped or bound wrongly. Builtins are positional until RFC 0023.
+                            self.reject_builtin_named_args(args);
+                            return *raw_sig.ret;
+                        }
                         let sig = self.instantiate_function_call_sig(
                             expr.span, &raw_sig, args, type_args, method,
                         );
@@ -1989,19 +2006,7 @@ impl<'a> Checker<'a> {
                     Ty::Unknown => {
                         // Builtins have no signature, but their arguments still
                         // need checking.
-                        for arg in args {
-                            if let Some(name) = &arg.name {
-                                self.diags.error_with_code(
-                                    arg.span,
-                                    FUSE_CALL_UNKNOWN_ARGUMENT,
-                                    format!(
-                                        "unknown argument `{}`: builtins do not take named arguments",
-                                        name.name
-                                    ),
-                                );
-                            }
-                            self.check_dynamic_value(&arg.value);
-                        }
+                        self.reject_builtin_named_args(args);
                         Ty::Unknown
                     }
                     _ => {
@@ -2431,6 +2436,23 @@ impl<'a> Checker<'a> {
     /// Checks a call that names at least one argument against the callee's parameters:
     /// positional arguments fill parameters in order, then named arguments fill the rest,
     /// and every parameter without a default must end up filled exactly once.
+    /// Reports every named argument of a builtin call and checks the values.
+    fn reject_builtin_named_args(&mut self, args: &[CallArg]) {
+        for arg in args {
+            if let Some(name) = &arg.name {
+                self.diags.error_with_code(
+                    arg.span,
+                    FUSE_CALL_UNKNOWN_ARGUMENT,
+                    format!(
+                        "unknown argument `{}`: builtins do not take named arguments",
+                        name.name
+                    ),
+                );
+            }
+            self.check_dynamic_value(&arg.value);
+        }
+    }
+
     fn check_named_call_args(&mut self, span: Span, sig: &FnSig, args: &[CallArg]) {
         let (arg_to_param, errors) = bind_args_to_params(&sig.params, args);
         let mut seen_named = false;
@@ -3223,6 +3245,19 @@ impl<'a> Checker<'a> {
     }
 
     fn lookup_external_member(
+        &mut self,
+        external: &str,
+        name: &crate::ast::Ident,
+        base: &Expr,
+    ) -> Ty {
+        let ty = self.lookup_external_member_ty(external, name, base);
+        if matches!(ty, Ty::Fn(_)) {
+            self.builtin_member_calls.insert(name.span);
+        }
+        ty
+    }
+
+    fn lookup_external_member_ty(
         &mut self,
         external: &str,
         name: &crate::ast::Ident,

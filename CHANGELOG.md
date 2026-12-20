@@ -43,6 +43,10 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- A named argument to a builtin with a declared signature (`text.slice("hello", count = 2, start = 1)`)
+  passed `fusec --check`, then failed at run time on the AST backend and was bound by position on
+  native (`l` instead of `el`). It is now a check error, `FUSE_CALL_UNKNOWN_ARGUMENT`, like for
+  `print`: builtins take positional arguments only.
 - Renaming a variable in the editor also renamed a named argument of the same name
   (`rect(width = width)`).
 - JSON decoding (`json.decode`, JSON asset imports, request bodies) turned every non-ASCII byte of a

@@ -278,3 +278,31 @@ fn renaming_a_parameter_reaches_calls_in_other_files() {
     lsp.shutdown();
     let _ = fs::remove_dir_all(dir);
 }
+
+const METHOD_SRC: &str = "type P:\n  x: Int\n\ninterface Shape:\n  fn scale(k: Int) -> Int\n\nimpl Shape for P:\n  fn scale(k: Int) -> Int:\n    return self.x * k\n\nfn go() -> Int:\n  let p = P(x = 1)\n  return p.scale(k = 2) + p.scale(3)\n";
+
+#[test]
+fn renaming_a_method_parameter_renames_the_names_at_calls() {
+    let idx = METHOD_SRC.find("scale(k: Int) -> Int:").unwrap() + "scale(".len();
+    let line = METHOD_SRC[..idx].bytes().filter(|b| *b == b'\n').count();
+    let col = idx - METHOD_SRC[..idx].rfind('\n').map_or(0, |pos| pos + 1);
+    let mut session = Session::open("fuse_lsp_named_rename_method", METHOD_SRC);
+    let result = rename_result(&mut session, line, col, "factor");
+    // The declaration, its use in the body, and `p.scale(k = 2)`.
+    assert_eq!(edits_to(&result, "factor"), 3, "{result}");
+}
+
+#[test]
+fn renaming_a_method_parameter_leaves_calls_alone_when_the_name_is_ambiguous() {
+    // A second type has a method of the same name, so a call by name could be either.
+    let src = format!(
+        "{METHOD_SRC}\ntype Q:\n  y: Int\n\nimpl Shape for Q:\n  fn scale(k: Int) -> Int:\n    return self.y + k\n"
+    );
+    let idx = src.find("scale(k: Int) -> Int:").unwrap() + "scale(".len();
+    let line = src[..idx].bytes().filter(|b| *b == b'\n').count();
+    let col = idx - src[..idx].rfind('\n').map_or(0, |pos| pos + 1);
+    let mut session = Session::open("fuse_lsp_named_rename_method_dup", &src);
+    let result = rename_result(&mut session, line, col, "factor");
+    // Only the declaration and the body of this method.
+    assert_eq!(edits_to(&result, "factor"), 2, "{result}");
+}
