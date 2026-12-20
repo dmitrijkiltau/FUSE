@@ -363,6 +363,7 @@ impl<'a> crate::runtime_types::RuntimeTypeHost for NativeVm<'a> {
 
 impl<'a> NativeVm<'a> {
     pub fn new(program: &'a NativeProgram) -> Self {
+        crate::runtime_assets::register_web_assets(&program.ir.web_assets);
         Self::with_options(program, false)
     }
 
@@ -962,6 +963,16 @@ impl<'a> NativeVm<'a> {
         service: &Service,
         request: &HttpRequest,
     ) -> NativeResult<String> {
+        if request.method == "HEAD" {
+            // Only imported web assets answer `HEAD` (RFC 0024).
+            let head_path = request.path.split('?').next().unwrap_or(&request.path);
+            if let Some(response) = self.try_static_response("HEAD", head_path) {
+                return Ok(observability::inject_request_id_header(
+                    response,
+                    &request.request_id,
+                ));
+            }
+        }
         let verb = match request.method.as_str() {
             "GET" => HttpVerb::Get,
             "POST" => HttpVerb::Post,
@@ -1163,6 +1174,14 @@ impl<'a> NativeVm<'a> {
     }
 
     fn try_static_response(&self, method: &str, path: &str) -> Option<String> {
+        if let Some(asset) = crate::runtime_assets::serve_web_asset(method, path) {
+            let raw = self.http_response_with_type(asset.status, asset.body, &asset.content_type);
+            return Some(crate::runtime_assets::finish_web_asset_response(
+                raw,
+                asset.immutable,
+                asset.head_only,
+            ));
+        }
         if method != "GET" {
             return None;
         }

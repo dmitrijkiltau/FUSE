@@ -675,3 +675,98 @@ app "catalogs":
     let _ = fs::remove_dir_all(dir);
     let _ = fs::remove_dir_all(empty);
 }
+
+/// Web asset imports (RFC 0024) are compiled into the program: the AOT binary serves them from
+/// an empty directory, at the same URL the AST backend prints.
+#[test]
+fn aot_parity_lock_web_assets_are_embedded() {
+    use std::io::{Read, Write};
+
+    fn fetch(port: u16, path: &str) -> String {
+        for _ in 0..100 {
+            if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                    .expect("timeout");
+                let request =
+                    format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+                stream.write_all(request.as_bytes()).expect("write");
+                let mut out = String::new();
+                let _ = stream.read_to_string(&mut out);
+                return out;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("server did not start on port {port}");
+    }
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind")
+        .local_addr()
+        .expect("addr")
+        .port();
+    let dir = temp_project_dir();
+    fs::create_dir_all(&dir).expect("create temp dir");
+    fs::write(dir.join("style.css"), "body { color: red; }\n").expect("write css");
+    fs::write(
+        dir.join("main.fuse"),
+        format!(
+            r#"requires network
+
+import Style from "./style.css"
+
+service Site at "/":
+  get "/" -> Html:
+    return html():
+      head():
+        link(rel="stylesheet" href=Style.url integrity=Style.integrity)
+
+app "web_assets":
+  print(Style.url)
+  serve({port})
+"#
+        ),
+    )
+    .expect("write program");
+    fs::write(
+        dir.join("fuse.toml"),
+        "[package]\nentry = \"main.fuse\"\napp = \"web_assets\"\n",
+    )
+    .expect("write fuse.toml");
+    build_release_aot(&dir);
+    let aot = default_aot_binary_path(&dir);
+    let empty = temp_project_dir();
+    fs::create_dir_all(&empty).expect("create empty dir");
+    let child = Command::new(&aot)
+        .current_dir(&empty)
+        .env("FUSE_MAX_REQUESTS", "2")
+        .env("FUSE_COLOR", "never")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn aot binary");
+    let page = fetch(port, "/");
+    let url = page
+        .split("href=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("stylesheet url")
+        .to_string();
+    let css = fetch(port, &url);
+    let output = child.wait_with_output().expect("wait");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(css.starts_with("HTTP/1.1 200"), "css: {css}");
+    assert!(css.contains("Cache-Control: public, max-age=31536000, immutable"));
+    assert!(css.ends_with("body { color: red; }\n"));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        url,
+        "AOT printed URL differs from the served one"
+    );
+    let _ = fs::remove_dir_all(dir);
+    let _ = fs::remove_dir_all(empty);
+}

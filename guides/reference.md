@@ -21,6 +21,7 @@ import Auth from "./auth"             # module import
 import {verify} from "./crypto_util"  # named import
 import Docs from "./README.md"        # asset import (String)
 import Seeds from "./seed.json"       # asset import (decoded value)
+import Style from "./style.css"       # web asset import (Asset: url, integrity, text)
 
 config App:                           # config block
   port: Int = env_int("PORT") ?? 3000
@@ -1247,6 +1248,35 @@ fn seed_db():
 
 Asset imports are values, not modules. Only `import Name from "path.ext"` is
 supported for asset files (no named or aliased asset imports).
+
+### Web assets (CSS, JS, SVG)
+
+`.css`, `.js`, `.mjs` and `.svg` imports give an `Asset` with `url`, `integrity` and `text`. A
+misspelled or missing file is a compile error, and the file travels with the program, so AOT
+binaries need no files at run time.
+
+```fuse
+import Style from "./style.css"
+import App   from "./app.js"
+import Logo  from "./logo.svg"
+
+service Site at "/":
+  get "/" -> Html:
+    return html():
+      head():
+        link(rel="stylesheet" href=Style.url integrity=Style.integrity)
+      body():
+        div(): html.raw(Logo.text)       # inline SVG
+        script(src=App.url type="module")
+```
+
+- `url` is `/_assets/<stem>.<hash>.<ext>`, named by content, and the runtime serves it itself
+  (`GET`/`HEAD`) with `Cache-Control: public, max-age=31536000, immutable`. No `FUSE_STATIC_DIR`
+  or `FUSE_ASSET_MAP` is needed.
+- `integrity` is a `sha384-...` Subresource Integrity digest; `text` is the file's contents.
+- FUSE does not bundle or rewrite these files. `url(...)` inside a stylesheet and `import` between
+  scripts are not rewritten, so use absolute URLs there or a bundler step (`[assets.hooks]`).
+- `asset("path")` and `svg.inline("path")` still work for files FUSE does not import.
 
 ---
 

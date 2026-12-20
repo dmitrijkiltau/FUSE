@@ -16,6 +16,12 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- Web asset imports (RFC 0024): `import Style from "./style.css"` (also `.js`, `.mjs`, `.svg`)
+  binds an `Asset` with `url`, `integrity` (`sha384-...`) and `text`. A missing file is a compile
+  error. The bytes are compiled into the program, including AOT binaries, and the runtime serves
+  them at `/_assets/<stem>.<hash>.<ext>` (`GET` and `HEAD`, `Cache-Control: immutable`) on both
+  backends. `html.raw(Logo.text)` inlines an SVG.
+
 - `std:i18n` (RFC 0020, stage 1): `import I18n from "std:i18n"` gives `Locale`, `I18n.default`,
   `I18n.locales`, `I18n.parse`, `I18n.tag`, `I18n.negotiate` (`Accept-Language` with q-values and
   language-subtag fallback) and `I18n.from_request` (cookie, then header, then default). The

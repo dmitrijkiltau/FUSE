@@ -161,11 +161,14 @@ pub fn lower_program(program: &Program, modules: &ModuleMap) -> Result<IrProgram
             types: lowerer.types,
             enums: lowerer.enums,
             services: lowerer.services,
+            web_assets: Vec::new(),
         })
     } else {
         Err(lowerer.errors)
     }
 }
+
+use crate::runtime_assets::WEB_ASSET_TYPE;
 
 fn lower_program_in_module(
     program: &Program,
@@ -199,6 +202,7 @@ fn lower_program_in_module(
             types: lowerer.types,
             enums: lowerer.enums,
             services: lowerer.services,
+            web_assets: Vec::new(),
         })
     } else {
         Err(lowerer.errors)
@@ -254,9 +258,17 @@ pub fn lower_registry(registry: &ModuleRegistry) -> Result<IrProgram, Vec<String
         types: HashMap::new(),
         enums: HashMap::new(),
         services: HashMap::new(),
+        web_assets: Vec::new(),
     };
     let mut errors = Vec::new();
     for unit in registry.modules.values() {
+        for asset in unit.import_assets.values() {
+            if let ImportedAssetValue::Web(web) = &asset.value {
+                if !merged.web_assets.iter().any(|known| known.url == web.url) {
+                    merged.web_assets.push(web.clone());
+                }
+            }
+        }
         let mut imported_variants = HashSet::new();
         for link in unit.modules.modules.values() {
             for (_, variants) in module_enums.get(&link.id).into_iter().flatten() {
@@ -291,6 +303,12 @@ pub fn lower_registry(registry: &ModuleRegistry) -> Result<IrProgram, Vec<String
             }
             Err(mut errs) => errors.append(&mut errs),
         }
+    }
+    merged.web_assets.sort_by(|a, b| a.url.cmp(&b.url));
+    if !merged.web_assets.is_empty() {
+        merged
+            .types
+            .insert(WEB_ASSET_TYPE.to_string(), web_asset_type_info());
     }
     if errors.is_empty() {
         Ok(merged)
@@ -830,6 +848,25 @@ fn merge_named<T>(
         } else {
             out.insert(name, value);
         }
+    }
+}
+
+/// The built-in struct type of imported web assets (RFC 0024), which has no source declaration.
+fn web_asset_type_info() -> TypeInfo {
+    let field = |name: &str| TypeField {
+        name: name.to_string(),
+        ty: TypeRef {
+            kind: crate::ast::TypeRefKind::Simple(crate::ast::Ident {
+                name: "String".to_string(),
+                span: Span::default(),
+            }),
+            span: Span::default(),
+        },
+        default_fn: None,
+    };
+    TypeInfo {
+        name: WEB_ASSET_TYPE.to_string(),
+        fields: vec![field("url"), field("integrity"), field("text")],
     }
 }
 
@@ -2552,6 +2589,19 @@ impl FuncBuilder {
                 self.emit(Instr::Push(Const::String(text.clone())));
             }
             ImportedAssetValue::Json(json) => self.lower_json_const(json),
+            ImportedAssetValue::Web(asset) => {
+                self.emit(Instr::Push(Const::String(asset.url.clone())));
+                self.emit(Instr::Push(Const::String(asset.integrity.clone())));
+                self.emit(Instr::Push(Const::String(asset.text.clone())));
+                self.emit(Instr::MakeStruct {
+                    name: crate::runtime_assets::WEB_ASSET_TYPE.to_string(),
+                    fields: vec![
+                        "url".to_string(),
+                        "integrity".to_string(),
+                        "text".to_string(),
+                    ],
+                });
+            }
         }
     }
 

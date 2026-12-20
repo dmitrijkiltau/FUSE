@@ -27,7 +27,7 @@ pub mod observability;
 pub mod openapi;
 pub mod parser;
 pub mod refinement;
-mod runtime_assets;
+pub mod runtime_assets;
 mod runtime_capabilities;
 mod runtime_io;
 mod runtime_svg;

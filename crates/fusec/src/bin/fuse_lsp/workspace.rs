@@ -998,6 +998,10 @@ fn load_import_asset_for_relink(
     };
     let value = match kind {
         ImportedAssetKind::Markdown => ImportedAssetValue::Markdown(text),
+        ImportedAssetKind::Web => match fusec::loader::imported_web_asset_value(&key, text) {
+            Some(value) => value,
+            None => return None,
+        },
         ImportedAssetKind::Json => match fuse_rt::json::decode(&text) {
             Ok(json) => ImportedAssetValue::Json(json),
             Err(err) => {

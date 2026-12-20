@@ -50,3 +50,4 @@ See `CONTRIBUTING.md` for criteria on when RFCs are required.
 - `0021-named-call-arguments.md` (`Implemented`)
 - `0022-locale-boundary-scalar.md` (`Implemented`)
 - `0023-builtin-named-arguments.md` (`Proposed`)
+- `0024-web-asset-imports.md` (`Accepted`)

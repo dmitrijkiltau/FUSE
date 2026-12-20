@@ -11,6 +11,9 @@ use crate::diag::Diagnostics;
 use crate::frontend::html_shorthand::{CanonicalizationPhase, validate_named_args_for_phase};
 use crate::frontend::html_tag_builtin::should_use_html_tag_builtin;
 use crate::html_tags::{self, HtmlTagKind};
+/// Type of the value a `.css`/`.js`/`.mjs`/`.svg` import evaluates to (RFC 0024).
+pub(crate) const WEB_ASSET_TYPE: &str = crate::runtime_assets::WEB_ASSET_TYPE;
+
 use crate::loader::{ImportedAsset, ImportedAssetKind, ModuleId, ModuleLink, ModuleMap};
 use crate::refinement::{
     NumberLiteral, RefinementConstraint, base_is_string_like, parse_constraints,
@@ -2347,6 +2350,20 @@ impl<'a> Checker<'a> {
             }
         }
         let field_ty = match inner {
+            Ty::Struct(ref name_ty) if name_ty == WEB_ASSET_TYPE => {
+                if matches!(name.name.as_str(), "url" | "integrity" | "text") {
+                    Ty::String
+                } else {
+                    self.diags.error(
+                        name.span,
+                        format!(
+                            "unknown field {} on Asset (fields: url, integrity, text)",
+                            name.name
+                        ),
+                    );
+                    Ty::Unknown
+                }
+            }
             Ty::Struct(ref name_ty) => {
                 if associated_receiver {
                     if let Some(resolved) =
@@ -4855,6 +4872,7 @@ impl<'a> Checker<'a> {
         match asset.kind {
             ImportedAssetKind::Markdown => Ty::String,
             ImportedAssetKind::Json => Ty::Unknown,
+            ImportedAssetKind::Web => Ty::Struct(WEB_ASSET_TYPE.to_string()),
         }
     }
 

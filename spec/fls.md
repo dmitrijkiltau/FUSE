@@ -628,6 +628,7 @@ Import path classification:
 - explicit `.fuse` paths are module imports
 - explicit `.md` paths are Markdown asset imports
 - explicit `.json` paths are JSON asset imports
+- explicit `.css`, `.js`, `.mjs` and `.svg` paths are web asset imports (RFC 0024)
 - any other explicit extension in import position is rejected as unsupported
 
 Module imports register an alias for qualified access (`Foo.bar`, `Foo.Config.field`, `Foo.Enum.Variant`).
@@ -650,12 +651,18 @@ Module import resolution rules:
 
 Asset import rules:
 
-- asset imports are supported only as `import Name from "path.ext"` where `ext` is `.md` or `.json`
+- asset imports are supported only as `import Name from "path.ext"` where `ext` is `.md`, `.json`, `.css`, `.js`, `.mjs` or `.svg`
 - `root:` and `dep:` path resolution apply to asset imports using the same repository/package rules
   as module imports
 - `.md` imports bind a local immutable `String` containing the exact UTF-8 file contents
 - `.json` imports bind a local immutable runtime value equivalent to `json.decode(text)`; static
   typing remains intentionally conservative
+- `.css`, `.js`, `.mjs` and `.svg` imports (RFC 0024) bind an immutable `Asset` with the `String`
+  fields `url`, `integrity` and `text`; any other field is a type error. `Asset` has no literal and
+  no constructor and cannot be named in a type annotation. `url` is the content-addressed public
+  URL `/_assets/<stem>.<hash>.<ext>` (see `spec/runtime.md`); `integrity` is the `sha384-...`
+  Subresource Integrity digest; `text` is the exact UTF-8 contents, so an SVG imports inline with
+  `html.raw(Logo.text)`. A missing or unreadable file is a load-time error
 - asset imports are values, not modules: they do not create a namespace and do not expose named exports
 - `import {A, B} from "./data.json"` and `import X as Y from "./data.json"` are load-time errors
 - JSON/LSP diagnostics for asset import form and extension failures use stable codes
@@ -687,8 +694,8 @@ Package dependency resolution (`dep:` imports):
   `Auth = "./deps/auth"` (bare path), `Auth = { path = "./deps/auth" }` (inline table),
   `[dependencies.Auth] path = "./deps/auth"` (section table).
 - `dep:<Name>/<path>` resolves against `<dep-root>` using ordinary import classification:
-  module targets default to `.fuse` when no extension is present, while explicit `.md` / `.json`
-  targets remain asset imports.
+  module targets default to `.fuse` when no extension is present, while explicit `.md` / `.json` /
+  `.css` / `.js` / `.mjs` / `.svg` targets remain asset imports.
 - dependency resolution is transitive: each dependency's own `fuse.toml` is read and its
   named sub-dependencies are merged into the consumer's dep map; the direct consumer's deps
   always shadow any same-named sub-dependencies.

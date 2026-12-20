@@ -928,10 +928,19 @@ impl Interpreter {
             HashMap::new();
         let mut module_import_assets: HashMap<ModuleId, HashMap<String, ImportedAsset>> =
             HashMap::new();
+        let mut web_assets = Vec::new();
         for (id, unit) in &registry.modules {
             module_maps.insert(*id, unit.modules.clone());
             module_import_items.insert(*id, unit.import_items.clone());
             module_import_assets.insert(*id, unit.import_assets.clone());
+            web_assets.extend(
+                unit.import_assets
+                    .values()
+                    .filter_map(|asset| match &asset.value {
+                        ImportedAssetValue::Web(web) => Some(web.clone()),
+                        _ => None,
+                    }),
+            );
             for item in &unit.program.items {
                 match item {
                     Item::Fn(decl) => {
@@ -969,6 +978,7 @@ impl Interpreter {
                 }
             }
         }
+        crate::runtime_assets::register_web_assets(&web_assets);
         Self {
             env: Env::new(),
             configs: HashMap::new(),
@@ -3831,6 +3841,16 @@ impl Interpreter {
         service: &ServiceDecl,
         request: &HttpRequest,
     ) -> ExecResult<String> {
+        if request.method == "HEAD" {
+            // Only imported web assets answer `HEAD` (RFC 0024).
+            let head_path = request.path.split('?').next().unwrap_or(&request.path);
+            if let Some(response) = self.try_static_response("HEAD", head_path) {
+                return Ok(observability::inject_request_id_header(
+                    response,
+                    &request.request_id,
+                ));
+            }
+        }
         let verb = match request.method.as_str() {
             "GET" => HttpVerb::Get,
             "POST" => HttpVerb::Post,
@@ -4026,6 +4046,14 @@ impl Interpreter {
     }
 
     fn try_static_response(&self, method: &str, path: &str) -> Option<String> {
+        if let Some(asset) = crate::runtime_assets::serve_web_asset(method, path) {
+            let raw = self.http_response_with_type(asset.status, asset.body, &asset.content_type);
+            return Some(crate::runtime_assets::finish_web_asset_response(
+                raw,
+                asset.immutable,
+                asset.head_only,
+            ));
+        }
         if method != "GET" {
             return None;
         }
@@ -5771,6 +5799,19 @@ fn runtime_value_for_imported_asset(asset: &ImportedAsset) -> Value {
     match &asset.value {
         ImportedAssetValue::Markdown(text) => Value::String(text.clone()),
         ImportedAssetValue::Json(json) => crate::runtime_types::json_to_value(json),
+        ImportedAssetValue::Web(asset) => {
+            let mut fields = HashMap::new();
+            fields.insert("url".to_string(), Value::String(asset.url.clone()));
+            fields.insert(
+                "integrity".to_string(),
+                Value::String(asset.integrity.clone()),
+            );
+            fields.insert("text".to_string(), Value::String(asset.text.clone()));
+            Value::Struct {
+                name: crate::runtime_assets::WEB_ASSET_TYPE.to_string(),
+                fields,
+            }
+        }
     }
 }
 

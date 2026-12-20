@@ -752,6 +752,19 @@ Imported asset runtime values:
   additional runtime file read for imported assets
 - missing files, unreadable files, invalid UTF-8, and invalid JSON fail during load/check
 - relative, `root:`, and `dep:` resolution semantics match ordinary import resolution
+- `import Style from "./style.css"` (also `.js`, `.mjs`, `.svg`; RFC 0024) evaluates to an
+  immutable `Asset` struct with `String` fields `url`, `integrity` and `text`. `url` is
+  `/_assets/<stem>.<hash>.<ext>`, where `<hash>` is the first 10 hex digits of the SHA-256 of the
+  contents and `<stem>` is the file name with characters outside `[A-Za-z0-9._-]` replaced by `-`;
+  `integrity` is `sha384-` plus the base64 SHA-384 of the contents. The bytes are part of the
+  program (including AOT binaries); serving reads no file
+- every web asset imported anywhere in the loaded program is served by the HTTP runtime at its
+  `url` for `GET` and `HEAD`, before routes and before `FUSE_STATIC_DIR`, with
+  `Content-Type` `text/css; charset=utf-8`, `text/javascript; charset=utf-8` (`.js`, `.mjs`) or
+  `image/svg+xml`, and `Cache-Control: public, max-age=31536000, immutable`. Any other path under
+  `/_assets/` (including a stale hash) is `404`, and other methods under it are not served
+- FUSE does not parse, bundle or rewrite web assets: relative references inside a stylesheet or
+  script resolve against `/_assets/` and are not rewritten
 - asset imports are distinct from `asset(path)` public-URL lookup and `svg.inline(path)` HTML loading
 
 Compile-time sugar affecting HTML builtins:

@@ -226,12 +226,22 @@ pub struct ModuleUnit {
 pub enum ImportedAssetKind {
     Markdown,
     Json,
+    /// `.css`, `.js`, `.mjs`, `.svg` (RFC 0024): served at a content-hashed URL.
+    Web,
 }
 
 #[derive(Clone, Debug)]
 pub enum ImportedAssetValue {
     Markdown(String),
     Json(rt_json::JsonValue),
+    Web(crate::runtime_assets::WebAsset),
+}
+
+/// The value of a web asset import, `None` when the extension is not a web asset kind.
+pub fn imported_web_asset_value(path: &Path, text: String) -> Option<ImportedAssetValue> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let stem = path.file_stem()?.to_str()?;
+    crate::runtime_assets::build_web_asset(stem, &ext, text).map(ImportedAssetValue::Web)
 }
 
 #[derive(Clone, Debug)]
@@ -269,6 +279,7 @@ fn classify_path_extension(path: &Path) -> ImportPathKind {
         "fuse" => ImportPathKind::Module,
         "md" => ImportPathKind::Asset(ImportedAssetKind::Markdown),
         "json" => ImportPathKind::Asset(ImportedAssetKind::Json),
+        "css" | "js" | "mjs" | "svg" => ImportPathKind::Asset(ImportedAssetKind::Web),
         _ => ImportPathKind::UnsupportedAssetExtension,
     }
 }
@@ -1272,6 +1283,10 @@ impl ModuleLoader {
         };
         let value = match kind {
             ImportedAssetKind::Markdown => ImportedAssetValue::Markdown(text),
+            ImportedAssetKind::Web => match imported_web_asset_value(&key, text) {
+                Some(value) => value,
+                None => return None,
+            },
             ImportedAssetKind::Json => match rt_json::decode(&text) {
                 Ok(json) => ImportedAssetValue::Json(json),
                 Err(err) => {
@@ -1398,5 +1413,7 @@ fn unsupported_import_extension_message(raw: &str) -> String {
         .and_then(|ext| ext.to_str())
         .map(|ext| format!(".{ext}"))
         .unwrap_or_else(|| "unknown".to_string());
-    format!("unsupported import extension {ext}; only .fuse, .md, and .json are supported")
+    format!(
+        "unsupported import extension {ext}; only .fuse, .md, .json, .css, .js, .mjs, and .svg are supported"
+    )
 }

@@ -178,6 +178,8 @@ pub struct Program {
     pub types: HashMap<String, TypeInfo>,
     pub enums: HashMap<String, EnumInfo>,
     pub services: HashMap<String, Service>,
+    /// Imported `.css`/`.js`/`.mjs`/`.svg` files the HTTP runtime serves (RFC 0024), sorted by URL.
+    pub web_assets: Vec<crate::runtime_assets::WebAsset>,
 }
 
 pub mod lower;

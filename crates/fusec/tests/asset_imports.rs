@@ -294,3 +294,219 @@ fn main():
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+// RFC 0024: web asset imports (`.css`, `.js`, `.mjs`, `.svg`).
+
+const WEB_SRC: &str = r#"
+import Style from "./style.css"
+import App from "./app.mjs"
+import Logo from "./logo.svg"
+
+service Site at "/":
+  get "/" -> Html:
+    return html():
+      head():
+        link(rel="stylesheet" href=Style.url integrity=Style.integrity)
+      body():
+        div(): html.raw(Logo.text)
+        script(src=App.url type="module")
+
+app "Demo":
+  print(Style.url)
+  print(Style.integrity)
+  print(App.url)
+  print(Logo.url)
+  print(Style.text)
+  serve(PORT)
+"#;
+
+fn write_web_project(prefix: &str, port: u16) -> (PathBuf, PathBuf) {
+    let dir = temp_dir(prefix);
+    write(
+        &dir.join("fuse.toml"),
+        "[package]\nentry = \"main.fuse\"\napp = \"Demo\"\n",
+    );
+    write(&dir.join("style.css"), "body { color: red; }\n");
+    write(&dir.join("app.mjs"), "console.log(1);\n");
+    write(
+        &dir.join("logo.svg"),
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>\n",
+    );
+    let main_path = dir.join("main.fuse");
+    write(&main_path, &WEB_SRC.replace("PORT", &port.to_string()));
+    (dir, main_path)
+}
+
+fn free_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.local_addr().expect("addr").port()
+}
+
+fn http(port: u16, request: &str) -> String {
+    use std::io::{Read, Write};
+    for _ in 0..100 {
+        if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .expect("timeout");
+            stream.write_all(request.as_bytes()).expect("write");
+            let mut out = String::new();
+            let _ = stream.read_to_string(&mut out);
+            return out;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("server did not start on port {port}");
+}
+
+fn get(port: u16, method: &str, path: &str) -> String {
+    http(
+        port,
+        &format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+    )
+}
+
+#[test]
+fn web_asset_imports_serve_identically_on_ast_and_native_backends() {
+    let mut served = Vec::new();
+    let mut printed = Vec::new();
+    for backend in ["ast", "native"] {
+        let port = free_port();
+        let (dir, main_path) = write_web_project("fuse_web_asset_serve", port);
+        let child = Command::new(env!("CARGO_BIN_EXE_fusec"))
+            .arg("--run")
+            .arg("--backend")
+            .arg(backend)
+            .arg(&main_path)
+            .env("FUSE_MAX_REQUESTS", "7")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn fusec");
+
+        let page = get(port, "GET", "/");
+        let css_url = page
+            .split("href=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .expect("stylesheet url in page")
+            .to_string();
+        assert!(css_url.starts_with("/_assets/style.") && css_url.ends_with(".css"));
+        assert!(page.contains("integrity=\"sha384-"), "page: {page}");
+        assert!(page.contains("<svg xmlns"), "inline svg missing: {page}");
+
+        let js_url = page
+            .split("src=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .expect("script url in page")
+            .to_string();
+        let css = get(port, "GET", &css_url);
+        let js = get(port, "GET", &js_url);
+        let head = get(port, "HEAD", &css_url);
+        let stale = get(port, "GET", "/_assets/style.0000000000.css");
+        let bare = get(port, "GET", "/_assets/style.css");
+        let post = get(port, "POST", &css_url);
+
+        assert!(css.starts_with("HTTP/1.1 200"), "css: {css}");
+        assert!(css.contains("Content-Type: text/css; charset=utf-8"));
+        assert!(css.contains("Cache-Control: public, max-age=31536000, immutable"));
+        assert!(css.ends_with("body { color: red; }\n"));
+        assert!(js.contains("Content-Type: text/javascript; charset=utf-8"));
+        assert!(head.starts_with("HTTP/1.1 200") && head.ends_with("\r\n\r\n"));
+        assert!(head.contains("Content-Length: 21"));
+        assert!(stale.starts_with("HTTP/1.1 404"));
+        assert!(bare.starts_with("HTTP/1.1 404"));
+        assert!(!post.starts_with("HTTP/1.1 200"));
+
+        let output = child.wait_with_output().expect("wait");
+        assert!(
+            output.status.success(),
+            "{backend} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        // Request ids differ per run only by backend-independent counters; strip them.
+        let strip = |text: &str| {
+            text.lines()
+                .filter(|line| !line.starts_with("X-Request-Id"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        served.push([css, js, head, stale, bare].map(|r| strip(&r)));
+        printed.push(String::from_utf8_lossy(&output.stdout).to_string());
+        let _ = fs::remove_dir_all(&dir);
+    }
+    assert_eq!(
+        served[0], served[1],
+        "served responses differ between backends"
+    );
+    assert_eq!(printed[0], printed[1], "printed asset values differ");
+    assert!(printed[0].contains("/_assets/style."));
+    assert!(printed[0].contains("sha384-"));
+}
+
+#[test]
+fn web_asset_loader_values_are_content_addressed() {
+    let (dir, main_path) = write_web_project("fuse_web_asset_loader", 0);
+    let src = fs::read_to_string(&main_path).expect("read main");
+    let (registry, diags) = fusec::load_program_with_modules(&main_path, &src);
+    assert!(
+        diags.is_empty(),
+        "{:?}",
+        diags.iter().map(|d| &d.message).collect::<Vec<_>>()
+    );
+    let root = registry.modules.get(&registry.root).expect("root module");
+    let ImportedAssetValue::Web(style) = &root.import_assets["Style"].value else {
+        panic!("Style is not a web asset");
+    };
+    assert_eq!(style.text, "body { color: red; }\n");
+    assert!(style.url.starts_with("/_assets/style.") && style.url.ends_with(".css"));
+    assert!(style.integrity.starts_with("sha384-"));
+    let ImportedAssetValue::Web(logo) = &root.import_assets["Logo"].value else {
+        panic!("Logo is not a web asset");
+    };
+    assert_eq!(logo.content_type, "image/svg+xml");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn web_asset_imports_report_missing_files_and_unknown_fields() {
+    let dir = temp_dir("fuse_web_asset_errors");
+    let main_path = dir.join("main.fuse");
+    write(&dir.join("style.css"), "a{}\n");
+
+    let missing = r#"
+import Style from "./stlye.css"
+
+fn main():
+  print(Style.url)
+"#;
+    let (_registry, diags) = fusec::load_program_with_modules(&main_path, missing);
+    assert!(
+        diags
+            .iter()
+            .any(|diag| diag.code.as_deref() == Some("FUSE_ASSET_MISSING")),
+        "expected missing asset diagnostic, got {:?}",
+        diags.iter().map(|d| &d.message).collect::<Vec<_>>()
+    );
+
+    let src = r#"
+import Style from "./style.css"
+
+app "Demo":
+  print(Style.nope)
+"#;
+    write(&main_path, src);
+    let output = Command::new(env!("CARGO_BIN_EXE_fusec"))
+        .arg("--check")
+        .arg(&main_path)
+        .output()
+        .expect("run fusec --check");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("unknown field nope on Asset"),
+        "stderr: {stderr}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
