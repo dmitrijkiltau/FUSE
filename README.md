@@ -51,14 +51,14 @@ The runtime applies those contracts at boundaries instead of requiring repeated 
 
 - `Normative`: No.
 - `Front door`: Yes. This is the single onboarding entry point for the repository.
-- `Owned concerns`: installation prerequisites, day-1 commands, build/test/release workflows,
-  artifact matrix, and documentation routing.
+- `Owned concerns`: installation prerequisites, day-1 commands, CLI and manifest overview, quality
+  gates, artifact matrix, and documentation routing.
 - `Conflict policy`: if this file conflicts with `spec/fls.md`, `spec/runtime.md`, `governance/scope.md`, or
   `governance/VERSIONING_POLICY.md`, defer to the document that owns that concern.
 
 ## Status
 
-FUSE `v1.3.x` is the current stable line. `v1.0.0` froze the additive `0.9.x` surface, and later
+FUSE `v1.4.x` is the current stable line. `v1.0.0` froze the additive `0.9.x` surface, and later
 `1.x` minor releases only add to it. Release notes are in `CHANGELOG.md`.
 
 Compatibility is defined by documented behavior in `spec/fls.md`, `spec/runtime.md`, `governance/scope.md`, and
@@ -70,7 +70,7 @@ for older projects.
 ## Requirements
 
 - Rust toolchain (stable)
-- SQLite development libraries (`libsqlite3-dev` / `sqlite-devel`)
+- C compiler and linker (SQLite is bundled and built from source)
 
 ## Quick start
 
@@ -88,152 +88,24 @@ for older projects.
 ./scripts/fuse lsp
 ```
 
-## Strings
+## Language tour
 
-FUSE supports both single-line and multiline string literals:
+| Topic | Guide |
+|---|---|
+| Types, strings, refinements, results | [Types](guides/reference.md#types) |
+| Modules, asset imports, capabilities (`requires`) | [Modules and Imports](guides/reference.md#modules-and-imports) |
+| Config loading and `.env` | [Config](guides/reference.md#config) |
+| Services, request/response primitives, OpenAPI | [Services and HTTP](guides/reference.md#services-and-http) |
+| Outbound HTTP | [HTTP Client](guides/reference.md#http-client) |
+| Queries, transactions, migrations | [Database](guides/reference.md#database) |
+| Typed error domains and `?!` | [Error Handling](guides/reference.md#error-handling) |
+| `spawn` / `await` | [Concurrency](guides/reference.md#concurrency) |
+| Components and HTML | [HTML DSL](guides/reference.md#html-dsl) |
+| Forms, `std:htmx`, page/fragment patterns | [HTMX guide](guides/htmx.md), `examples/notes-htmx/` |
+| Runtime environment variables | [Environment Variables](guides/reference.md#environment-variables) |
 
-- `"..."` for standard strings
-- `"""..."""` for multiline text (useful for SQL/query text)
-- `${expr}` interpolation works in both forms
-
-```fuse
-db.exec("""create table if not exists users (
-  id int primary key,
-  name text
-)""")
-```
-
-## Static asset imports
-
-FUSE keeps imports strict and deterministic, but `0.9.7` also allows checked value imports from
-Markdown and JSON files:
-
-```fuse
-import Docs from "./README.md"
-import SeedData from "./seed.json"
-
-app "assets":
-  print(Docs)
-  print(json.encode(SeedData))
-```
-
-- `.md` imports bind the exact UTF-8 file contents as `String`
-- `.json` imports bind the decoded runtime value
-- only `import Name from "path.ext"` is supported for asset files in `0.9.7`
-- asset imports are values, not modules: no named asset imports, no module aliases, no custom
-  import-loader/plugin system
-- JSON/LSP diagnostics for loader/import failures use stable code families (`FUSE_IMPORT_*`,
-  `FUSE_ASSET_*`) for editor and CI consumers
-- additional loader consistency coverage now includes dependency cycles (`FUSE_DEP_CYCLE`),
-  derived-type resolution failures (`FUSE_TYPE_DERIVE_*`), and duplicate exported symbols
-  (`FUSE_SYMBOL_DUPLICATE`)
-
-## Module capabilities
-
-Capability boundaries are declared at module top-level and enforced at compile-time:
-
-```fuse
-requires db
-requires network
-```
-
-Current capability checks:
-
-- `db.exec/query/one/from` and `db.from(...).{select,where,order_by,limit,insert,upsert,update,delete,count,one,all,exec}` require `requires db`
-- typed query forms `db.from(...).select([...]).one<T>()` / `.all<T>()` validate rows into declared `type` values
-- `serve(...)` requires `requires network`
-- `http.request/get/post` require `requires network`
-- `time(...)` / `time.*` require `requires time`
-- `crypto.*` requires `requires crypto`
-- calling imported module functions requires declaring the callee module's capabilities
-- `transaction:` blocks require `requires db` and reject non-`db` capability usage inside the block
-
-## Typed error domains
-
-Fallible boundaries require explicit error domains:
-
-- use `T!Domain` (and chained forms like `T!AuthError!DbError`) on function/service return types
-- bare `T!` is rejected at compile-time
-- `expr ?!` without an explicit error value is allowed only for `Result` propagation; `Option ?!` requires `err`
-
-## Structured concurrency
-
-`spawn`/`await` is compile-time constrained for deterministic task lifetimes:
-
-- detached task expressions are rejected
-- spawned task bindings must be awaited before leaving scope
-- spawned task bindings cannot be reassigned before `await`
-
-## Deterministic transactions
-
-`transaction:` introduces a constrained DB transaction scope:
-
-- commits on success, rolls back on block failure
-- the containing module must declare `requires db`
-- the containing module must not declare non-`db` capabilities
-- rejects `spawn`, `await`, early `return`, and `break`/`continue` inside the block
-- rejects non-`db` capability usage inside the block
-
-## HTTP request/response primitives
-
-Service routes can directly access HTTP headers/cookies without custom runtime glue:
-
-- `request.header(name: String) -> String?` reads inbound headers (case-insensitive)
-- `request.cookie(name: String) -> String?` reads inbound cookie values
-- `response.header(name: String, value: String)` appends response headers
-- `response.cookie(name: String, value: String)` appends `Set-Cookie` headers
-- `response.delete_cookie(name: String)` emits cookie-expiration `Set-Cookie` headers
-
-→ `spec/runtime.md` § HTTP observability for request ID lifecycle, logging env vars, and health route patterns.
-
-## HTTP client API
-
-Modules with `requires network` can also issue outbound HTTP requests:
-
-- `http.request(method: String, url: String, body?: String, headers?: Map<String, String>, timeout_ms?: Int) -> http.response!http.error`
-- `http.get(url: String, headers?: Map<String, String>, timeout_ms?: Int) -> http.response!http.error`
-- `http.post(url: String, body: String, headers?: Map<String, String>, timeout_ms?: Int) -> http.response!http.error`
-
-The outbound client supports both `http://` and validated `https://` URLs.
-
-→ `spec/runtime.md` § HTTP client for status codes, TLS behavior, timeout defaults, header rules, redirect policy, and response/error shapes.
-
-## Forms, HTMX, and route annotations
-
-Routes can bind `application/x-www-form-urlencoded` bodies with `form T`, which validates like
-`body T`. `std:htmx` exposes `HX-*` request inspection and response directives, and `@no_openapi`
-keeps a route out of OpenAPI output and the built-in UI:
-
-```fuse
-requires network
-
-import Htmx from "std:htmx"
-
-type NoteForm:
-  title: String(1..80)
-
-service Notes at "/notes":
-  @no_openapi
-  post "/" form NoteForm -> Html:
-    if Htmx.is_request():
-      Htmx.trigger("note-saved")
-    return div():
-      html.text(form.title)
-
-app "notes":
-  serve(3000)
-```
-
-→ `guides/htmx.md` for page/fragment patterns and the `std:htmx` API, and `examples/notes-htmx/`
-for a complete application.
-
-## Strict architecture mode
-
-`fuse check --strict-architecture` enables additional architecture validation:
-
-- capability purity (declared `requires` capabilities must be used)
-- cross-layer import-cycle rejection
-- error-domain isolation (boundary signatures in a module cannot mix domains from multiple modules)
+The exact rules are in `spec/fls.md` (syntax, types, static checks) and `spec/runtime.md`
+(runtime behavior).
 
 ## Package commands
 
@@ -252,20 +124,20 @@ for a complete application.
 | `fuse lsp` | Start the language server |
 | `fuse version` / `fuse --version` / `fuse -V` | Print the CLI version |
 
-Global CLI output option:
+CLI options:
 
 - `--color auto|always|never` controls ANSI colors for diagnostics/status output and runtime
   `log(...)` level tags.
   `auto` is default and respects `NO_COLOR`.
 - `--diagnostics json` switches CLI diagnostics on stderr to JSON Lines for editor/CI consumers.
-  → `spec/runtime.md` § CLI diagnostics for the full field schema, error code taxonomy, and step marker format.
+  → `spec/runtime.md` § CLI binding for the full field schema, error code taxonomy, and step marker format.
 - `--frozen` is supported by `fuse check|run|build|test` and fails with
   `[FUSE_LOCK_FROZEN]` if dependency resolution would rewrite `fuse.lock`.
 - `fuse test --filter <pattern>` runs only test blocks whose names contain `<pattern>`
   (case-sensitive substring match).
-- `fuse openapi` emits OpenAPI 3.0 JSON for the selected file or package entry on stdout.
-- `--strict-architecture` enables strict architecture checks in semantic analysis
-  (primarily used with `fuse check` and `fuse build`).
+- `--strict-architecture` adds checks for unused capabilities, cross-layer import cycles, and mixed
+  error domains (primarily used with `fuse check` and `fuse build`).
+  → `spec/fls.md` § Imports and modules.
 
 Build-specific options:
 
@@ -275,19 +147,9 @@ Build-specific options:
 - `fuse build --aot` forces AOT output in debug profile.
 - AOT-emitting builds (`--aot`, `--release`, or `[build].native_bin`) print
   `[build] aot [n/6] ...` progress stages for compile/link steps.
-- If `[build].openapi` is configured, `fuse build` also writes generated OpenAPI JSON to that
-  path after a successful build.
-- `fuse build` remains the explicit non-AOT local development path (cache artifacts only).
+- Plain `fuse build` writes cache artifacts only, unless `[build].native_bin` is set.
 
-OpenAPI-specific behavior:
-
-- `fuse openapi --manifest-path <pkg>` uses the package entry resolved from `fuse.toml`.
-- `[build].openapi` paths are resolved relative to the package directory unless they are absolute.
-- Parent directories for `[build].openapi` are created automatically when needed.
-- The built-in OpenAPI UI serves HTML at `[serve].openapi_path` (default `/docs`) and the raw
-  JSON document at `<openapi_path>/openapi.json`.
-- `fuse dev` enables the built-in OpenAPI UI by default; `fuse run` leaves it off unless
-  `[serve].openapi_ui = true`.
+→ [OpenAPI](guides/reference.md#openapi) for `fuse openapi`, `[build].openapi`, and the built-in UI.
 
 Packages use a `fuse.toml` manifest. Minimal example:
 
@@ -307,17 +169,6 @@ backend = "native"
 - `[assets.hooks]`: `before_build` for external pre-build hooks
 - `[vite]`: `dev_url` for dev proxy fallback, `dist_dir` for production statics
 - `[dependencies]`: package dependencies
-
-Example OpenAPI manifest settings:
-
-```toml
-[build]
-openapi = "build/openapi.json"
-
-[serve]
-openapi_ui = true
-openapi_path = "/docs"
-```
 
 ### Dependency contract
 
@@ -356,64 +207,23 @@ Rules:
 
 ### Build artifacts
 
-Cache outputs are stored in `.fuse/build/` (`program.native`).
-Cache validity uses content hashes (module graph + `fuse.toml` + `fuse.lock`) in `program.meta` v3.
-Native/IR cache reuse also requires matching build fingerprints (target triple, Rust toolchain, CLI version).
-`fuse check` also writes incremental metadata (`check.meta` / `check.strict.meta`) and skips
-unchanged modules by hash on warm runs.
-Workspace checks and the language server may also persist reusable data under `.fuse-cache/`
-(`check-*.tsv`, `lsp-index-*.json`) until explicitly pruned.
+- `.fuse/build/` holds build output and caches. Cache validity uses content hashes (module graph,
+  `fuse.toml`, `fuse.lock`) and build fingerprints (target triple, Rust toolchain, CLI version).
+  Clear it with `fuse build --clean`.
+- `.fuse-cache/` holds reusable data from workspace checks and the language server. Prune it with
+  `fuse clean --cache [<path>|--manifest-path <path>]`.
 
-Deployable AOT output:
-
-- `fuse build --release` emits `.fuse/build/program.aot` (`.exe` on Windows) by default.
-- `fuse build --aot` also emits AOT output (debug profile).
-- `[build].native_bin` overrides the AOT output path and remains supported.
-- `[build].openapi` writes generated OpenAPI JSON to the configured path on successful builds.
-
-→ `ops/AOT_RELEASE_CONTRACT.md` for the full AOT binary contract: build metadata, fatal envelope format, exit codes, signal handling, and config resolution order.
-
-Use `fuse build --clean` to clear `.fuse/build`.
-Use `fuse clean --cache [<path>|--manifest-path <path>]` to prune `.fuse-cache` directories
-under the current root or a selected package/workspace root.
-
-## Config loading
-
-Config values are resolved in order:
-
-1. Environment variables
-2. Config file (`config.toml` by default; override with `FUSE_CONFIG`)
-3. Default expressions in `config` blocks
-
-The CLI loads `.env` from the package directory and sets only missing variables.
-
-## Environment variables
-
-| Variable | Default | Description |
-|---|---|---|
-| `FUSE_DB_URL` | `unset` | Database connection URL (`sqlite://path`) |
-| `DATABASE_URL` | `unset` | Fallback DB URL when `FUSE_DB_URL` is unset |
-| `FUSE_CONFIG` | `config.toml` | Config file path |
-| `FUSE_HOST` | `127.0.0.1` | HTTP server bind host |
-| `FUSE_LOG` | `info` | Minimum log level (`trace`/`debug`/`info`/`warn`/`error`) |
-| `NO_COLOR` | `unset` | Disables ANSI color when set |
-| `FUSE_REQUEST_LOG` | `unset` | `structured` for JSON request logging on stderr |
-
-→ `spec/runtime.md` § Environment variables for the full reference.
+→ `ops/AOT_RELEASE_CONTRACT.md` for the AOT binary contract: build metadata, fatal envelope format,
+exit codes, signal handling, and config resolution order.
 
 ## Development
 
-### Build and test
+Layout, build and test commands, and invariants are in [AGENTS.md](AGENTS.md). The pull request
+process is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
-```bash
-# Compiler tests (default)
-./scripts/cargo_env.sh cargo test -p fusec
-
-# CLI tests
-./scripts/cargo_env.sh cargo test -p fuse
-```
-
-Always run Cargo through `scripts/cargo_env.sh` to avoid cross-device link errors.
+Build feature: `seed-lexer` (on `fusec` and `fuse`) builds the Rust lexer `lexer.rs` in place of the
+default FUSE lexer, for recovery and comparison (RFC 0018). Set `FUSE_LEXER=seed` on
+`scripts/cargo_env.sh` to use it.
 
 ### Quality gates
 
@@ -422,13 +232,15 @@ Always run Cargo through `scripts/cargo_env.sh` to avoid cross-device link error
 | Semantic suite | `./scripts/semantic_suite.sh` | Parser, type system, and boundary contract tests |
 | Authority parity | `./scripts/authority_parity.sh` | AST/native semantic authority plus AST/native/AOT observable parity lock (errors/JSON/logging/panic taxonomy/transaction/spawn) |
 | LSP suite | `./scripts/lsp_suite.sh` | LSP contracts, navigation/refactor, signature help, completion, code actions, incremental workspace behavior, perf/reliability, VS Code path resolution, and latency SLOs |
+| Bootstrap lexer | `./scripts/bootstrap_lexer_check.sh` | The FUSE lexer (`crates/fusec/src/lexer.fuse`) equals `lexer.rs` token by token (AST, native, AOT), plus its time and memory budget |
+| List scaling | `./scripts/list_scaling_gate.sh` | Time and peak-memory budget for list building and index reads on AST and native release builds |
 | Benchmarks | `./scripts/use_case_bench.sh` | Real-world workload metrics (`--median-of-3` available for reliability runs) |
 | Reliability repeat | `./scripts/reliability_repeat.sh --iterations 2` | Repeat-run stability checks for parity/LSP/benchmark-sensitive paths |
 | AOT startup/throughput benchmark | `./scripts/aot_perf_bench.sh` | Cold-start distribution + steady-state throughput comparison (JIT-native vs AOT) |
 | AOT startup SLO gate | `./scripts/check_aot_perf_slo.sh` | Enforces `ops/AOT_RELEASE_CONTRACT.md` cold-start improvement thresholds (`p50`/`p95`) |
 | Packaging verifier regression | `./scripts/packaging_verifier_regression.sh` | Cross-platform CLI+AOT archive and VSIX verifier coverage (including Windows `.exe` naming) |
 | Release integrity regression | `./scripts/release_integrity_regression.sh` | Checks checksum metadata, SPDX SBOM generation, and provenance validation against fixture release bundles |
-| Release smoke | `./scripts/release_smoke.sh` | Full pre-release gate (includes all above) |
+| Release smoke | `./scripts/release_smoke.sh` | Full pre-release gate (covers everything above except reliability repeat) |
 
 CI enforces the release smoke gate via `.github/workflows/pre-release-gate.yml`.
 
@@ -456,71 +268,23 @@ Canonical artifact names:
 Supported release matrix platforms:
 `linux-x64`, `macos-arm64`, `windows-x64`.
 
-Reproducibility + static profile policy: `ops/AOT_RELEASE_CONTRACT.md`.
-
 ```bash
 # Build release binaries
 ./scripts/build_dist.sh --release
 
-# Package host CLI bundle (archive + integrity check)
-./scripts/package_cli_artifacts.sh --release
+# Build and package all host-platform release artifacts
+./scripts/package_release.sh --release
 
-# Package host AOT reference bundle (archive + integrity check)
-./scripts/package_aot_artifact.sh --release --manifest-path .
-
-# Build official reference container image from release archive
-./scripts/package_aot_container_image.sh --archive dist/fuse-aot-linux-x64.tar.gz --tag vX.Y.Z
-
-# Package VS Code extension with bundled LSP (.vsix + integrity check)
-./scripts/package_vscode_extension.sh --release
-
-# Generate checksums and JSON metadata for release publication
-./scripts/generate_release_checksums.sh
-
-# Generate deterministic SPDX JSON SBOMs for all release payloads
+# Generate SPDX JSON SBOMs with a reproducible timestamp
 SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)" ./scripts/generate_release_sboms.sh
 
-# Reproducible metadata timestamp (optional)
-SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)" ./scripts/generate_release_checksums.sh
-
-# Install a packaged VSIX example
+# Install a packaged VSIX
 code --install-extension dist/fuse-vscode-linux-x64.vsix
-
 ```
 
-For downloaded tagged release assets:
+→ `ops/RELEASE.md` for the release steps, per-artifact scripts, and verifying downloaded assets.
 
-```bash
-sha256sum -c SHA256SUMS
-
-cosign verify-blob \
-  --certificate SHA256SUMS.pem \
-  --signature SHA256SUMS.sig \
-  --certificate-identity "https://github.com/dmitrijkiltau/fuse/.github/workflows/release-artifacts.yml@refs/tags/vX.Y.Z" \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  SHA256SUMS
-
-cosign verify-blob \
-  --certificate release-provenance.pem \
-  --signature release-provenance.sig \
-  --certificate-identity "https://github.com/dmitrijkiltau/fuse/.github/workflows/release-artifacts.yml@refs/tags/vX.Y.Z" \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  release-provenance.json
-```
-
-## Repo structure
-
-| Path | Contents |
-|---|---|
-| `crates/fusec` | Compiler: parser, semantic analysis, native runtime/JIT, LSP |
-| `crates/fuse` | Package-oriented CLI wrapper |
-| `crates/fuse-rt` | Shared runtime library |
-| `examples/` | Sample programs and packages |
-| `guides/` | GitHub-facing guides and migration docs (hand-maintained) |
-| `tools/vscode/` | VS Code extension (syntax highlighting + LSP client) |
-| `spec/` | Normative language/runtime contracts |
-| `ops/` | Release/incident contracts |
-| `governance/` | Identity/policy/process |
+→ `ops/AOT_RELEASE_CONTRACT.md` for the reproducibility and static profile policy.
 
 ## Documentation map
 
@@ -544,6 +308,7 @@ If two documents disagree, defer to the owning document listed for that tier.
 | `guides/htmx.md` | HTMX patterns and `std:htmx` usage |
 | `guides/migrations/0.8-to-0.9.md` | Migration guide for `0.8.x -> 0.9.0` |
 | `guides/migrations/0.9-to-1.0.md` | Migration guide for `0.9.x -> 1.0.0` |
+| `guides/migrations/1.3-to-1.4.md` | Migration guide for `1.3.x -> 1.4.0` |
 
 ### Operations contracts
 
@@ -570,7 +335,8 @@ If two documents disagree, defer to the owning document listed for that tier.
 
 | Document | Scope |
 |---|---|
-| `CONTRIBUTING.md` | Contribution standards, required checks, and RFC criteria |
+| `AGENTS.md` | Project layout, invariants, commands, tests, and agent operating rules |
+| `CONTRIBUTING.md` | Pull request process and RFC criteria |
 | `GOVERNANCE.md` | Maintainer roles, decision model, and escalation |
 | `CODE_OF_CONDUCT.md` | Contributor behavior expectations |
 | `SECURITY.md` | Vulnerability disclosure and response policy |

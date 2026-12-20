@@ -2,8 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use fuse_rt::json::JsonValue;
 use fusec::ast::{
-    Block, CallArg, Expr, ExprKind, ImplDecl, Item, Program, Stmt, StmtKind, TypeRef,
-    TypeRefKind,
+    Block, CallArg, Expr, ExprKind, ImplDecl, Item, Program, Stmt, StmtKind, TypeRef, TypeRefKind,
 };
 use fusec::parse_source;
 use fusec::span::Span;
@@ -106,11 +105,19 @@ pub(crate) fn handle_signature_help(
 
     let index = build_workspace_index_cached(state, &uri);
     let mut signatures = interface_signature_candidates_for_target(
-        index, &uri, &text, &program, cursor, &call.target,
+        index,
+        &uri,
+        &text,
+        &program,
+        cursor,
+        &call.target,
     );
     let fallback = signature_candidates_for_target(index, &uri, &offsets, &call.target);
     for signature in fallback {
-        if signatures.iter().any(|existing| existing.label == signature.label) {
+        if signatures
+            .iter()
+            .any(|existing| existing.label == signature.label)
+        {
             continue;
         }
         signatures.push(signature);
@@ -554,6 +561,56 @@ fn builtin_member_signature_info(base: &str, member: &str) -> Option<SignatureIn
             params: vec!["a: Bytes".to_string(), "b: Bytes".to_string()],
             documentation: Some("Compares two byte sequences in constant time.".to_string()),
         }),
+        ("text", "len") => Some(SignatureInfo {
+            label: "fn text.len(s: String) -> Int".to_string(),
+            params: vec!["s: String".to_string()],
+            documentation: Some("Returns the number of Unicode scalar values.".to_string()),
+        }),
+        ("text", "byte_len") => Some(SignatureInfo {
+            label: "fn text.byte_len(s: String) -> Int".to_string(),
+            params: vec!["s: String".to_string()],
+            documentation: Some("Returns the length in UTF-8 bytes.".to_string()),
+        }),
+        ("text", "chars") => Some(SignatureInfo {
+            label: "fn text.chars(s: String) -> List<String>".to_string(),
+            params: vec!["s: String".to_string()],
+            documentation: Some("Returns one string per Unicode scalar value.".to_string()),
+        }),
+        ("text", "slice") => Some(SignatureInfo {
+            label: "fn text.slice(s: String, start: Int, count: Int) -> String".to_string(),
+            params: vec!["s: String".to_string(), "start: Int".to_string(), "count: Int".to_string()],
+            documentation: Some("Returns `count` scalar values from `start`; a runtime error if out of range.".to_string()),
+        }),
+        ("text", "to_int") => Some(SignatureInfo {
+            label: "fn text.to_int(s: String) -> Int?".to_string(),
+            params: vec!["s: String".to_string()],
+            documentation: Some("Parses `[+-]?[0-9]+` as an `Int`; `null` if malformed or out of range.".to_string()),
+        }),
+        ("text", "to_float") => Some(SignatureInfo {
+            label: "fn text.to_float(s: String) -> Float?".to_string(),
+            params: vec!["s: String".to_string()],
+            documentation: Some("Parses a decimal `Float` (no `inf`/`nan`, no underscores); `null` if malformed.".to_string()),
+        }),
+        ("list", "len") => Some(SignatureInfo {
+            label: "fn list.len(xs: List<T>) -> Int".to_string(),
+            params: vec!["xs: List<T>".to_string()],
+            documentation: Some("Returns the element count.".to_string()),
+        }),
+        ("fs", "read") => Some(SignatureInfo {
+            label: "fn fs.read(path: String) -> String!fs.error".to_string(),
+            params: vec!["path: String".to_string()],
+            documentation: Some("Reads a whole file as UTF-8. Requires `requires fs`.".to_string()),
+        }),
+        ("fs", "write") => Some(SignatureInfo {
+            label: "fn fs.write(path: String, contents: String) -> Unit!fs.error".to_string(),
+            params: vec!["path: String".to_string(), "contents: String".to_string()],
+            documentation: Some("Creates or truncates a file. Requires `requires fs`.".to_string()),
+        }),
+        ("process", "exit") => Some(SignatureInfo {
+            label: "fn process.exit(code: Int)".to_string(),
+            params: vec!["code: Int".to_string()],
+            documentation: Some("Flushes output and ends the process with `code` (0..255).".to_string()),
+        }),
         ("json", "encode") => Some(SignatureInfo {
             label: "fn json.encode(value) -> String".to_string(),
             params: vec!["value".to_string()],
@@ -745,8 +802,7 @@ fn interface_signature_candidates_for_target(
         cursor,
         base.as_deref(),
         *base_span,
-    )
-    else {
+    ) else {
         return Vec::new();
     };
 
@@ -783,7 +839,12 @@ fn interface_signature_candidates_for_target(
             .cmp(&right.0)
             .then_with(|| left.1.cmp(&right.1))
             .then_with(|| left.2.cmp(&right.2))
-            .then_with(|| left.3.label.to_lowercase().cmp(&right.3.label.to_lowercase()))
+            .then_with(|| {
+                left.3
+                    .label
+                    .to_lowercase()
+                    .cmp(&right.3.label.to_lowercase())
+            })
             .then_with(|| left.3.label.cmp(&right.3.label))
     });
 
@@ -825,9 +886,12 @@ fn resolve_impl_member_target(
                     return Some((def.def.name, ImplMethodKind::Associated));
                 }
                 SymbolKind::Param | SymbolKind::Variable => {
-                    if let Some(ty) =
-                        infer_local_ident_type(program, cursor, base, current_impl_target.as_deref())
-                    {
+                    if let Some(ty) = infer_local_ident_type(
+                        program,
+                        cursor,
+                        base,
+                        current_impl_target.as_deref(),
+                    ) {
                         return Some((ty, ImplMethodKind::Instance));
                     }
                 }
@@ -871,7 +935,13 @@ fn infer_local_ident_type(
                         env.insert(param.name.name.clone(), ty_name);
                     }
                 }
-                return infer_ident_type_in_block(&decl.body, cursor, name, current_impl_target, &mut env);
+                return infer_ident_type_in_block(
+                    &decl.body,
+                    cursor,
+                    name,
+                    current_impl_target,
+                    &mut env,
+                );
             }
             Item::Impl(decl) => {
                 for method in &decl.methods {
@@ -1002,7 +1072,8 @@ fn record_stmt_binding(
 ) {
     match &stmt.kind {
         StmtKind::Let { name, ty, expr } | StmtKind::Var { name, ty, expr } => {
-            if let Some(binding_ty) = infer_binding_type(ty.as_ref(), expr, env, current_impl_target)
+            if let Some(binding_ty) =
+                infer_binding_type(ty.as_ref(), expr, env, current_impl_target)
             {
                 env.insert(name.name.clone(), binding_ty);
             }
@@ -1107,7 +1178,9 @@ fn stmt_uses_ident(stmt: &Stmt, ident: &str) -> bool {
         StmtKind::Assign { target, expr } => {
             expr_uses_ident(target, ident) || expr_uses_ident(expr, ident)
         }
-        StmtKind::Return { expr } => expr.as_ref().is_some_and(|expr| expr_uses_ident(expr, ident)),
+        StmtKind::Return { expr } => expr
+            .as_ref()
+            .is_some_and(|expr| expr_uses_ident(expr, ident)),
         StmtKind::If {
             cond,
             then_block,
@@ -1125,7 +1198,9 @@ fn stmt_uses_ident(stmt: &Stmt, ident: &str) -> bool {
         }
         StmtKind::Match { expr, cases } => {
             expr_uses_ident(expr, ident)
-                || cases.iter().any(|(_, block)| block_uses_ident(block, ident))
+                || cases
+                    .iter()
+                    .any(|(_, block)| block_uses_ident(block, ident))
         }
         StmtKind::For { iter, block, .. } => {
             expr_uses_ident(iter, ident) || block_uses_ident(block, ident)
@@ -1144,14 +1219,10 @@ fn expr_uses_ident(expr: &Expr, ident: &str) -> bool {
         ExprKind::Binary { left, right, .. } => {
             expr_uses_ident(left, ident) || expr_uses_ident(right, ident)
         }
-        ExprKind::Unary { expr, .. }
-        | ExprKind::Await { expr }
-        | ExprKind::Box { expr } => expr_uses_ident(expr, ident),
-        ExprKind::Call {
-            callee,
-            args,
-            ..
-        } => {
+        ExprKind::Unary { expr, .. } | ExprKind::Await { expr } | ExprKind::Box { expr } => {
+            expr_uses_ident(expr, ident)
+        }
+        ExprKind::Call { callee, args, .. } => {
             expr_uses_ident(callee, ident)
                 || args.iter().any(|arg| expr_uses_ident(&arg.value, ident))
         }
@@ -1187,7 +1258,9 @@ fn expr_uses_ident(expr: &Expr, ident: &str) -> bool {
             else_children,
         } => {
             expr_uses_ident(cond, ident)
-                || then_children.iter().any(|child| expr_uses_ident(child, ident))
+                || then_children
+                    .iter()
+                    .any(|child| expr_uses_ident(child, ident))
                 || else_if.iter().any(|(cond, children)| {
                     expr_uses_ident(cond, ident)
                         || children.iter().any(|child| expr_uses_ident(child, ident))
@@ -1202,7 +1275,9 @@ fn expr_uses_ident(expr: &Expr, ident: &str) -> bool {
             ..
         } => {
             expr_uses_ident(iter, ident)
-                || body_children.iter().any(|child| expr_uses_ident(child, ident))
+                || body_children
+                    .iter()
+                    .any(|child| expr_uses_ident(child, ident))
         }
         ExprKind::Literal(_) => false,
     }
@@ -1229,7 +1304,11 @@ fn interface_stub_candidates(
     let Some(interface) = resolve_interface_decl(index, uri, text, program, &decl.interface) else {
         return Vec::new();
     };
-    let implemented: HashSet<&str> = decl.methods.iter().map(|method| method.name.name.as_str()).collect();
+    let implemented: HashSet<&str> = decl
+        .methods
+        .iter()
+        .map(|method| method.name.name.as_str())
+        .collect();
     interface
         .decl
         .members
@@ -1327,7 +1406,7 @@ fn collect_call_context_item(item: &Item, cursor: usize, best: &mut Option<CallC
         Item::App(decl) => collect_call_context_block(&decl.body, cursor, best),
         Item::Migration(decl) => collect_call_context_block(&decl.body, cursor, best),
         Item::Test(decl) => collect_call_context_block(&decl.body, cursor, best),
-        Item::Interface(_) | Item::Impl(_) => {},
+        Item::Interface(_) | Item::Impl(_) => {}
     }
 }
 
@@ -1530,7 +1609,9 @@ fn consider_call_context(
         },
         ExprKind::Member { base, name } | ExprKind::OptionalMember { base, name } => {
             let (base, base_span) = match &base.kind {
-                ExprKind::Ident(base_ident) => (Some(base_ident.name.clone()), Some(base_ident.span)),
+                ExprKind::Ident(base_ident) => {
+                    (Some(base_ident.name.clone()), Some(base_ident.span))
+                }
                 _ => (None, None),
             };
             SignatureTarget::Member {
@@ -1635,8 +1716,7 @@ pub(crate) fn handle_completion(
     let in_html_context = cursor_in_html_context(&program, offset);
     let slot_component = component_call_at_cursor(&program, offset);
     let db_string_method = db_string_arg_method_at(&text, offset);
-    let after_at = prefix_start > 0
-        && text.as_bytes().get(prefix_start - 1).copied() == Some(b'@');
+    let after_at = prefix_start > 0 && text.as_bytes().get(prefix_start - 1).copied() == Some(b'@');
     let mut candidates: HashMap<String, CompletionCandidate> = HashMap::new();
 
     // If cursor is inside a DB method's string argument, offer table or column completions.
@@ -1849,7 +1929,8 @@ pub(crate) fn handle_completion(
         for keyword in COMPLETION_KEYWORDS {
             upsert_completion_candidate(&mut candidates, keyword, 14, None, 4, 0);
         }
-        for literal in ["true", "false", "null"] {
+        // `Ok(x)` / `Err(x)` build a `Result` (RFC 0019).
+        for literal in ["true", "false", "null", "Ok", "Err"] {
             upsert_completion_candidate(&mut candidates, literal, 14, None, 4, 0);
         }
     }
@@ -1940,13 +2021,7 @@ fn upsert_completion_candidate(
     locality: u8,
 ) {
     upsert_completion_candidate_with_insert(
-        candidates,
-        label,
-        kind,
-        detail,
-        None,
-        sort_group,
-        locality,
+        candidates, label, kind, detail, None, sort_group, locality,
     );
 }
 
@@ -2018,11 +2093,7 @@ fn completion_label_matches(label: &str, prefix: &str) -> Option<u8> {
             break;
         }
     }
-    if all_matched {
-        Some(1)
-    } else {
-        None
-    }
+    if all_matched { Some(1) } else { None }
 }
 
 fn completion_ident_start(text: &str, offset: usize) -> usize {
@@ -2231,7 +2302,12 @@ fn completion_callable_name_at_cursor(program: &Program, cursor: usize) -> Optio
                     }
                 }
             }
-            Item::Import(_) | Item::Type(_) | Item::Enum(_) | Item::Config(_) | Item::Interface(_) | Item::Impl(_) => {}
+            Item::Import(_)
+            | Item::Type(_)
+            | Item::Enum(_)
+            | Item::Config(_)
+            | Item::Interface(_)
+            | Item::Impl(_) => {}
         }
     }
 
@@ -2353,6 +2429,10 @@ fn builtin_receiver_methods(receiver: &str) -> &'static [&'static str] {
         "http" => &["request", "get", "post"],
         "time" => &["now", "sleep", "format", "parse"],
         "crypto" => &["hash", "hmac", "random_bytes", "constant_time_eq"],
+        "text" => &["len", "byte_len", "chars", "slice", "to_int", "to_float"],
+        "list" => &["len"],
+        "fs" => &["read", "write"],
+        "process" => &["exit"],
         "Htmx" => &[
             "is_request",
             "is_boosted",
@@ -2416,23 +2496,21 @@ fn component_call_in_stmt(stmt: &Stmt, cursor: usize) -> Option<String> {
             then_block,
             else_if,
             else_block,
-        } => {
-            component_call_in_expr(cond, cursor)
-                .or_else(|| component_call_in_block(then_block, cursor))
-                .or_else(|| {
-                    else_if.iter().find_map(|(c, b)| {
-                        component_call_in_expr(c, cursor)
-                            .or_else(|| component_call_in_block(b, cursor))
-                    })
+        } => component_call_in_expr(cond, cursor)
+            .or_else(|| component_call_in_block(then_block, cursor))
+            .or_else(|| {
+                else_if.iter().find_map(|(c, b)| {
+                    component_call_in_expr(c, cursor).or_else(|| component_call_in_block(b, cursor))
                 })
-                .or_else(|| {
-                    else_block
-                        .as_ref()
-                        .and_then(|b| component_call_in_block(b, cursor))
-                })
+            })
+            .or_else(|| {
+                else_block
+                    .as_ref()
+                    .and_then(|b| component_call_in_block(b, cursor))
+            }),
+        StmtKind::For { iter, block, .. } => {
+            component_call_in_expr(iter, cursor).or_else(|| component_call_in_block(block, cursor))
         }
-        StmtKind::For { iter, block, .. } => component_call_in_expr(iter, cursor)
-            .or_else(|| component_call_in_block(block, cursor)),
         _ => None,
     }
 }
@@ -2459,7 +2537,9 @@ fn component_call_in_expr(expr: &Expr, cursor: usize) -> Option<String> {
                 if is_component && span_contains(expr.span, cursor) {
                     // Check cursor is not inside an arg value or callee span.
                     let in_arg = args.iter().any(|a| span_contains(a.value.span, cursor));
-                    let in_fill = slot_fills.iter().any(|f| span_contains(f.value.span, cursor));
+                    let in_fill = slot_fills
+                        .iter()
+                        .any(|f| span_contains(f.value.span, cursor));
                     if !in_arg && !in_fill && !span_contains(callee.span, cursor) {
                         return Some(ident.name.clone());
                     }
@@ -2612,9 +2692,9 @@ fn extract_create_table_names(sql: &str, out: &mut std::collections::HashSet<Str
 fn collect_from_calls_in_block(block: &Block, out: &mut std::collections::HashSet<String>) {
     for stmt in &block.stmts {
         match &stmt.kind {
-            StmtKind::Let { expr, .. }
-            | StmtKind::Var { expr, .. }
-            | StmtKind::Expr(expr) => collect_from_calls_in_expr(expr, out),
+            StmtKind::Let { expr, .. } | StmtKind::Var { expr, .. } | StmtKind::Expr(expr) => {
+                collect_from_calls_in_expr(expr, out)
+            }
             StmtKind::Return { expr: Some(expr) } => collect_from_calls_in_expr(expr, out),
             _ => {}
         }
@@ -2716,11 +2796,28 @@ mod tests {
         let src = "requires db\n\nmigration \"setup\":\n  db.exec(\"create table if not exists posts (id integer primary key, title text not null)\")\n  db.exec(\"create table if not exists users (id integer primary key, email text not null)\")\n\nfn get_posts() -> List<Map<String, String>>:\n  return db.from(\"posts\")\n    .join(\"users\", \"\n";
         let (program, _) = fusec::parse_source(src);
         let schema = fusec::sema::db_schema::DbSchema::from_programs(std::iter::once(&program));
-        assert!(schema.is_populated(), "schema should be populated from migration");
-        let posts_cols: Vec<_> = schema.columns_for_table("posts").iter().map(|c| c.name.as_str()).collect();
+        assert!(
+            schema.is_populated(),
+            "schema should be populated from migration"
+        );
+        let posts_cols: Vec<_> = schema
+            .columns_for_table("posts")
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
         assert!(posts_cols.contains(&"id"), "posts should have id column");
-        assert!(posts_cols.contains(&"title"), "posts should have title column");
-        let users_cols: Vec<_> = schema.columns_for_table("users").iter().map(|c| c.name.as_str()).collect();
-        assert!(users_cols.contains(&"email"), "users should have email column");
+        assert!(
+            posts_cols.contains(&"title"),
+            "posts should have title column"
+        );
+        let users_cols: Vec<_> = schema
+            .columns_for_table("users")
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        assert!(
+            users_cols.contains(&"email"),
+            "users should have email column"
+        );
     }
 }

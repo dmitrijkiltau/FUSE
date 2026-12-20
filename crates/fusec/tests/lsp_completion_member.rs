@@ -192,3 +192,57 @@ fn get_posts() -> List<Map<String, String>>:
     lsp.shutdown();
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn lsp_member_completion_includes_tooling_builtins() {
+    let dir = temp_project_dir("fuse_lsp_completion_tooling");
+    fs::create_dir_all(&dir).expect("create temp dir");
+    write_project_file(
+        &dir.join("fuse.toml"),
+        "[package]\nentry = \"main.fuse\"\napp = \"Demo\"\n",
+    );
+
+    let main_src = r#"requires fs
+
+fn main():
+  let _ = text.
+  let _ = list.
+  let _ = fs.
+  let _ = process.
+"#;
+    let main_path = dir.join("main.fuse");
+    write_project_file(&main_path, main_src);
+
+    let root_uri = path_to_uri(&dir);
+    let main_uri = path_to_uri(&main_path);
+
+    let mut lsp = LspClient::spawn_with_root(&root_uri);
+    lsp.open_document(&main_uri, main_src, 1);
+    let _ = lsp.wait_diagnostics(&main_uri);
+
+    for (receiver, members) in [
+        (
+            "text.",
+            &["len", "byte_len", "chars", "slice", "to_int", "to_float"][..],
+        ),
+        ("list.", &["len"][..]),
+        ("fs.", &["read", "write"][..]),
+        ("process.", &["exit"][..]),
+    ] {
+        let (line, col) = line_col_of(main_src, receiver);
+        let completion = lsp.request(
+            "textDocument/completion",
+            completion_params(&main_uri, line, col + receiver.len()),
+        );
+        let text = json::encode(&completion);
+        for member in members {
+            assert!(
+                text.contains(&format!("\"label\":\"{member}\"")),
+                "expected {receiver}{member} completion, got: {text}"
+            );
+        }
+    }
+
+    lsp.shutdown();
+    let _ = fs::remove_dir_all(dir);
+}

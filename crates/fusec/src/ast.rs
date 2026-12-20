@@ -15,6 +15,7 @@ pub enum Capability {
     Crypto,
     Network,
     Time,
+    Fs,
 }
 
 impl Capability {
@@ -24,6 +25,7 @@ impl Capability {
             "crypto" => Some(Self::Crypto),
             "network" => Some(Self::Network),
             "time" => Some(Self::Time),
+            "fs" => Some(Self::Fs),
             _ => None,
         }
     }
@@ -34,6 +36,7 @@ impl Capability {
             Self::Crypto => "crypto",
             Self::Network => "network",
             Self::Time => "time",
+            Self::Fs => "fs",
         }
     }
 }
@@ -494,7 +497,7 @@ pub enum Literal {
     Null,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum BinaryOp {
     Add,
     Sub,

@@ -19,7 +19,10 @@ fn analyze(src: &str, tag: &str) -> Vec<fusec::diag::Diag> {
     fs::write(&main_path, src).expect("write source");
     let root_src = fs::read_to_string(&main_path).expect("read source");
     let (registry, load_diags) = fusec::load_program_with_modules(&main_path, &root_src);
-    assert!(load_diags.is_empty(), "unexpected loader diags: {load_diags:?}");
+    assert!(
+        load_diags.is_empty(),
+        "unexpected loader diags: {load_diags:?}"
+    );
     let (_analysis, sema_diags) = fusec::sema::analyze_registry(&registry);
     let _ = fs::remove_dir_all(&dir);
     sema_diags
@@ -256,10 +259,7 @@ fn get_posts() -> List<Map<String, String>>:
     .all()
 "#;
     let diags = analyze(src, "right_join_unsupported");
-    let codes: Vec<_> = diags
-        .iter()
-        .filter_map(|d| d.code.as_deref())
-        .collect();
+    let codes: Vec<_> = diags.iter().filter_map(|d| d.code.as_deref()).collect();
     assert!(
         codes.contains(&"FUSE_JOIN_UNSUPPORTED_TYPE"),
         "expected FUSE_JOIN_UNSUPPORTED_TYPE, got: {diags:?}"
@@ -277,10 +277,7 @@ fn get_posts() -> List<Map<String, String>>:
     .all()
 "#;
     let diags = analyze(src, "cross_join_unsupported");
-    let codes: Vec<_> = diags
-        .iter()
-        .filter_map(|d| d.code.as_deref())
-        .collect();
+    let codes: Vec<_> = diags.iter().filter_map(|d| d.code.as_deref()).collect();
     assert!(
         codes.contains(&"FUSE_JOIN_UNSUPPORTED_TYPE"),
         "expected FUSE_JOIN_UNSUPPORTED_TYPE, got: {diags:?}"

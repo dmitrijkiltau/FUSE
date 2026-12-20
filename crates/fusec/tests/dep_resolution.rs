@@ -307,9 +307,14 @@ fn loader_emits_dependency_cycle_code() {
 
     let (_registry, diags) = fusec::load_program_with_modules_and_deps(&entry, src, &deps);
     assert!(
-        diags.iter().any(|diag| diag.code.as_deref() == Some("FUSE_DEP_CYCLE")),
+        diags
+            .iter()
+            .any(|diag| diag.code.as_deref() == Some("FUSE_DEP_CYCLE")),
         "expected dependency cycle code, got {:?}",
-        diags.iter().map(|diag| (&diag.code, &diag.message)).collect::<Vec<_>>()
+        diags
+            .iter()
+            .map(|diag| (&diag.code, &diag.message))
+            .collect::<Vec<_>>()
     );
     assert!(
         diags.iter().any(|diag| diag.message.contains("circular")),

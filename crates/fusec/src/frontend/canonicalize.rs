@@ -332,8 +332,8 @@ impl Canonicalizer {
                         return;
                     }
                 }
-                if let Some(params) = callee_name(callee)
-                    .and_then(|name| self.component_params.get(&name))
+                if let Some(params) =
+                    callee_name(callee).and_then(|name| self.component_params.get(&name))
                 {
                     canonicalize_component_call_shorthand(args, params, slot_fills);
                 }

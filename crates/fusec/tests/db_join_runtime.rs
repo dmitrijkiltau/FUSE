@@ -106,7 +106,7 @@ fn join_returns_combined_rows() {
     assert_eq!(rows.len(), 3, "expected 3 joined rows");
 
     // All rows must carry an email field from the joined users table.
-    for row in &rows {
+    for row in rows.iter() {
         let Value::Map(map) = row else {
             panic!("expected row to be a map, got {row:?}");
         };

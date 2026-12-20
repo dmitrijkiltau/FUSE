@@ -227,6 +227,10 @@ pub(crate) fn parse_env_value<H: RuntimeTypeHost>(
     }
 }
 
+/// Lists up to this long are validated in full every time; longer ones remember the prefix
+/// that already passed.
+const LIST_MEMO_MIN: usize = 32;
+
 pub(crate) fn validate_value<H: RuntimeTypeHost>(
     host: &mut H,
     value: &Value,
@@ -293,9 +297,19 @@ pub(crate) fn validate_value<H: RuntimeTypeHost>(
                 }
                 match value {
                     Value::List(items) => {
-                        for (idx, item) in items.iter().enumerate() {
+                        // A list built by appends is re-validated on every struct literal that
+                        // holds it; elements already validated against this type are skipped.
+                        let memo_key =
+                            (items.len() > LIST_MEMO_MIN).then(|| format!("{:?}", args[0]));
+                        let start = memo_key
+                            .as_deref()
+                            .map_or(0, |key| items.validated_len(key));
+                        for (idx, item) in items.iter().enumerate().skip(start) {
                             let item_path = format!("{path}[{idx}]");
                             validate_value(host, item, &args[0], &item_path)?;
+                        }
+                        if let Some(key) = memo_key.as_deref() {
+                            items.mark_validated(key, items.len());
                         }
                         Ok(())
                     }
@@ -419,7 +433,7 @@ pub(crate) fn decode_json_value<H: RuntimeTypeHost>(
                     let item_path = format!("{path}[{idx}]");
                     values.push(decode_json_value(host, item, &args[0], &item_path)?);
                 }
-                Value::List(values)
+                Value::list(values)
             }
             "Map" => {
                 if args.len() != 2 {
@@ -440,7 +454,7 @@ pub(crate) fn decode_json_value<H: RuntimeTypeHost>(
                     let value = decode_json_value(host, item, &args[1], &key_path)?;
                     values.insert(key.clone(), value);
                 }
-                Value::Map(values)
+                Value::map(values)
             }
             _ => {
                 return Err(host.validation_error(
@@ -713,7 +727,7 @@ pub fn value_to_json(value: &Value) -> rt_json::JsonValue {
         Value::List(items) => rt_json::JsonValue::Array(items.iter().map(value_to_json).collect()),
         Value::Map(items) => {
             let mut out = BTreeMap::new();
-            for (key, value) in items {
+            for (key, value) in items.iter() {
                 out.insert(key.clone(), value_to_json(&value));
             }
             rt_json::JsonValue::Object(out)
@@ -774,13 +788,15 @@ pub fn json_to_value(json: &rt_json::JsonValue) -> Value {
             }
         }
         rt_json::JsonValue::String(v) => Value::String(v.clone()),
-        rt_json::JsonValue::Array(items) => Value::List(items.iter().map(json_to_value).collect()),
+        rt_json::JsonValue::Array(items) => {
+            Value::List(items.iter().map(json_to_value).collect::<Vec<_>>().into())
+        }
         rt_json::JsonValue::Object(items) => {
             let mut out = HashMap::new();
             for (key, value) in items {
                 out.insert(key.clone(), json_to_value(value));
             }
-            Value::Map(out)
+            Value::map(out)
         }
     }
 }
@@ -803,7 +819,7 @@ pub fn validation_error_value(path: &str, code: &str, message: impl Into<String>
         "message".to_string(),
         Value::String("validation failed".to_string()),
     );
-    fields.insert("fields".to_string(), Value::List(vec![field]));
+    fields.insert("fields".to_string(), Value::list(vec![field]));
     Value::Struct {
         name: "std.Error.Validation".to_string(),
         fields,

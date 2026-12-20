@@ -61,7 +61,10 @@ fn code_action_params(uri: &str, diagnostics: Vec<JsonValue>) -> JsonValue {
 
 fn signature_label(result: &JsonValue) -> String {
     let JsonValue::Object(root) = result else {
-        panic!("signature help should be object, got {}", json::encode(result));
+        panic!(
+            "signature help should be object, got {}",
+            json::encode(result)
+        );
     };
     let Some(JsonValue::Array(signatures)) = root.get("signatures") else {
         panic!("missing signatures payload: {}", json::encode(result));
@@ -283,11 +286,7 @@ impl Transformer for Wrapper:
     let (line, col) = line_col_of(src, "impl Transformer for Wrapper:");
     let completion = lsp.request(
         "textDocument/completion",
-        completion_params(
-            &main_uri,
-            line,
-            col + "impl Transformer for Wrapper:".len(),
-        ),
+        completion_params(&main_uri, line, col + "impl Transformer for Wrapper:".len()),
     );
     let completion_text = json::encode(&completion);
     assert!(

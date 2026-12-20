@@ -2,6 +2,119 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.4.0] - 2026-12-20
+
+### Added
+
+- Sema rejects a function with a declared non-`Unit` return type that can end without a value
+  (last statement a `let`, assignment, loop, `if` without `else`, ...): AST returned `()` and
+  native returned `0`.
+- `Ok(expr)` / `Err(expr)` build `Result` values (RFC 0019). The expected type comes from a return
+  type, a `let` / `var` annotation, an assignment target, a call parameter, or list elements;
+  without one the compiler reports `cannot infer the Result type`. A user `Ok` / `Err` declaration
+  shadows the constructor. `return null ?! e` still works.
+- The compiler lexes with the FUSE lexer, `crates/fusec/src/lexer.fuse` (RFC 0018), compiled on
+  first use and run on the native backend; `lexer.rs` stays as the seed that compiles it and as the
+  reference it is tested against. The `seed-lexer` feature of `fusec` and `fuse` builds the Rust
+  lexer in its place (`FUSE_LEXER=seed scripts/cargo_env.sh cargo ...`). `lexer::lex` is unchanged
+  for callers and `lexer::lex_seed` is the Rust lexer. Starting a command that lexes costs about
+  30–90 ms once per thread; the language server builds the lexer while answering `initialize`.
+  The lexer's tables ignore `config.toml`, `FUSE_CONFIG` and environment overrides.
+  The first lex compiles the lexer in about 12 ms (the JIT verifier is off in release builds and
+  the compiler's own VM uses Cranelift's single-pass register allocator), and `Token` carries four
+  fields instead of eight, so a 35.7 KB file lexes in about 29 ms.
+- `text.len`, `text.byte_len`, `text.chars`, `text.slice`, and `list.len`.
+- `text.to_int` and `text.to_float`: strict string-to-number conversion returning `Int?` / `Float?`
+  (RFC 0017).
+- `fs` capability with `fs.read`, `fs.write`, and the builtin `fs.error` type.
+- `process.exit(code)`; diagnostic `FUSE_EXIT_CONTEXT`.
+- LSP completion, signature help, and highlighting for the new namespaces; quick fix for
+  `requires fs`.
+- `examples/lexer_sketch.fuse`.
+- `bootstrap/lexer/`: test driver and corpus for the FUSE lexer, with
+  `scripts/bootstrap_lexer_check.sh`, a gate that proves it produces the same tokens and diagnostics
+  as `lexer.rs` on AST, native and AOT (RFC 0017).
+
+### Changed
+
+- `list?[idx]` yields `null` when `idx` is out of range instead of raising a runtime error.
+
+- Lists no longer copy on every read, call or index access, and `xs = xs + [e]` is amortized O(1)
+  on the AST and native backends. Native memory use for list building is now linear. List semantics
+  are unchanged. `scripts/list_scaling_gate.sh` enforces the budget in the release smoke suite.
+- Maps are shared and copy-on-write on the AST backend (passing one or reading it from a field is O(1)), and `m[k] = v` is O(1) on the native backend (persistent map). Semantics are unchanged.
+- `xs[i] = v` is O(1) on the native backend (persistent list; older versions keep their items). Semantics are unchanged.
+
+### Fixed
+
+- Debug (`dev` profile) builds optimize `fusec` and `fuse-rt` at `opt-level = 1`: a cold `check` of
+  the reference service drops from about 780 ms to about 300 ms, because the FUSE lexer runs
+  through those crates' runtime helpers. Release builds are unchanged.
+- The native backend compiles a function whose body starts with a `while` loop (it failed with
+  `callee compile failed`).
+- The native backend returns a function's last statement value when the body has no `return`
+  (`fn f(x: Int) -> Int:` with body `x + 1`, an `if`/`else` of values, a `match`), as the AST
+  backend does; it used to return `()`.
+- The native heap is now collected inside a running call, at loop back-edges and user-function
+  calls, and not only when the call returns to Rust: a loop that allocates 3M small lists and
+  strings peaked at 3.9 GB and now stays near 40 MB. The collector scans the native stack
+  conservatively (x86-64 and aarch64; other platforms keep collecting at return only).
+- `fuse fmt` no longer edits the inside of `"""` strings: it used to rewrite SQL `''` to `""`,
+  trim trailing spaces, collapse blank lines, and change tabs there. It also leaves `''` next to a
+  `"` alone, so a second run changes nothing.
+- A list held in a record field no longer makes appends quadratic (F10, RFC 0017 section 8):
+  `st = St(toks=st.toks + [e])` and `st.toks = st.toks + [e]` are amortized O(1) on both backends
+  (8,000 appends: 7.3 s to 0.04 s on AST, 0.2 s to 0.03 s on native; 200,000 appends take under a
+  second). AST lists are now views over a shared append-only buffer, as native lists already were,
+  and a struct literal skips list elements it has already validated. Native field assignment no
+  longer converts the whole struct. Semantics are unchanged.
+- Native struct literals no longer re-check a whole list of `Id`, `Email` or range/regex-refined
+  elements each time: those element types are now validated in place and skip the prefix already
+  checked, so appending to a `List<Id>` held in a record is linear again (20,000 appends: over 15 s
+  to under 1 s). Lists whose elements need the full check (`predicate(...)` refinements, `Bytes`,
+  `Html`, `Result`) convert and validate only the elements added since the last check. Accepted
+  values and errors are unchanged.
+- Native refinement errors name the predicate as written (`predicate is_slug rejected value`), as
+  the AST backend does, instead of the internal `m1::is_slug`.
+- Native `match` on `None` / `Some` no longer fails with `match on non-enum` in a program that
+  declares a user variant of that name; the value decides, as on the AST backend.
+
+- Native backend: `+`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `-`, `*`, `and`, `or`, `!` and conditions
+  on Ints, Bools and plain strings of statically unknown type are evaluated without converting the
+  operands to `Value`s, and struct literals allocate their field map once. A FUSE lexer run over a
+  35.7 KB file dropped from 68 ms to 38 ms. Results, overflow wrapping and error messages are
+  unchanged.
+- `fusec --run file -- --flag` now loads `config` declarations before calling `main` on the AST
+  backend (it failed with "unknown config" while native worked).
+- Native backend: building a struct literal validates list, map and optional fields in place
+  instead of converting them to `Value` first (a 12,657-element list field cost 127 ms).
+- Reading one entry of a map (`m[k]`, `m?[k]`) no longer copies the whole map, on the AST and
+  native backends: 35,000 reads of a 63-entry map take 53 ms (was 800 ms) on AST and 5 ms (was
+  384 ms) on native. `scripts/list_scaling_gate.sh` now covers it.
+- `fuse check` and `fuse build` accept `List<T> + List<T>`, which `fuse run` already executed.
+- Native backend: `break` and `continue` inside a `match` arm or `if` branch in a loop no longer
+  fail to compile.
+- Native backend: functions returning a result type now yield `Ok`/`Err` values to the calling
+  function, so a `?!` failure can be matched by the caller instead of ending the program.
+- Native backend: a user-declared or imported function now wins over a builtin of the same name,
+  as in the AST backend.
+- Native backend: arithmetic, ordering comparisons, `!`, `and`/`or`, and conditions no longer fail
+  to compile when an operand is a list element or a struct field.
+- `fuse check` and `fuse build` accept `?[` on a list or map that is not optional.
+- `and` and `or` short-circuit on both backends; the right operand is no longer evaluated when the
+  left operand decides the result (`i < n and xs[i] > 0` no longer indexes out of range).
+- AST backend: `match` arms for a user enum variant named `None` or `Some` match that variant
+  instead of the builtin option patterns.
+- `fuse check` resolves enum variants reached through a module alias (`clock.Zone.Local`).
+- Native backend: a bare variant pattern of an imported enum matches that variant instead of
+  binding a new variable.
+- AST backend: type field defaults evaluate in the module that declares the type, so a default may
+  call functions of that module.
+- `Int` arithmetic is defined and identical on both backends: `+`, `-`, `*` and unary `-` wrap on
+  overflow (the AST backend panicked in debug builds), `i64::MIN / -1` wraps, and `/` or `%` by
+  zero is the runtime error `integer division by zero` instead of a process crash (AST panic,
+  native CPU trap).
+
 ## [1.3.0] - 2026-12-15
 
 ### Added

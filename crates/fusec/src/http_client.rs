@@ -155,7 +155,9 @@ pub fn parse_http_builtin_args(
 }
 
 #[allow(dead_code)]
-pub fn perform_http_request(request: &HttpClientRequest) -> Result<HttpClientResponse, HttpClientError> {
+pub fn perform_http_request(
+    request: &HttpClientRequest,
+) -> Result<HttpClientResponse, HttpClientError> {
     perform_http_request_with_runtime("unknown", request)
 }
 
@@ -176,7 +178,15 @@ pub fn perform_http_request_with_runtime(
     let method = match method {
         Ok(method) => method,
         Err(error) => {
-            crate::observability::emit_http_client_observability(runtime, &request.method, &request.url, None, started.elapsed(), 0, Some(&error.code));
+            crate::observability::emit_http_client_observability(
+                runtime,
+                &request.method,
+                &request.url,
+                None,
+                started.elapsed(),
+                0,
+                Some(&error.code),
+            );
             return Err(error);
         }
     };
@@ -203,7 +213,15 @@ pub fn perform_http_request_with_runtime(
     let parsed = match parsed {
         Ok(parsed) => parsed,
         Err(error) => {
-            crate::observability::emit_http_client_observability(runtime, &method, &request.url, None, started.elapsed(), 0, Some(&error.code));
+            crate::observability::emit_http_client_observability(
+                runtime,
+                &method,
+                &request.url,
+                None,
+                started.elapsed(),
+                0,
+                Some(&error.code),
+            );
             return Err(error);
         }
     };
@@ -219,7 +237,15 @@ pub fn perform_http_request_with_runtime(
     let timeout = match timeout {
         Ok(timeout) => timeout,
         Err(error) => {
-            crate::observability::emit_http_client_observability(runtime, &method, &request.url, None, started.elapsed(), 0, Some(&error.code));
+            crate::observability::emit_http_client_observability(
+                runtime,
+                &method,
+                &request.url,
+                None,
+                started.elapsed(),
+                0,
+                Some(&error.code),
+            );
             return Err(error);
         }
     };
@@ -235,7 +261,15 @@ pub fn perform_http_request_with_runtime(
     let headers = match headers {
         Ok(headers) => headers,
         Err(error) => {
-            crate::observability::emit_http_client_observability(runtime, &method, &request.url, None, started.elapsed(), 0, Some(&error.code));
+            crate::observability::emit_http_client_observability(
+                runtime,
+                &method,
+                &request.url,
+                None,
+                started.elapsed(),
+                0,
+                Some(&error.code),
+            );
             return Err(error);
         }
     };
@@ -302,11 +336,7 @@ pub fn perform_http_request_with_runtime(
     }
 }
 
-pub fn http_response_value(
-    method: &str,
-    url: &str,
-    response: HttpClientResponse,
-) -> Value {
+pub fn http_response_value(method: &str, url: &str, response: HttpClientResponse) -> Value {
     let mut fields = HashMap::new();
     fields.insert("method".to_string(), Value::String(method.to_string()));
     fields.insert("url".to_string(), Value::String(url.to_string()));
@@ -325,15 +355,21 @@ pub fn http_error_value(error: HttpClientError) -> Value {
     fields.insert("message".to_string(), Value::String(error.message));
     fields.insert("method".to_string(), Value::String(error.method));
     fields.insert("url".to_string(), Value::String(error.url));
-    fields.insert("status".to_string(), match error.status {
-        Some(status) => Value::Int(i64::from(status)),
-        None => Value::Null,
-    });
+    fields.insert(
+        "status".to_string(),
+        match error.status {
+            Some(status) => Value::Int(i64::from(status)),
+            None => Value::Null,
+        },
+    );
     fields.insert("headers".to_string(), string_map_to_value(error.headers));
-    fields.insert("body".to_string(), match error.body {
-        Some(body) => Value::String(body),
-        None => Value::Null,
-    });
+    fields.insert(
+        "body".to_string(),
+        match error.body {
+            Some(body) => Value::String(body),
+            None => Value::Null,
+        },
+    );
     Value::Struct {
         name: HTTP_ERROR_STRUCT_NAME.to_string(),
         fields,
@@ -352,7 +388,7 @@ fn expect_string_map_arg(value: &Value, message: &str) -> Result<HashMap<String,
         return Err(message.to_string());
     };
     let mut out = HashMap::with_capacity(items.len());
-    for (key, value) in items {
+    for (key, value) in items.iter() {
         let Value::String(text) = value else {
             return Err(message.to_string());
         };
@@ -402,9 +438,7 @@ fn parse_http_url(raw: &str) -> Result<ParsedHttpUrl, ParsedHttpUrlError> {
             "http.* requires an http:// or https:// URL".to_string(),
         ));
     };
-    let split_idx = rest
-        .find(['/', '?', '#'])
-        .unwrap_or(rest.len());
+    let split_idx = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..split_idx];
     if authority.is_empty() {
         return Err(ParsedHttpUrlError::InvalidUrl(
@@ -424,23 +458,19 @@ fn parse_http_url(raw: &str) -> Result<ParsedHttpUrl, ParsedHttpUrlError> {
     };
 
     let (host, port) = if authority.starts_with('[') {
-        let end = authority
-            .find(']')
-            .ok_or_else(|| {
-                ParsedHttpUrlError::InvalidUrl("http.* URL has an invalid IPv6 host".to_string())
-            })?;
+        let end = authority.find(']').ok_or_else(|| {
+            ParsedHttpUrlError::InvalidUrl("http.* URL has an invalid IPv6 host".to_string())
+        })?;
         let host = authority[..=end].to_string();
         let port = if let Some(rest) = authority.get(end + 1..) {
             if rest.is_empty() {
                 default_port
             } else {
-                let port = rest
-                    .strip_prefix(':')
-                    .ok_or_else(|| {
-                        ParsedHttpUrlError::InvalidUrl(
-                            "http.* URL has an invalid host:port".to_string(),
-                        )
-                    })?;
+                let port = rest.strip_prefix(':').ok_or_else(|| {
+                    ParsedHttpUrlError::InvalidUrl(
+                        "http.* URL has an invalid host:port".to_string(),
+                    )
+                })?;
                 parse_port(port)?
             }
         } else {
@@ -482,8 +512,9 @@ fn parse_http_url(raw: &str) -> Result<ParsedHttpUrl, ParsedHttpUrlError> {
 }
 
 fn parse_port(raw: &str) -> Result<u16, ParsedHttpUrlError> {
-    raw.parse::<u16>()
-        .map_err(|_| ParsedHttpUrlError::InvalidUrl(format!("http.* URL has an invalid port {raw}")))
+    raw.parse::<u16>().map_err(|_| {
+        ParsedHttpUrlError::InvalidUrl(format!("http.* URL has an invalid port {raw}"))
+    })
 }
 
 fn timeout_duration(timeout_ms: i64) -> Result<Option<Duration>, String> {
@@ -493,8 +524,8 @@ fn timeout_duration(timeout_ms: i64) -> Result<Option<Duration>, String> {
     if timeout_ms == 0 {
         return Ok(None);
     }
-    let millis = u64::try_from(timeout_ms)
-        .map_err(|_| "http.* timeout_ms is out of range".to_string())?;
+    let millis =
+        u64::try_from(timeout_ms).map_err(|_| "http.* timeout_ms is out of range".to_string())?;
     Ok(Some(Duration::from_millis(millis)))
 }
 
@@ -606,15 +637,17 @@ fn connect_tcp_stream(
     timeout: Option<Duration>,
 ) -> Result<TcpStream, HttpClientError> {
     let address_text = format!("{}:{}", parsed.host, parsed.port);
-    let mut addrs = address_text.to_socket_addrs().map_err(|err| HttpClientError {
-        code: "network_error".to_string(),
-        message: format!("failed to resolve {}: {err}", parsed.host),
-        method: method.to_string(),
-        url: url.to_string(),
-        status: None,
-        headers: HashMap::new(),
-        body: None,
-    })?;
+    let mut addrs = address_text
+        .to_socket_addrs()
+        .map_err(|err| HttpClientError {
+            code: "network_error".to_string(),
+            message: format!("failed to resolve {}: {err}", parsed.host),
+            method: method.to_string(),
+            url: url.to_string(),
+            status: None,
+            headers: HashMap::new(),
+            body: None,
+        })?;
     let mut stream = None;
     let mut last_error = None;
     for addr in addrs.by_ref() {
@@ -724,19 +757,20 @@ fn build_tls_client_config() -> Result<Arc<ClientConfig>, String> {
             load_errors.join("; ")
         ));
     }
+    // `ring` stays the TLS backend: rustls deprecated its provider only because it lacks
+    // post-quantum key exchange, and `aws-lc-rs` would add a C toolchain to every build.
+    #[allow(deprecated)]
     let provider = rustls::crypto::ring::default_provider();
     let builder = ClientConfig::builder_with_provider(provider.into())
         .with_safe_default_protocol_versions()
         .map_err(|err| format!("failed to configure TLS protocol versions: {err}"))?;
     Ok(Arc::new(
-        builder
-            .with_root_certificates(roots)
-            .with_no_client_auth(),
+        builder.with_root_certificates(roots).with_no_client_auth(),
     ))
 }
 
-fn load_extra_root_certs_from_env(
-) -> Result<Vec<rustls::pki_types::CertificateDer<'static>>, String> {
+fn load_extra_root_certs_from_env()
+-> Result<Vec<rustls::pki_types::CertificateDer<'static>>, String> {
     let Ok(path) = std::env::var("FUSE_EXTRA_CA_CERT_FILE") else {
         return Ok(Vec::new());
     };
@@ -838,7 +872,11 @@ fn parse_http_response(
         .position(|window| window == b"\r\n\r\n")
         .ok_or_else(|| HttpClientError {
             code: "invalid_response".to_string(),
-            message: format!("{} {} returned an invalid HTTP response", method.to_ascii_lowercase(), url),
+            message: format!(
+                "{} {} returned an invalid HTTP response",
+                method.to_ascii_lowercase(),
+                url
+            ),
             method: method.to_string(),
             url: url.to_string(),
             status: None,
@@ -855,7 +893,11 @@ fn parse_http_response(
         .and_then(|value| value.parse::<u16>().ok())
         .ok_or_else(|| HttpClientError {
             code: "invalid_response".to_string(),
-            message: format!("{} {} returned an invalid status line", method.to_ascii_lowercase(), url),
+            message: format!(
+                "{} {} returned an invalid status line",
+                method.to_ascii_lowercase(),
+                url
+            ),
             method: method.to_string(),
             url: url.to_string(),
             status: None,
@@ -943,7 +985,7 @@ fn string_map_to_value(items: HashMap<String, String>) -> Value {
     for (key, value) in items {
         out.insert(key, Value::String(value));
     }
-    Value::Map(out)
+    Value::map(out)
 }
 
 #[cfg(test)]
@@ -952,8 +994,8 @@ mod tests {
 
     #[test]
     fn parse_http_url_supports_default_path_and_query() {
-        let parsed = parse_http_url("http://example.com:8080/api/users?limit=1")
-            .expect("parse url");
+        let parsed =
+            parse_http_url("http://example.com:8080/api/users?limit=1").expect("parse url");
         assert_eq!(parsed.scheme, HttpScheme::Http);
         assert_eq!(parsed.host, "example.com");
         assert_eq!(parsed.port, 8080);
@@ -985,14 +1027,17 @@ mod tests {
     #[test]
     fn parse_http_response_reads_status_headers_and_body() {
         let raw = b"HTTP/1.1 201 Created\r\nContent-Type: text/plain\r\nX-Test: yes\r\n\r\nok";
-        let response = parse_http_response("GET", "http://example.com", raw)
-            .expect("parse response");
+        let response =
+            parse_http_response("GET", "http://example.com", raw).expect("parse response");
         assert_eq!(response.status, 201);
         assert_eq!(
             response.headers.get("content-type").map(String::as_str),
             Some("text/plain")
         );
-        assert_eq!(response.headers.get("x-test").map(String::as_str), Some("yes"));
+        assert_eq!(
+            response.headers.get("x-test").map(String::as_str),
+            Some("yes")
+        );
         assert_eq!(response.body, "ok");
     }
 }

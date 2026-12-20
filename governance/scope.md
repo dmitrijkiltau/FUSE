@@ -68,7 +68,7 @@ FUSE is currently scoped as a strict, typed language with integrated boundary/ru
   without opening a generalized loader/plugin system
 - backend execution across AST/native with semantic parity gates (including operator semantics such as `Bool` equality/inequality); VM removed per RFC 0007
 - integrated runtime boundary handling (validation, JSON/config/CLI/HTTP binding, error mapping)
-- compile-time module capability declarations (`requires db|crypto|network|time`) with
+- compile-time module capability declarations (`requires db|crypto|network|time|fs`) with
   boundary-call and cross-module leakage checks
 - typed error-domain boundaries on function/service returns (explicit `T!Domain`, no implicit `T!`)
 - structured-concurrency lifetime checks for `spawn`/`await` (no detached/orphaned task bindings)
@@ -88,7 +88,7 @@ FUSE is currently scoped as a strict, typed language with integrated boundary/ru
 Detailed behavior is intentionally kept out of this doc and lives in `../spec/fls.md` and `../spec/runtime.md`.
 Identity guardrails are defined in `IDENTITY_CHARTER.md`.
 
-See also: [Formal language specification](../spec/fls.md), [Runtime semantics](../spec/runtime.md#runtime-surface-and-ownership).
+See also: [Formal language specification](../spec/fls.md), [Runtime semantics](../spec/runtime.md#document-contract).
 
 ---
 
@@ -129,7 +129,13 @@ Completed in `1.3.0`:
    universal `_` -> `-` attribute normalization and documented `hx_*` passthrough.
 3. Guide/spec expansion for server-rendered fragment patterns and HTMX-oriented service structure.
 
-Next priorities (post-`1.3.0`):
+Completed in `1.4.0`:
+
+1. Tooling surface (RFC 0015, 0017): `text`, `list`, `fs`, and `process` builtins and the `fs` capability.
+2. `Ok(expr)` / `Err(expr)` Result construction (RFC 0019).
+3. The compiler lexes with the FUSE lexer (RFC 0018); list/map/field update performance and native GC.
+
+Next priorities (post-`1.4.0`):
 
 1. Broaden component/UI ergonomics while keeping the static boundary model strict.
 2. Continue package/dependency workflow evolution for publishable multi-package repos.
@@ -149,7 +155,7 @@ See also: [Backends](../spec/runtime.md#backends), [Builtins and runtime subsyst
 
 ## Non-goals (explicit)
 
-Identity-level non-goals (no generics, no macros, no reflection, no operator overloading,
+Identity-level non-goals (no generic types, no macros, no reflection, no operator overloading,
 no inheritance model, no backend dialects) are defined authoritatively in
 [IDENTITY_CHARTER.md](IDENTITY_CHARTER.md#explicit-will-not-do-list).
 

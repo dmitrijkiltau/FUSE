@@ -101,6 +101,8 @@ pub enum Instr {
         jump: usize,
     },
     RuntimeError(String),
+    /// Pops the current local and the assigned value; see reassignment of boxed locals.
+    WriteThrough,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

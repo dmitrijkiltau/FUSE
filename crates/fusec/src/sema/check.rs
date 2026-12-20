@@ -48,6 +48,11 @@ const FUSE_WHERE_MULTI_CONSTRAINT: &str = "FUSE_WHERE_MULTI_CONSTRAINT";
 const FUSE_FORM_BODY_CONFLICT: &str = "FUSE_FORM_BODY_CONFLICT";
 const FUSE_FORM_UNSUPPORTED_TYPE: &str = "FUSE_FORM_UNSUPPORTED_TYPE";
 const FUSE_HTMX_WRONG_CONTEXT: &str = "FUSE_HTMX_WRONG_CONTEXT";
+const FUSE_EXIT_CONTEXT: &str = "FUSE_EXIT_CONTEXT";
+/// Builtin error domain of `fs.read` and `fs.write`.
+const FS_ERROR: &str = "fs.error";
+const HTTP_ERROR: &str = "http.error";
+const HTTP_RESPONSE: &str = "http.response";
 const FUSE_ANNOTATION_WRONG_CONTEXT: &str = "FUSE_ANNOTATION_WRONG_CONTEXT";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -115,10 +120,15 @@ pub struct Checker<'a> {
     env: TypeEnv,
     fn_cache: HashMap<(ModuleId, String), FnSig>,
     current_return: Option<Ty>,
+    /// Expected type for the next `check_expr` call; only `Ok(..)` / `Err(..)` and the
+    /// expressions that forward it to their parts read it (RFC 0019).
+    expected_hint: Option<Ty>,
     spawn_scope_markers: Vec<usize>,
     transaction_scope_depth: usize,
     in_migration_block: bool,
     in_html_context: bool,
+    /// Set while checking a `route` or `test` body, where `process.exit` is rejected.
+    exit_forbidden: Option<&'static str>,
     declared_capabilities: HashSet<Capability>,
     used_capabilities: HashSet<Capability>,
     /// Name of the function or component being checked, used to tell apart
@@ -150,7 +160,6 @@ impl<'a> Checker<'a> {
     ) -> Self {
         let mut env = TypeEnv::new();
         env.insert_builtin("log");
-        env.insert_builtin_with_ty("db", Ty::External("db".to_string()));
         env.insert_builtin_with_ty(
             "env",
             Ty::Fn(FnSig {
@@ -199,8 +208,6 @@ impl<'a> Checker<'a> {
                 ret: Box::new(Ty::Option(Box::new(Ty::Bool))),
             }),
         );
-        env.insert_builtin("json");
-        env.insert_builtin_with_ty("time", Ty::External("time".to_string()));
         env.insert_builtin("print");
         env.insert_builtin_with_ty(
             "input",
@@ -228,13 +235,6 @@ impl<'a> Checker<'a> {
             }),
         );
         env.insert_builtin("serve");
-        env.insert_builtin_with_ty("crypto", Ty::External("crypto".to_string()));
-        env.insert_builtin_with_ty("task", Ty::External("task".to_string()));
-        env.insert_builtin_with_ty("html", Ty::External("html".to_string()));
-        env.insert_builtin_with_ty("svg", Ty::External("svg".to_string()));
-        env.insert_builtin_with_ty("request", Ty::External("request".to_string()));
-        env.insert_builtin_with_ty("response", Ty::External("response".to_string()));
-        env.insert_builtin_with_ty("http", Ty::External("http".to_string()));
         env.insert_builtin("errors");
         let declared_capabilities = module_capabilities
             .get(&module_id)
@@ -256,10 +256,12 @@ impl<'a> Checker<'a> {
             env,
             fn_cache: HashMap::new(),
             current_return: None,
+            expected_hint: None,
             spawn_scope_markers: Vec::new(),
             transaction_scope_depth: 0,
             in_migration_block: false,
             in_html_context: false,
+            exit_forbidden: None,
             declared_capabilities,
             used_capabilities: HashSet::new(),
             inference_scope: String::new(),
@@ -288,7 +290,9 @@ impl<'a> Checker<'a> {
                 }
                 Item::Test(decl) => {
                     self.env.push();
+                    self.exit_forbidden = Some("test blocks");
                     let _ = self.check_block(&decl.body);
+                    self.exit_forbidden = None;
                     self.env.pop();
                 }
                 Item::Migration(decl) => {
@@ -416,11 +420,17 @@ impl<'a> Checker<'a> {
                 self.diags.error_with_code(
                     constraint.span,
                     FUSE_WHERE_MULTI_CONSTRAINT,
-                    format!("type parameter {} already has an interface constraint", name),
+                    format!(
+                        "type parameter {} already has an interface constraint",
+                        name
+                    ),
                 );
                 continue;
             }
-            if self.interface_info_in_scope(&constraint.interface.name).is_none() {
+            if self
+                .interface_info_in_scope(&constraint.interface.name)
+                .is_none()
+            {
                 self.diags.error_with_code(
                     constraint.interface.span,
                     FUSE_WHERE_UNKNOWN_INTERFACE,
@@ -482,7 +492,10 @@ impl<'a> Checker<'a> {
             let Some(bound) = existing else {
                 self.diags.error(
                     constraint.span,
-                    format!("unknown type parameter {} in where clause", constraint.type_param),
+                    format!(
+                        "unknown type parameter {} in where clause",
+                        constraint.type_param
+                    ),
                 );
                 continue;
             };
@@ -497,7 +510,10 @@ impl<'a> Checker<'a> {
                 );
                 continue;
             }
-            if self.interface_info_in(module_id, &constraint.interface).is_none() {
+            if self
+                .interface_info_in(module_id, &constraint.interface)
+                .is_none()
+            {
                 self.diags.error_with_code(
                     constraint.span,
                     FUSE_WHERE_UNKNOWN_INTERFACE,
@@ -519,7 +535,21 @@ impl<'a> Checker<'a> {
         resolved
     }
 
+    /// A top-level `fn` or `type` named `Ok` / `Err` hides the result constructor (RFC 0019).
+    fn warn_result_ctor_shadow(&mut self, name: &crate::ast::Ident, kind: &str) {
+        if matches!(name.name.as_str(), "Ok" | "Err") {
+            self.diags.warning(
+                name.span,
+                format!(
+                    "{kind} `{}` shadows the `{}(...)` Result constructor in this module",
+                    name.name, name.name
+                ),
+            );
+        }
+    }
+
     fn check_type_decl(&mut self, decl: &crate::ast::TypeDecl) {
+        self.warn_result_ctor_shadow(&decl.name, "type");
         for field in &decl.fields {
             let field_ty = self.resolve_type_ref(&field.ty);
             if let Some(default) = &field.default {
@@ -595,13 +625,15 @@ impl<'a> Checker<'a> {
                 );
             }
             let uses_self = self
-                .impl_method_uses_self(self.module_id, &decl.interface.name, &decl.target.name, &method.name.name)
+                .impl_method_uses_self(
+                    self.module_id,
+                    &decl.interface.name,
+                    &decl.target.name,
+                    &method.name.name,
+                )
                 .unwrap_or(false);
-            self.inference_scope = impl_method_scope(
-                &decl.interface.name,
-                &decl.target.name,
-                &method.name.name,
-            );
+            self.inference_scope =
+                impl_method_scope(&decl.interface.name, &decl.target.name, &method.name.name);
             self.check_impl_method(method, target_ty.clone(), uses_self);
             self.inference_scope.clear();
         }
@@ -640,40 +672,47 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_impl_method(
-        &mut self,
-        decl: &crate::ast::FnDecl,
-        target_ty: Ty,
-        uses_self: bool,
-    ) {
+    fn check_impl_method(&mut self, decl: &crate::ast::FnDecl, target_ty: Ty, uses_self: bool) {
         let prev_self = self.current_self_type.clone();
         self.current_self_type = Some(target_ty.clone());
-        self.with_ast_type_params(&decl.type_params, &decl.where_clause, |this, type_params| {
-            let sig = this.resolve_fn_sig_scoped(decl, type_params);
-            if let Some(ret) = &decl.ret {
-                this.validate_return_error_domains(ret.span, sig.ret.as_ref(), "impl method return type");
-            }
-            let prev_return = this.current_return.replace(*sig.ret.clone());
-            this.env.push();
-            if uses_self {
-                this.insert_var("self", target_ty.clone(), false, decl.span);
-            }
-            for param in &sig.params {
-                this.insert_var(&param.name, param.ty.clone(), false, decl.span);
-            }
-            let _ = this.check_block(&decl.body);
-            this.env.pop();
-            this.current_return = prev_return;
-        });
+        self.with_ast_type_params(
+            &decl.type_params,
+            &decl.where_clause,
+            |this, type_params| {
+                let sig = this.resolve_fn_sig_scoped(decl, type_params);
+                if let Some(ret) = &decl.ret {
+                    this.validate_return_error_domains(
+                        ret.span,
+                        sig.ret.as_ref(),
+                        "impl method return type",
+                    );
+                }
+                let prev_return = this.current_return.replace(*sig.ret.clone());
+                this.env.push();
+                if uses_self {
+                    this.insert_var("self", target_ty.clone(), false, decl.span);
+                }
+                for param in &sig.params {
+                    this.insert_var(&param.name, param.ty.clone(), false, decl.span);
+                }
+                let body_hint = Some(*sig.ret.clone());
+                let _ = this.check_block_expecting(&decl.body, body_hint.as_ref());
+                this.check_body_yields_value(decl, sig.ret.as_ref());
+                this.env.pop();
+                this.current_return = prev_return;
+            },
+        );
         self.current_self_type = prev_self;
     }
 
     fn resolve_impl_method_sig(&mut self, decl: &crate::ast::FnDecl, target_ty: &Ty) -> FnSig {
         let prev_self = self.current_self_type.clone();
         self.current_self_type = Some(target_ty.clone());
-        let sig = self.with_ast_type_params(&decl.type_params, &decl.where_clause, |this, type_params| {
-            this.resolve_fn_sig_scoped(decl, type_params)
-        });
+        let sig = self.with_ast_type_params(
+            &decl.type_params,
+            &decl.where_clause,
+            |this, type_params| this.resolve_fn_sig_scoped(decl, type_params),
+        );
         self.current_self_type = prev_self;
         sig
     }
@@ -686,27 +725,32 @@ impl<'a> Checker<'a> {
     ) -> FnSig {
         let prev_self = self.current_self_type.clone();
         self.current_self_type = Some(target_ty.clone());
-        let sig = self.with_ref_type_params(module_id, &member.type_params, &member.where_clause, |this, type_params| {
-            let params = member
-                .params
-                .iter()
-                .map(|param| ParamSig {
-                    name: param.name.clone(),
-                    ty: this.resolve_type_ref_in(module_id, &param.ty),
-                    has_default: param.has_default,
-                })
-                .collect();
-            let ret = member
-                .ret
-                .as_ref()
-                .map(|ty| this.resolve_type_ref_in(module_id, ty))
-                .unwrap_or(Ty::Unit);
-            FnSig {
-                type_params,
-                params,
-                ret: Box::new(ret),
-            }
-        });
+        let sig = self.with_ref_type_params(
+            module_id,
+            &member.type_params,
+            &member.where_clause,
+            |this, type_params| {
+                let params = member
+                    .params
+                    .iter()
+                    .map(|param| ParamSig {
+                        name: param.name.clone(),
+                        ty: this.resolve_type_ref_in(module_id, &param.ty),
+                        has_default: param.has_default,
+                    })
+                    .collect();
+                let ret = member
+                    .ret
+                    .as_ref()
+                    .map(|ty| this.resolve_type_ref_in(module_id, ty))
+                    .unwrap_or(Ty::Unit);
+                FnSig {
+                    type_params,
+                    params,
+                    ret: Box::new(ret),
+                }
+            },
+        );
         self.current_self_type = prev_self;
         sig
     }
@@ -729,11 +773,15 @@ impl<'a> Checker<'a> {
         if expected.ret != actual.ret {
             return false;
         }
-        expected.params.iter().zip(&actual.params).all(|(left, right)| {
-            left.name == right.name
-                && left.ty == right.ty
-                && left.has_default == right.has_default
-        })
+        expected
+            .params
+            .iter()
+            .zip(&actual.params)
+            .all(|(left, right)| {
+                left.name == right.name
+                    && left.ty == right.ty
+                    && left.has_default == right.has_default
+            })
     }
 
     fn check_config_decl(&mut self, decl: &crate::ast::ConfigDecl) {
@@ -749,6 +797,7 @@ impl<'a> Checker<'a> {
     fn check_service_decl(&mut self, decl: &crate::ast::ServiceDecl) {
         for route in &decl.routes {
             self.env.push();
+            self.exit_forbidden = Some("route bodies");
             let prev_return = self.current_return.clone();
             let prev_html = self.in_html_context;
             let route_ret = self.resolve_type_ref(&route.ret_type);
@@ -809,32 +858,63 @@ impl<'a> Checker<'a> {
                 let ty = self.resolve_type_ref(form_ty);
                 self.insert_var("form", ty, false, route.span);
             }
-            let _ = self.check_block(&route.body);
+            let route_hint = self.current_return.clone();
+            let _ = self.check_block_expecting(&route.body, route_hint.as_ref());
             self.current_return = prev_return;
             self.in_html_context = prev_html;
+            self.exit_forbidden = None;
             self.env.pop();
         }
     }
 
+    /// A function with a declared return type other than `Unit` must end in a value or a
+    /// `return`: running off the end would produce `()`, which the AST backend returns as is and
+    /// the native backend cannot represent as the declared type.
+    fn check_body_yields_value(&mut self, decl: &crate::ast::FnDecl, ret: &Ty) {
+        if decl.ret.is_none() || matches!(ret, Ty::Unit | Ty::Unknown) {
+            return;
+        }
+        if block_can_end_without_value(&decl.body) {
+            self.diags.error(
+                decl.name.span,
+                format!(
+                    "function `{}` can end without returning a value of type {}; add a `return`",
+                    decl.name.name, ret
+                ),
+            );
+        }
+    }
+
     fn check_fn_decl(&mut self, decl: &crate::ast::FnDecl) {
+        self.warn_result_ctor_shadow(&decl.name, "function");
         self.inference_scope = decl.name.name.clone();
-        self.with_ast_type_params(&decl.type_params, &decl.where_clause, |this, type_params| {
-            let sig = this.resolve_fn_sig_scoped(decl, type_params);
-            if let Some(ret) = &decl.ret {
-                this.validate_return_error_domains(ret.span, sig.ret.as_ref(), "function return type");
-            }
-            let prev_html = this.in_html_context;
-            this.current_return = Some(*sig.ret.clone());
-            this.in_html_context = sig.ret.as_ref() == &Ty::Html;
-            this.env.push();
-            for param in &sig.params {
-                this.insert_var(&param.name, param.ty.clone(), false, decl.span);
-            }
-            let _ = this.check_block(&decl.body);
-            this.env.pop();
-            this.in_html_context = prev_html;
-            this.current_return = None;
-        });
+        self.with_ast_type_params(
+            &decl.type_params,
+            &decl.where_clause,
+            |this, type_params| {
+                let sig = this.resolve_fn_sig_scoped(decl, type_params);
+                if let Some(ret) = &decl.ret {
+                    this.validate_return_error_domains(
+                        ret.span,
+                        sig.ret.as_ref(),
+                        "function return type",
+                    );
+                }
+                let prev_html = this.in_html_context;
+                this.current_return = Some(*sig.ret.clone());
+                this.in_html_context = sig.ret.as_ref() == &Ty::Html;
+                this.env.push();
+                for param in &sig.params {
+                    this.insert_var(&param.name, param.ty.clone(), false, decl.span);
+                }
+                let body_hint = Some(*sig.ret.clone());
+                let _ = this.check_block_expecting(&decl.body, body_hint.as_ref());
+                this.check_body_yields_value(decl, sig.ret.as_ref());
+                this.env.pop();
+                this.in_html_context = prev_html;
+                this.current_return = None;
+            },
+        );
         self.inference_scope.clear();
     }
 
@@ -1001,9 +1081,7 @@ impl<'a> Checker<'a> {
     }
 
     fn check_slot_value(&mut self, span: Span, name: &str, slot_ty: &Ty, value_ty: &Ty) {
-        if !slot_ty.is_unknown()
-            && !value_ty.is_unknown()
-            && !self.is_assignable(value_ty, slot_ty)
+        if !slot_ty.is_unknown() && !value_ty.is_unknown() && !self.is_assignable(value_ty, slot_ty)
         {
             self.diags.error_with_code(
                 span,
@@ -1083,27 +1161,32 @@ impl<'a> Checker<'a> {
         }
         let symbols = self.module_symbols.get(&module_id)?;
         let sig_ref = symbols.functions.get(name)?;
-        let sig = self.with_ref_type_params(module_id, &sig_ref.type_params, &sig_ref.where_clause, |this, type_params| {
-            let params = sig_ref
-                .params
-                .iter()
-                .map(|param| ParamSig {
-                    name: param.name.clone(),
-                    ty: this.resolve_type_ref_in(module_id, &param.ty),
-                    has_default: param.has_default,
-                })
-                .collect();
-            let ret = sig_ref
-                .ret
-                .as_ref()
-                .map(|ty| this.resolve_type_ref_in(module_id, ty))
-                .unwrap_or(Ty::Unit);
-            FnSig {
-                type_params,
-                params,
-                ret: Box::new(ret),
-            }
-        });
+        let sig = self.with_ref_type_params(
+            module_id,
+            &sig_ref.type_params,
+            &sig_ref.where_clause,
+            |this, type_params| {
+                let params = sig_ref
+                    .params
+                    .iter()
+                    .map(|param| ParamSig {
+                        name: param.name.clone(),
+                        ty: this.resolve_type_ref_in(module_id, &param.ty),
+                        has_default: param.has_default,
+                    })
+                    .collect();
+                let ret = sig_ref
+                    .ret
+                    .as_ref()
+                    .map(|ty| this.resolve_type_ref_in(module_id, ty))
+                    .unwrap_or(Ty::Unit);
+                FnSig {
+                    type_params,
+                    params,
+                    ret: Box::new(ret),
+                }
+            },
+        );
         self.fn_cache
             .insert((module_id, name.to_string()), sig.clone());
         Some(sig)
@@ -1215,7 +1298,12 @@ impl<'a> Checker<'a> {
                 let ExprKind::Ident(base_ident) = &base.kind else {
                     return;
                 };
-                match base_ident.name.as_str() {
+                let builtin = if self.user_declares(&base_ident.name) {
+                    ""
+                } else {
+                    base_ident.name.as_str()
+                };
+                match builtin {
                     "db" if matches!(name.name.as_str(), "exec" | "query" | "one" | "from") => {
                         self.require_capability(span, Capability::Db, "db call")
                     }
@@ -1242,7 +1330,10 @@ impl<'a> Checker<'a> {
                         .map(|p| crate::loader::is_std_htmx_virtual_path(p))
                         .unwrap_or(false);
                     if is_htmx {
-                        if !self.declared_capabilities.contains(&crate::ast::Capability::Network) {
+                        if !self
+                            .declared_capabilities
+                            .contains(&crate::ast::Capability::Network)
+                        {
                             self.diags.error_with_code(
                                 span,
                                 FUSE_HTMX_WRONG_CONTEXT,
@@ -1260,19 +1351,16 @@ impl<'a> Checker<'a> {
                         );
                     }
                 }
-                let imported_module_component = self.modules.get(&base_ident.name).and_then(|link| {
-                    if link.exports.components.contains(&name.name) {
-                        Some(link.id)
-                    } else {
-                        None
-                    }
-                });
+                let imported_module_component =
+                    self.modules.get(&base_ident.name).and_then(|link| {
+                        if link.exports.components.contains(&name.name) {
+                            Some(link.id)
+                        } else {
+                            None
+                        }
+                    });
                 if let Some(module_id) = imported_module_component {
-                    self.require_module_caps_for_component_call(
-                        span,
-                        module_id,
-                        &name.name,
-                    );
+                    self.require_module_caps_for_component_call(span, module_id, &name.name);
                 }
             }
             _ => {}
@@ -1305,6 +1393,12 @@ impl<'a> Checker<'a> {
     }
 
     fn check_stmt(&mut self, stmt: &Stmt) -> Ty {
+        self.check_stmt_expecting(stmt, None)
+    }
+
+    /// `expected` is the type the enclosing block's value must have, when this is its last
+    /// statement.
+    fn check_stmt_expecting(&mut self, stmt: &Stmt, expected: Option<&Ty>) -> Ty {
         // Validate @raw_query annotation if present.
         if let Some(ann) = &stmt.annotation {
             if ann.name == "no_openapi" {
@@ -1342,9 +1436,9 @@ impl<'a> Checker<'a> {
                 if stmt.annotation.as_ref().map(|a| a.name.as_str()) != Some("raw_query") {
                     self.check_unannotated_raw_query(expr);
                 }
-                let value_ty = self.check_expr(expr);
-                let final_ty = if let Some(ty_ref) = ty {
-                    let ann_ty = self.resolve_type_ref(ty_ref);
+                let ann_ty = ty.as_ref().map(|ty_ref| self.resolve_type_ref(ty_ref));
+                let value_ty = self.check_expr_expecting(expr, ann_ty.as_ref());
+                let final_ty = if let Some(ann_ty) = ann_ty {
                     if !self.is_assignable(&value_ty, &ann_ty) {
                         self.type_mismatch(expr.span, &ann_ty, &value_ty);
                     }
@@ -1359,9 +1453,9 @@ impl<'a> Checker<'a> {
                 Ty::Unit
             }
             StmtKind::Var { name, ty, expr } => {
-                let value_ty = self.check_expr(expr);
-                let final_ty = if let Some(ty_ref) = ty {
-                    let ann_ty = self.resolve_type_ref(ty_ref);
+                let ann_ty = ty.as_ref().map(|ty_ref| self.resolve_type_ref(ty_ref));
+                let value_ty = self.check_expr_expecting(expr, ann_ty.as_ref());
+                let final_ty = if let Some(ann_ty) = ann_ty {
                     if !self.is_assignable(&value_ty, &ann_ty) {
                         self.type_mismatch(expr.span, &ann_ty, &value_ty);
                     }
@@ -1387,7 +1481,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 let target_ty = self.check_lvalue(target);
-                let value_ty = self.check_expr(expr);
+                let value_ty = self.check_expr_expecting(expr, Some(&target_ty));
                 if !self.is_assignable(&value_ty, &target_ty) {
                     self.type_mismatch(expr.span, &target_ty, &value_ty);
                 }
@@ -1419,9 +1513,10 @@ impl<'a> Checker<'a> {
                         "transaction blocks cannot return early; use the final expression result",
                     );
                 }
+                let return_hint = self.current_return.clone();
                 let value_ty = expr
                     .as_ref()
-                    .map(|expr| self.check_expr(expr))
+                    .map(|expr| self.check_expr_expecting(expr, return_hint.as_ref()))
                     .unwrap_or(Ty::Unit);
                 if let Some(expected) = self.current_return.clone() {
                     if !self.is_assignable(&value_ty, &expected) {
@@ -1438,14 +1533,14 @@ impl<'a> Checker<'a> {
             } => {
                 let cond_ty = self.check_expr(cond);
                 self.expect_bool(cond.span, &cond_ty);
-                let _ = self.check_block(then_block);
+                let _ = self.check_block_expecting(then_block, expected);
                 for (cond, block) in else_if {
                     let cond_ty = self.check_expr(cond);
                     self.expect_bool(cond.span, &cond_ty);
-                    let _ = self.check_block(block);
+                    let _ = self.check_block_expecting(block, expected);
                 }
                 if let Some(block) = else_block {
-                    let _ = self.check_block(block);
+                    let _ = self.check_block_expecting(block, expected);
                 }
                 Ty::Unit
             }
@@ -1454,7 +1549,7 @@ impl<'a> Checker<'a> {
                 for (pat, block) in cases {
                     self.env.push();
                     self.bind_pattern(pat, &expr_ty);
-                    let _ = self.check_block(block);
+                    let _ = self.check_block_expecting(block, expected);
                     self.env.pop();
                 }
                 Ty::Unit
@@ -1516,7 +1611,7 @@ impl<'a> Checker<'a> {
                 if stmt.annotation.as_ref().map(|a| a.name.as_str()) != Some("raw_query") {
                     self.check_unannotated_raw_query(expr);
                 }
-                let expr_ty = self.check_expr(expr);
+                let expr_ty = self.check_expr_expecting(expr, expected);
                 if matches!(expr_ty, Ty::Task(_)) {
                     self.diags.error_with_code(
                         expr.span,
@@ -1538,7 +1633,133 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Checks `expr` where the context expects `expected` (`None`: no expectation).
+    fn check_expr_expecting(&mut self, expr: &Expr, expected: Option<&Ty>) -> Ty {
+        self.expected_hint = expected.cloned();
+        let ty = self.check_expr(expr);
+        self.expected_hint = None;
+        ty
+    }
+
+    /// Like `check_block`, with `expected` given to the final expression (and to the final
+    /// `if` / `match` branches), which is the block's value.
+    fn check_block_expecting(&mut self, block: &Block, expected: Option<&Ty>) -> Ty {
+        self.env.push();
+        let mut last = Ty::Unit;
+        let count = block.stmts.len();
+        for (index, stmt) in block.stmts.iter().enumerate() {
+            let hint = if index + 1 == count { expected } else { None };
+            last = self.check_stmt_expecting(stmt, hint);
+        }
+        self.report_unawaited_tasks_in_current_scope();
+        self.env.pop();
+        last
+    }
+
+    fn check_expr_ctor_or(&mut self, expr: &Expr, hint: Option<Ty>) -> Option<Ty> {
+        let ExprKind::Call {
+            callee,
+            args,
+            type_args,
+            slot_fills,
+        } = &expr.kind
+        else {
+            return None;
+        };
+        let ExprKind::Ident(ident) = &callee.kind else {
+            return None;
+        };
+        if !matches!(ident.name.as_str(), "Ok" | "Err")
+            || !type_args.is_empty()
+            || !slot_fills.is_empty()
+            || self.user_declares(&ident.name)
+        {
+            return None;
+        }
+        Some(self.check_result_ctor(expr.span, &ident.name, args, hint))
+    }
+
+    /// `Ok(e)` / `Err(e)` (RFC 0019): the type is the expected `Result<T, E>`.
+    fn check_result_ctor(
+        &mut self,
+        span: Span,
+        name: &str,
+        args: &[crate::ast::CallArg],
+        hint: Option<Ty>,
+    ) -> Ty {
+        let is_ok = name == "Ok";
+        let well_formed = args.len() == 1 && args[0].name.is_none() && !args[0].is_block_sugar;
+        if !well_formed {
+            self.diags.error(
+                span,
+                format!("{name} takes exactly one positional argument"),
+            );
+        }
+        let Some(hint) = hint else {
+            for arg in args {
+                let _ = self.check_expr(&arg.value);
+            }
+            self.diags.error(
+                span,
+                format!("cannot infer the Result type of {name}(...); add a type annotation"),
+            );
+            return Ty::Unknown;
+        };
+        let hint = Self::unbox_transparent(hint);
+        match &hint {
+            Ty::Result(ok, err) if well_formed => {
+                let arg = &args[0];
+                if is_ok {
+                    let arg_ty = self.check_expr_expecting(&arg.value, Some(ok));
+                    if !self.is_assignable(&arg_ty, ok) {
+                        self.type_mismatch(arg.span, ok, &arg_ty);
+                    }
+                } else {
+                    let mut domains = Vec::new();
+                    self.collect_result_errors(&hint, &mut domains);
+                    let single = (domains.len() == 1).then(|| domains[0].clone());
+                    let arg_ty = self.check_expr_expecting(&arg.value, single.as_ref());
+                    if !arg_ty.is_unknown()
+                        && !domains.iter().any(|d| self.is_assignable(&arg_ty, d))
+                    {
+                        let expected = domains.first().unwrap_or(err);
+                        self.type_mismatch(arg.span, expected, &arg_ty);
+                    }
+                }
+                hint
+            }
+            Ty::Result(..) | Ty::Unknown => {
+                for arg in args {
+                    let _ = self.check_expr(&arg.value);
+                }
+                hint
+            }
+            other => {
+                for arg in args {
+                    let _ = self.check_expr(&arg.value);
+                }
+                self.diags.error(
+                    span,
+                    format!("{name}(...) builds a Result, but the expected type is {other}"),
+                );
+                Ty::Unknown
+            }
+        }
+    }
+
     fn check_expr(&mut self, expr: &Expr) -> Ty {
+        let hint = self.expected_hint.take();
+        if let Some(ty) = self.check_expr_ctor_or(expr, hint.clone()) {
+            return ty;
+        }
+        if let (ExprKind::ListLit(items), Some(Ty::List(elem))) = (&expr.kind, &hint) {
+            let mut elem_ty = Ty::Unknown;
+            for item in items {
+                let item_ty = self.check_expr_expecting(item, Some(elem));
+                elem_ty = self.unify_types(item.span, elem_ty, item_ty);
+            }
+            return Ty::List(Box::new(elem_ty));
+        }
         match &expr.kind {
             ExprKind::Literal(lit) => self.ty_from_literal(lit),
             ExprKind::Ident(ident) => self.resolve_ident_expr(ident),
@@ -1608,7 +1829,14 @@ impl<'a> Checker<'a> {
                     }
                 }
                 if self.in_spawn_scope() {
-                    if let Some(forbidden) = spawn_forbidden_builtin(callee) {
+                    let user_member = matches!(
+                        &callee.kind,
+                        ExprKind::Member { base, .. }
+                            if matches!(&base.kind, ExprKind::Ident(i) if self.user_declares(&i.name))
+                    );
+                    if let Some(forbidden) =
+                        spawn_forbidden_builtin(callee).filter(|_| !user_member)
+                    {
                         self.diags.error(
                             expr.span,
                             format!("spawn blocks cannot call side-effect builtin {forbidden}"),
@@ -1629,6 +1857,7 @@ impl<'a> Checker<'a> {
                     if let ExprKind::Ident(ident) = &base.kind {
                         if ident.name == "db"
                             && matches!(name.name.as_str(), "exec" | "query" | "one")
+                            && !self.user_declares("db")
                         {
                             if uses_html_block {
                                 self.diags.error(
@@ -1736,7 +1965,7 @@ impl<'a> Checker<'a> {
                             {
                                 self.check_html_children_expr(&arg.value);
                             } else {
-                                let arg_ty = self.check_expr(&arg.value);
+                                let arg_ty = self.check_expr_expecting(&arg.value, Some(&param.ty));
                                 if !self.is_assignable(&arg_ty, &param.ty) {
                                     self.type_mismatch(arg.span, &param.ty, &arg_ty);
                                 }
@@ -1926,8 +2155,29 @@ impl<'a> Checker<'a> {
         fields: &[crate::ast::StructField],
         span: Span,
     ) -> Ty {
-        if let Some(info) = self.type_info(&name.name) {
-            let field_defs = info.fields.clone();
+        if matches!(name.name.as_str(), "Ok" | "Err") && !self.user_declares(&name.name) {
+            // `Ok(x=1)` parses as a struct literal; the constructors take one positional value.
+            for field in fields {
+                let _ = self.check_expr(&field.value);
+            }
+            self.diags.error(
+                span,
+                format!("{} takes exactly one positional argument", name.name),
+            );
+            return Ty::Unknown;
+        }
+        // `alias.Type(...)` names a type of the aliased module; its field types
+        // resolve there.
+        let aliased = split_qualified_type_name(&name.name).and_then(|(alias, item)| {
+            let link = self.modules.get(alias)?;
+            let info = self.module_symbols.get(&link.id)?.types.get(item)?;
+            Some((link.id, item.to_string(), info.fields.clone()))
+        });
+        let found = aliased.or_else(|| {
+            let info = self.type_info(&name.name)?;
+            Some((self.module_id, name.name.clone(), info.fields.clone()))
+        });
+        if let Some((owner_id, type_name, field_defs)) = found {
             let mut seen = HashSet::new();
             for field in fields {
                 if !seen.insert(field.name.name.clone()) {
@@ -1938,7 +2188,7 @@ impl<'a> Checker<'a> {
                 let field_info = field_defs.iter().find(|f| f.name == field.name.name);
                 if let Some(field_info) = field_info {
                     let value_ty = self.check_expr(&field.value);
-                    let field_ty = self.resolve_type_ref(&field_info.ty);
+                    let field_ty = self.resolve_type_ref_in(owner_id, &field_info.ty);
                     if !self.is_assignable_with_refined(&value_ty, &field_ty) {
                         self.type_mismatch(field.span, &field_ty, &value_ty);
                     }
@@ -1951,7 +2201,7 @@ impl<'a> Checker<'a> {
             }
             for field_info in &field_defs {
                 if !seen.contains(&field_info.name) {
-                    let field_ty = self.resolve_type_ref(&field_info.ty);
+                    let field_ty = self.resolve_type_ref_in(owner_id, &field_info.ty);
                     if !field_info.has_default && !field_ty.is_optional() {
                         self.diags.error(
                             span,
@@ -1960,7 +2210,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            Ty::Struct(name.name.clone())
+            Ty::Struct(type_name)
         } else if let Some(info) = self.config_info(&name.name) {
             let field_defs = info.fields.clone();
             let mut seen = HashSet::new();
@@ -2007,7 +2257,9 @@ impl<'a> Checker<'a> {
                     (Ty::TypeParam(ident.name.clone()), true)
                 } else if self.modules.contains(&ident.name) {
                     (Ty::Module(ident.name.clone()), false)
-                } else if let Some((ty, _)) = self.lookup_nominal_type_in_scope_silent(self.module_id, &ident.name) {
+                } else if let Some((ty, _)) =
+                    self.lookup_nominal_type_in_scope_silent(self.module_id, &ident.name)
+                {
                     (ty, true)
                 } else {
                     (self.check_expr(base), false)
@@ -2019,7 +2271,9 @@ impl<'a> Checker<'a> {
             } => {
                 if let ExprKind::Ident(module_ident) = &inner_base.kind {
                     let qualified = format!("{}.{}", module_ident.name, inner_name.name);
-                    if let Some((ty, _)) = self.lookup_nominal_type_in_scope_silent(self.module_id, &qualified) {
+                    if let Some((ty, _)) =
+                        self.lookup_nominal_type_in_scope_silent(self.module_id, &qualified)
+                    {
                         (ty, true)
                     } else {
                         (self.check_expr(base), false)
@@ -2058,15 +2312,19 @@ impl<'a> Checker<'a> {
                         );
                         Ty::Unknown
                     }
-                } else if let Some(field_ty) = self.lookup_field_opt(name_ty, &name.name) {
-                    self.resolve_type_ref(&field_ty)
+                } else if let Some((owner_id, field_ty)) =
+                    self.lookup_field_opt(name_ty, &name.name)
+                {
+                    self.resolve_type_ref_in(owner_id, &field_ty)
                 } else if let Some(resolved) =
                     self.resolve_impl_method(name_ty, name, InterfaceMethodKind::Instance)
                 {
                     Ty::Fn(resolved.sig)
                 } else {
-                    self.diags
-                        .error(name.span, format!("unknown field {} on {}", name.name, name_ty));
+                    self.diags.error(
+                        name.span,
+                        format!("unknown field {} on {}", name.name, name_ty),
+                    );
                     Ty::Unknown
                 }
             }
@@ -2198,9 +2456,7 @@ impl<'a> Checker<'a> {
             let mut missing = Vec::new();
             for param in &sig.type_params {
                 if !bindings.contains_key(&param.name)
-                    || bindings
-                        .get(&param.name)
-                        .is_some_and(|ty| ty.is_unknown())
+                    || bindings.get(&param.name).is_some_and(|ty| ty.is_unknown())
                 {
                     missing.push(param.name.clone());
                 }
@@ -2209,10 +2465,7 @@ impl<'a> Checker<'a> {
                 self.diags.error_with_code(
                     span,
                     FUSE_GENERIC_INFERENCE,
-                    format!(
-                        "could not infer type arguments for {}",
-                        missing.join(", ")
-                    ),
+                    format!("could not infer type arguments for {}", missing.join(", ")),
                 );
                 for name in missing {
                     bindings.insert(name, Ty::Unknown);
@@ -2349,10 +2602,9 @@ impl<'a> Checker<'a> {
     fn type_satisfies_interface(&self, ty: &Ty, interface_name: &str) -> bool {
         match ty {
             Ty::Struct(name) | Ty::Enum(name) => self.module_symbols.values().any(|symbols| {
-                symbols
-                    .impls
-                    .iter()
-                    .any(|impl_info| impl_info.interface == interface_name && impl_info.target == *name)
+                symbols.impls.iter().any(|impl_info| {
+                    impl_info.interface == interface_name && impl_info.target == *name
+                })
             }),
             Ty::TypeParam(name) => self
                 .lookup_type_param_bound(name)
@@ -2476,7 +2728,9 @@ impl<'a> Checker<'a> {
             self.diags.error_with_code(
                 span,
                 TYPED_QUERY_CALL_DIAG_CODE,
-                format!("count_into<T>() result type `{struct_name}` must have a `count: Int` field"),
+                format!(
+                    "count_into<T>() result type `{struct_name}` must have a `count: Int` field"
+                ),
             );
         }
         let group_fields = Self::extract_group_by_fields_from_chain(base);
@@ -2615,8 +2869,12 @@ impl<'a> Checker<'a> {
         let mut tables = Vec::new();
         let mut cur = expr;
         loop {
-            let ExprKind::Call { callee, args, .. } = &cur.kind else { break };
-            let ExprKind::Member { base, name } = &callee.kind else { break };
+            let ExprKind::Call { callee, args, .. } = &cur.kind else {
+                break;
+            };
+            let ExprKind::Member { base, name } = &callee.kind else {
+                break;
+            };
             match name.name.as_str() {
                 "join" | "left_join" => {
                     if let Some(arg) = args.first() {
@@ -2644,7 +2902,12 @@ impl<'a> Checker<'a> {
 
     /// When schema is available and joins are present, validate that qualified SELECT columns
     /// (e.g., `"posts.id"`) exist on the stated table.  Emits `FUSE_JOIN_UNKNOWN_COLUMN`.
-    fn check_join_select_columns_against_schema(&mut self, base: &Expr, select_cols: &[String], span: Span) {
+    fn check_join_select_columns_against_schema(
+        &mut self,
+        base: &Expr,
+        select_cols: &[String],
+        span: Span,
+    ) {
         if !self.db_schema.is_populated() {
             return;
         }
@@ -2653,8 +2916,10 @@ impl<'a> Checker<'a> {
             // No joins present — column validation already handled elsewhere.
             return;
         }
-        let chain_table_set: std::collections::HashSet<String> =
-            chain_tables.iter().map(|t| t.to_ascii_lowercase()).collect();
+        let chain_table_set: std::collections::HashSet<String> = chain_tables
+            .iter()
+            .map(|t| t.to_ascii_lowercase())
+            .collect();
         for col_ref in select_cols {
             let mut parts = col_ref.splitn(2, '.');
             let (Some(table_part), Some(col_part)) = (parts.next(), parts.next()) else {
@@ -2756,7 +3021,7 @@ impl<'a> Checker<'a> {
     /// Emit FUSE_RAW_QUERY_UNANNOTATED if the expression is a db.exec or db.query call
     /// without a @raw_query annotation on the enclosing statement.
     fn check_unannotated_raw_query(&mut self, expr: &Expr) {
-        if self.in_migration_block {
+        if self.in_migration_block || self.user_declares("db") {
             return;
         }
         if is_raw_db_call(expr) {
@@ -2796,6 +3061,7 @@ impl<'a> Checker<'a> {
             match inner {
                 Ty::Option(inner_ty) => inner = *inner_ty,
                 Ty::Unknown => return Ty::Option(Box::new(Ty::Unknown)),
+                Ty::List(_) | Ty::Map(_, _) => {}
                 other => {
                     self.diags.error(
                         base.span,
@@ -2826,29 +3092,28 @@ impl<'a> Checker<'a> {
                 Ty::Unknown
             }
         };
-        if is_optional {
-            Ty::Option(Box::new(value_ty))
-        } else {
-            value_ty
+        match value_ty {
+            value_ty @ Ty::Option(_) => value_ty,
+            value_ty if is_optional => Ty::Option(Box::new(value_ty)),
+            value_ty => value_ty,
         }
     }
 
     fn lookup_field(&mut self, type_name: &str, field: &str, span: Span) -> Ty {
-        let field_ty = self.type_info(type_name).and_then(|info| {
-            info.fields
-                .iter()
-                .find(|f| f.name == field)
-                .map(|field_info| field_info.ty.clone())
-        });
-        if let Some(field_ty) = field_ty {
-            return self.resolve_type_ref(&field_ty);
+        if let Some((owner_id, field_ty)) = self.lookup_field_opt(type_name, field) {
+            return self.resolve_type_ref_in(owner_id, &field_ty);
         }
         self.diags
             .error(span, format!("unknown field {} on {}", field, type_name));
         Ty::Unknown
     }
 
-    fn lookup_external_member(&mut self, external: &str, name: &crate::ast::Ident, base: &Expr) -> Ty {
+    fn lookup_external_member(
+        &mut self,
+        external: &str,
+        name: &crate::ast::Ident,
+        base: &Expr,
+    ) -> Ty {
         match external {
             "db" => self.lookup_db_member(name),
             "query" => self.lookup_query_member(name, base),
@@ -2862,6 +3127,8 @@ impl<'a> Checker<'a> {
             "http.error" => self.lookup_http_error_member(name),
             "time" => self.lookup_time_member(name),
             "crypto" => self.lookup_crypto_member(name),
+            "text" | "list" | "fs" | "process" => self.lookup_tooling_member(external, name),
+            FS_ERROR if matches!(name.name.as_str(), "code" | "message" | "path") => Ty::String,
             _ => {
                 self.diags.error(
                     name.span,
@@ -2869,6 +3136,81 @@ impl<'a> Checker<'a> {
                 );
                 Ty::Unknown
             }
+        }
+    }
+
+    /// `text`, `list`, `fs` and `process` members. Capability and context rules apply to
+    /// naming the member, so they cannot be skipped by calling through a variable.
+    fn lookup_tooling_member(&mut self, namespace: &str, name: &crate::ast::Ident) -> Ty {
+        let (params, ret): (Vec<(&str, Ty)>, Ty) = match (namespace, name.name.as_str()) {
+            ("text", "len" | "byte_len") => (vec![("s", Ty::String)], Ty::Int),
+            ("text", "chars") => (vec![("s", Ty::String)], Ty::List(Box::new(Ty::String))),
+            ("text", "slice") => (
+                vec![("s", Ty::String), ("start", Ty::Int), ("count", Ty::Int)],
+                Ty::String,
+            ),
+            ("text", "to_int") => (vec![("s", Ty::String)], Ty::Option(Box::new(Ty::Int))),
+            ("text", "to_float") => (vec![("s", Ty::String)], Ty::Option(Box::new(Ty::Float))),
+            ("list", "len") => (vec![("xs", Ty::List(Box::new(Ty::Unknown)))], Ty::Int),
+            ("fs", "read") => (vec![("path", Ty::String)], Self::fs_result(Ty::String)),
+            ("fs", "write") => (
+                vec![("path", Ty::String), ("contents", Ty::String)],
+                Self::fs_result(Ty::Unit),
+            ),
+            ("process", "exit") => (vec![("code", Ty::Int)], Ty::Unit),
+            _ => {
+                self.diags.error(
+                    name.span,
+                    format!("unknown {namespace} method {}", name.name),
+                );
+                return Ty::Unknown;
+            }
+        };
+        match namespace {
+            "fs" => {
+                if self.in_spawn_scope() {
+                    self.diags.error(
+                        name.span,
+                        "spawn blocks cannot call side-effect builtin fs.*",
+                    );
+                }
+                self.require_capability(name.span, Capability::Fs, "fs call");
+            }
+            "process" => self.check_exit_context(name.span),
+            _ => {}
+        }
+        Ty::Fn(FnSig {
+            type_params: Vec::new(),
+            params: params
+                .into_iter()
+                .map(|(name, ty)| ParamSig {
+                    name: name.to_string(),
+                    ty,
+                    has_default: false,
+                })
+                .collect(),
+            ret: Box::new(ret),
+        })
+    }
+
+    fn fs_result(ok: Ty) -> Ty {
+        Ty::Result(Box::new(ok), Box::new(Ty::External(FS_ERROR.to_string())))
+    }
+
+    fn check_exit_context(&mut self, span: Span) {
+        let context = if self.in_spawn_scope() {
+            Some("spawn blocks")
+        } else if self.transaction_scope_depth > 0 {
+            Some("transaction blocks")
+        } else {
+            self.exit_forbidden
+        };
+        if let Some(context) = context {
+            self.diags.error_with_code(
+                span,
+                FUSE_EXIT_CONTEXT,
+                format!("process.exit is not allowed in {context}"),
+            );
         }
     }
 
@@ -3153,8 +3495,10 @@ impl<'a> Checker<'a> {
             "status" => Ty::Int,
             "headers" => Ty::Map(Box::new(Ty::String), Box::new(Ty::String)),
             _ => {
-                self.diags
-                    .error(name.span, format!("unknown http response field {}", name.name));
+                self.diags.error(
+                    name.span,
+                    format!("unknown http response field {}", name.name),
+                );
                 Ty::Unknown
             }
         }
@@ -3522,8 +3866,12 @@ impl<'a> Checker<'a> {
 
     /// Walk a query builder chain and return the `db.from("tablename")` table name, if found.
     fn extract_from_table_name(expr: &Expr) -> Option<String> {
-        let ExprKind::Call { callee, args, .. } = &expr.kind else { return None };
-        let ExprKind::Member { base, name } = &callee.kind else { return None };
+        let ExprKind::Call { callee, args, .. } = &expr.kind else {
+            return None;
+        };
+        let ExprKind::Member { base, name } = &callee.kind else {
+            return None;
+        };
         if let ExprKind::Ident(base_ident) = &base.kind {
             if base_ident.name == "db" && name.name == "from" {
                 if let Some(arg) = args.first() {
@@ -3552,14 +3900,16 @@ impl<'a> Checker<'a> {
         args: &[crate::ast::CallArg],
         span: crate::span::Span,
     ) -> Option<Ty> {
-        let ExprKind::Member { base, name } = &callee.kind else { return None };
+        let ExprKind::Member { base, name } = &callee.kind else {
+            return None;
+        };
         // Only handle known query-builder method names.
         if !matches!(name.name.as_str(), "sum" | "avg" | "join" | "left_join") {
             return None;
         }
         // Only proceed if the chain is syntactically rooted at db.from(...).
         // This avoids evaluating unrelated member calls (e.g. Module.method).
-        if Self::extract_from_table_name(base).is_none() {
+        if self.user_declares("db") || Self::extract_from_table_name(base).is_none() {
             return None;
         }
         // Evaluate the inner chain to trigger capability and type checks.
@@ -3703,8 +4053,12 @@ impl<'a> Checker<'a> {
         let mut tables = Vec::new();
         let mut cur = expr;
         loop {
-            let ExprKind::Call { callee, args, .. } = &cur.kind else { break };
-            let ExprKind::Member { base, name } = &callee.kind else { break };
+            let ExprKind::Call { callee, args, .. } = &cur.kind else {
+                break;
+            };
+            let ExprKind::Member { base, name } = &callee.kind else {
+                break;
+            };
             if name.name == "left_join" {
                 if let Some(arg) = args.first() {
                     if let ExprKind::Literal(Literal::String(table)) = &arg.value.kind {
@@ -3719,12 +4073,7 @@ impl<'a> Checker<'a> {
 
     /// Check that fields in the projected type `T` which correspond to right-side
     /// left_join columns are declared as `Option<F>`.  Emits `FUSE_JOIN_TYPE_MISMATCH`.
-    fn check_left_join_option_fields(
-        &mut self,
-        query_chain: &Expr,
-        struct_name: &str,
-        span: Span,
-    ) {
+    fn check_left_join_option_fields(&mut self, query_chain: &Expr, struct_name: &str, span: Span) {
         if !self.db_schema.is_populated() {
             return;
         }
@@ -3732,13 +4081,15 @@ impl<'a> Checker<'a> {
         if right_tables.is_empty() {
             return;
         }
-        let Some(type_info) = self.type_info(struct_name).cloned() else { return };
+        let Some(type_info) = self.type_info(struct_name).cloned() else {
+            return;
+        };
         for field in &type_info.fields {
             let field_name_lower = field.name.to_ascii_lowercase();
             // Check if this field name maps to a column in any right-side table.
-            let is_right_col = right_tables.iter().any(|rt| {
-                self.db_schema.column(rt, &field_name_lower).is_some()
-            });
+            let is_right_col = right_tables
+                .iter()
+                .any(|rt| self.db_schema.column(rt, &field_name_lower).is_some());
             if !is_right_col {
                 continue;
             }
@@ -3787,13 +4138,28 @@ impl<'a> Checker<'a> {
         })
     }
 
-    fn lookup_field_opt(&self, type_name: &str, field: &str) -> Option<crate::ast::TypeRef> {
-        self.type_info(type_name).and_then(|info| {
-            info.fields
-                .iter()
-                .find(|f| f.name == field)
-                .map(|field_info| field_info.ty.clone())
-        })
+    /// The field's declared type and the module it resolves in.
+    fn lookup_field_opt(
+        &self,
+        type_name: &str,
+        field: &str,
+    ) -> Option<(ModuleId, crate::ast::TypeRef)> {
+        // A value can have a type that this module only reaches through an alias.
+        let (owner_id, info) = self
+            .type_info(type_name)
+            .map(|info| (self.module_id, info))
+            .or_else(|| {
+                self.modules
+                    .modules
+                    .values()
+                    .filter_map(|link| {
+                        let symbols = self.module_symbols.get(&link.id)?;
+                        Some((link.id, symbols.types.get(type_name)?))
+                    })
+                    .min_by_key(|(id, _)| *id)
+            })?;
+        let field_info = info.fields.iter().find(|f| f.name == field)?;
+        Some((owner_id, field_info.ty.clone()))
     }
 
     fn lookup_enum_variant_opt(
@@ -3801,8 +4167,12 @@ impl<'a> Checker<'a> {
         enum_name: &str,
         variant: &str,
     ) -> Option<super::symbols::EnumVariantInfo> {
-        self.enum_info(enum_name)
-            .and_then(|info| info.variants.iter().find(|item| item.name == variant).cloned())
+        self.enum_info(enum_name).and_then(|info| {
+            info.variants
+                .iter()
+                .find(|item| item.name == variant)
+                .cloned()
+        })
     }
 
     fn interface_info_in(
@@ -3838,7 +4208,10 @@ impl<'a> Checker<'a> {
             let module_map = self.module_maps.get(&module_id).unwrap_or(self.modules);
             let link = module_map.get(module_name)?;
             let symbols = self.module_symbols.get(&link.id)?;
-            return symbols.interfaces.contains_key(item_name).then_some(link.id);
+            return symbols
+                .interfaces
+                .contains_key(item_name)
+                .then_some(link.id);
         }
         let symbols = self.module_symbols.get(&module_id).unwrap_or(self.symbols);
         if symbols.interfaces.contains_key(name) {
@@ -3867,13 +4240,18 @@ impl<'a> Checker<'a> {
         span: Span,
     ) -> Option<(Ty, Option<ModuleId>)> {
         if let Some((module_name, item_name)) = split_qualified_type_name(name) {
-            let module_map = self.module_maps.get(&self.module_id).unwrap_or(self.modules);
+            let module_map = self
+                .module_maps
+                .get(&self.module_id)
+                .unwrap_or(self.modules);
             let Some(link) = module_map.get(module_name) else {
-                self.diags.error(span, format!("unknown module {}", module_name));
+                self.diags
+                    .error(span, format!("unknown module {}", module_name));
                 return None;
             };
             let Some(symbols) = self.module_symbols.get(&link.id) else {
-                self.diags.error(span, format!("unknown module {}", module_name));
+                self.diags
+                    .error(span, format!("unknown module {}", module_name));
                 return None;
             };
             if symbols.types.contains_key(item_name) {
@@ -3927,9 +4305,10 @@ impl<'a> Checker<'a> {
             }
         }
         match name {
-            "Unit" | "Int" | "Float" | "Bool" | "String" | "Bytes" | "Html" | "Id"
-            | "Email" | "Error" => {
-                self.diags.error(span, format!("{} is not a nominal impl target", name));
+            "Unit" | "Int" | "Float" | "Bool" | "String" | "Bytes" | "Html" | "Id" | "Email"
+            | "Error" => {
+                self.diags
+                    .error(span, format!("{} is not a nominal impl target", name));
             }
             _ => self.diags.error(span, format!("unknown type {}", name)),
         }
@@ -3958,7 +4337,9 @@ impl<'a> Checker<'a> {
             count += symbols
                 .impls
                 .iter()
-                .filter(|item| item.interface == decl.interface.name && item.target == decl.target.name)
+                .filter(|item| {
+                    item.interface == decl.interface.name && item.target == decl.target.name
+                })
                 .count();
         }
         if count > 1 {
@@ -3980,7 +4361,9 @@ impl<'a> Checker<'a> {
         let interface_owner = self.interface_owner_in_scope(&decl.interface.name);
         let interface_pkg = interface_owner.and_then(|id| self.module_package_root(id));
         let target_pkg = target_owner.and_then(|id| self.module_package_root(id));
-        let external_interface = interface_pkg.as_ref().is_some_and(|pkg| *pkg != current_pkg);
+        let external_interface = interface_pkg
+            .as_ref()
+            .is_some_and(|pkg| *pkg != current_pkg);
         let external_target = target_pkg.as_ref().is_some_and(|pkg| *pkg != current_pkg);
         if external_interface && external_target {
             self.diags.error_with_code(
@@ -4006,7 +4389,11 @@ impl<'a> Checker<'a> {
             .impls
             .iter()
             .find(|item| item.interface == interface && item.target == target)
-            .and_then(|item| item.methods.iter().find(|candidate| candidate.name == method))
+            .and_then(|item| {
+                item.methods
+                    .iter()
+                    .find(|candidate| candidate.name == method)
+            })
             .map(|method| method.uses_self)
     }
 
@@ -4100,27 +4487,32 @@ impl<'a> Checker<'a> {
         let target_ty = self.resolve_simple_type_name_in(module_id, target_name, method.span);
         let prev_self = self.current_self_type.clone();
         self.current_self_type = Some(target_ty.clone());
-        let sig = self.with_ref_type_params(module_id, &method.type_params, &method.where_clause, |this, type_params| {
-            let params = method
-                .params
-                .iter()
-                .map(|param| ParamSig {
-                    name: param.name.clone(),
-                    ty: this.resolve_type_ref_in(module_id, &param.ty),
-                    has_default: param.has_default,
-                })
-                .collect();
-            let ret = method
-                .ret
-                .as_ref()
-                .map(|ty| this.resolve_type_ref_in(module_id, ty))
-                .unwrap_or(Ty::Unit);
-            FnSig {
-                type_params,
-                params,
-                ret: Box::new(ret),
-            }
-        });
+        let sig = self.with_ref_type_params(
+            module_id,
+            &method.type_params,
+            &method.where_clause,
+            |this, type_params| {
+                let params = method
+                    .params
+                    .iter()
+                    .map(|param| ParamSig {
+                        name: param.name.clone(),
+                        ty: this.resolve_type_ref_in(module_id, &param.ty),
+                        has_default: param.has_default,
+                    })
+                    .collect();
+                let ret = method
+                    .ret
+                    .as_ref()
+                    .map(|ty| this.resolve_type_ref_in(module_id, ty))
+                    .unwrap_or(Ty::Unit);
+                FnSig {
+                    type_params,
+                    params,
+                    ret: Box::new(ret),
+                }
+            },
+        );
         self.current_self_type = prev_self;
         Some(ResolvedImplMethod { sig })
     }
@@ -4195,9 +4587,19 @@ impl<'a> Checker<'a> {
         if let Some(info) = self.symbols.enums.get(name) {
             return Some(info);
         }
-        let link = self.import_items.get(name)?;
-        let symbols = self.module_symbols.get(&link.id)?;
-        symbols.enums.get(name)
+        if let Some(info) = self
+            .import_items
+            .get(name)
+            .and_then(|link| self.module_symbols.get(&link.id))
+            .and_then(|symbols| symbols.enums.get(name))
+        {
+            return Some(info);
+        }
+        // Nominal names are unique across loaded modules (`FUSE_SYMBOL_DUPLICATE`), so an enum
+        // reached through a module alias (`clock.Zone.Local`) resolves by its simple name.
+        self.module_symbols
+            .values()
+            .find_map(|symbols| symbols.enums.get(name))
     }
 
     fn resolve_imported_value(&mut self, ident: &crate::ast::Ident, link: &ModuleLink) -> Ty {
@@ -4484,6 +4886,18 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether a local binding, declaration or import takes this name from a builtin namespace.
+    fn user_declares(&self, name: &str) -> bool {
+        self.env.lookup(name).is_some()
+            || self.import_assets.contains_key(name)
+            || self.import_items.contains_key(name)
+            || self.symbols.functions.contains_key(name)
+            || self.symbols.configs.contains_key(name)
+            || self.symbols.types.contains_key(name)
+            || self.symbols.enums.contains_key(name)
+            || self.modules.contains(name)
+    }
+
     fn resolve_ident_expr(&mut self, ident: &crate::ast::Ident) -> Ty {
         if let Some(var) = self.env.lookup(&ident.name) {
             if self.in_spawn_scope() && matches!(var.ty, Ty::Boxed(_)) {
@@ -4525,6 +4939,12 @@ impl<'a> Checker<'a> {
                 format!("{} is a module, not a value", ident.name),
             );
             return Ty::Unknown;
+        }
+        if ident.name == "json" {
+            return Ty::Unknown;
+        }
+        if crate::runtime_tooling::is_builtin_namespace(&ident.name) || ident.name == "task" {
+            return Ty::External(ident.name.clone());
         }
         self.diags
             .error(ident.span, format!("unknown identifier {}", ident.name));
@@ -4772,6 +5192,17 @@ impl<'a> Checker<'a> {
                 return Ty::TypeParam(name.to_string());
             }
         }
+        // A module imported as `fs` or `http` wins over the builtin types.
+        for (builtin, namespace) in [
+            (FS_ERROR, "fs"),
+            (HTTP_ERROR, "http"),
+            (HTTP_RESPONSE, "http"),
+        ] {
+            let module_map = self.module_maps.get(&module_id).unwrap_or(self.modules);
+            if name == builtin && module_map.get(namespace).is_none() {
+                return Ty::External(builtin.to_string());
+            }
+        }
         if !name.starts_with("std.") {
             if let Some((module_name, item_name)) = split_qualified_type_name(name) {
                 let module_map = self.module_maps.get(&module_id).unwrap_or(self.modules);
@@ -4928,6 +5359,12 @@ impl<'a> Checker<'a> {
                     } else {
                         Ty::Int
                     }
+                } else if let (Add, Ty::List(left_elem), Ty::List(right_elem)) = (op, &left, &right)
+                {
+                    // Element compatibility follows list literals.
+                    let elem =
+                        self.unify_types(span, (**left_elem).clone(), (**right_elem).clone());
+                    Ty::List(Box::new(elem))
                 } else if matches!(*op, Add)
                     && (matches!(left, Ty::String) || matches!(right, Ty::String))
                 {
@@ -5190,6 +5627,7 @@ impl<'a> Checker<'a> {
     fn validate_error_domain_type(&mut self, span: Span, domain_ty: &Ty, context: &str) {
         match domain_ty {
             Ty::Struct(_) | Ty::Enum(_) | Ty::Unknown => {}
+            Ty::External(name) if name == FS_ERROR || name == HTTP_ERROR => {}
             Ty::Error => self.diags.error(
                 span,
                 format!(
@@ -5418,7 +5856,7 @@ impl<'a> Checker<'a> {
     fn should_use_html_tag_builtin(&mut self, name: &str) -> bool {
         should_use_html_tag_builtin(
             name,
-            name != "html" && self.env.lookup(name).is_some(),
+            self.env.lookup(name).is_some(),
             self.fn_sig_in(self.module_id, name).is_some(),
             self.config_info(name).is_some(),
             self.import_items.contains_key(name) || self.import_assets.contains_key(name),
@@ -5641,8 +6079,18 @@ fn is_avoidable_raw_query(sql: &str) -> bool {
     }
     // SQL function calls indicate SQLite-specific logic the builder cannot express.
     let sql_fns = [
-        "lower(", "upper(", "hex(", "randomblob(", "instr(", "substr(",
-        "coalesce(", "nullif(", "cast(", "case when", "exists(", "count(*)",
+        "lower(",
+        "upper(",
+        "hex(",
+        "randomblob(",
+        "instr(",
+        "substr(",
+        "coalesce(",
+        "nullif(",
+        "cast(",
+        "case when",
+        "exists(",
+        "count(*)",
     ];
     if sql_fns.iter().any(|f| s.contains(f)) {
         return false;
@@ -5670,7 +6118,6 @@ fn mentions_type_param(ty: &Ty) -> bool {
 fn capability_for_ident_call(name: &str) -> Option<Capability> {
     match name {
         "serve" => Some(Capability::Network),
-        "time" => Some(Capability::Time),
         _ => None,
     }
 }
@@ -5996,5 +6443,46 @@ fn is_flat_form_field_type(ty: &crate::ast::TypeRef) -> bool {
         TypeRefKind::Refined { base, .. } => SCALARS.contains(&base.name.as_str()),
         TypeRefKind::Optional(inner) => is_flat_form_field_type(inner),
         _ => false,
+    }
+}
+
+/// True when control can reach the end of `block` with no value: the block is empty, or its last
+/// statement is a `let`, assignment, loop, or a branch that falls through without one.
+fn block_can_end_without_value(block: &Block) -> bool {
+    use crate::ast::StmtKind;
+    let Some(last) = block.stmts.last() else {
+        return true;
+    };
+    match &last.kind {
+        StmtKind::Return { .. } | StmtKind::Expr(_) | StmtKind::Transaction { .. } => false,
+        StmtKind::Let { .. }
+        | StmtKind::Var { .. }
+        | StmtKind::Assign { .. }
+        | StmtKind::For { .. }
+        | StmtKind::Break
+        | StmtKind::Continue => true,
+        // `while true:` only ends through a `return` or `break`.
+        StmtKind::While { cond, .. } => !matches!(
+            &cond.kind,
+            ExprKind::Literal(crate::ast::Literal::Bool(true))
+        ),
+        StmtKind::If {
+            then_block,
+            else_if,
+            else_block,
+            ..
+        } => match else_block {
+            None => true,
+            Some(else_block) => {
+                block_can_end_without_value(then_block)
+                    || else_if
+                        .iter()
+                        .any(|(_, block)| block_can_end_without_value(block))
+                    || block_can_end_without_value(else_block)
+            }
+        },
+        StmtKind::Match { cases, .. } => cases
+            .iter()
+            .any(|(_, block)| block_can_end_without_value(block)),
     }
 }

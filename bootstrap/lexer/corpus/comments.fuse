@@ -1,0 +1,11 @@
+# plain
+## doc one
+####  hashes
+   # indented
+let x = 1 # trailing
+  ## doc nested
+fn f():
+  # c
+
+  ##
+  return 1

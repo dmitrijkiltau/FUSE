@@ -237,10 +237,26 @@ fn main():
         "missing crypto capability quickfix: {crypto_actions_text}"
     );
 
+    let fs_missing = r#"fn main():
+  let _ = fs.read("notes.txt")
+"#;
+    lsp.change_document(&main_uri, fs_missing, 5);
+    let fs_diags = lsp.wait_diagnostics(&main_uri);
+    assert!(!fs_diags.is_empty(), "expected fs capability diagnostics");
+    let fs_actions = lsp.request(
+        "textDocument/codeAction",
+        code_action_params(&main_uri, fs_diags),
+    );
+    let fs_actions_text = json::encode(&fs_actions);
+    assert!(
+        fs_actions_text.contains("Add requires fs"),
+        "missing fs capability quickfix: {fs_actions_text}"
+    );
+
     let unrelated_src = r#"fn main():
   MissingSymbol()
 "#;
-    lsp.change_document(&main_uri, unrelated_src, 5);
+    lsp.change_document(&main_uri, unrelated_src, 6);
     let unrelated_diags = lsp.wait_diagnostics(&main_uri);
     assert!(
         !unrelated_diags.is_empty(),

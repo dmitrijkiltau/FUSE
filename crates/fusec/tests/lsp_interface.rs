@@ -99,7 +99,10 @@ impl Encodable for User:
     assert!(lsp.wait_diagnostics(&main_uri).is_empty());
 
     let mut symbol_params = BTreeMap::new();
-    symbol_params.insert("query".to_string(), JsonValue::String("Encodable".to_string()));
+    symbol_params.insert(
+        "query".to_string(),
+        JsonValue::String("Encodable".to_string()),
+    );
     let symbols = lsp.request("workspace/symbol", JsonValue::Object(symbol_params));
     let names = symbol_names(&symbols);
     assert!(

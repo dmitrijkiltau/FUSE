@@ -764,7 +764,6 @@ fn main(user: User):
     assert_parse_err_contains(src, "cannot mix positional and named patterns");
 }
 
-
 #[test]
 fn parses_interface_and_impl_declarations() {
     let src = r#"
@@ -783,7 +782,12 @@ impl Encodable for User:
 "#;
     let program = parse_ok(src);
     assert!(matches!(program.items.first(), Some(Item::Interface(_))));
-    assert!(program.items.iter().any(|item| matches!(item, Item::Impl(_))));
+    assert!(
+        program
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Impl(_)))
+    );
 }
 
 #[test]
@@ -811,7 +815,10 @@ impl Factory for User:
     };
     assert_eq!(ret_ident.name, "Self");
 
-    let Some(Item::Impl(decl)) = program.items.iter().find(|item| matches!(item, Item::Impl(_)))
+    let Some(Item::Impl(decl)) = program
+        .items
+        .iter()
+        .find(|item| matches!(item, Item::Impl(_)))
     else {
         panic!("expected impl declaration");
     };
@@ -831,4 +838,28 @@ fn interface(impl: Int) -> Int:
   return impl
 "#;
     assert_parse_err_code(src, "FUSE_RESERVED_KEYWORD");
+}
+
+#[test]
+fn parses_result_constructor_calls() {
+    let program = parse_ok(
+        r#"
+fn f(x: Int) -> Int!E:
+  if x > 1:
+    return Err(E(message="big"))
+  return Ok(x)
+"#,
+    );
+    let Item::Fn(decl) = &program.items[0] else {
+        panic!("expected fn");
+    };
+    let StmtKind::Return { expr: Some(expr) } = &decl.body.stmts[1].kind else {
+        panic!("expected return");
+    };
+    let ExprKind::Call { callee, args, .. } = &expr.kind else {
+        panic!("expected call");
+    };
+    assert!(matches!(&callee.kind, ExprKind::Ident(id) if id.name == "Ok"));
+    assert_eq!(args.len(), 1);
+    assert!(args[0].name.is_none());
 }

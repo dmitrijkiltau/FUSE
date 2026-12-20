@@ -754,30 +754,28 @@ impl<'a> IndexBuilder<'a> {
                     None,
                 );
             }
-            ImportSpec::ModuleFrom { name, .. } => {
-                match &decl.spec {
-                    ImportSpec::ModuleFrom { path, .. }
-                        if matches!(classify_import_path(&path.value), ImportPathKind::Asset(_)) =>
-                    {
-                        self.define_global(
-                            name,
-                            SymbolKind::Variable,
-                            format!("import {}", name.name),
-                            None,
-                            None,
-                        );
-                    }
-                    _ => {
-                        self.define_global(
-                            name,
-                            SymbolKind::Module,
-                            format!("module {}", name.name),
-                            None,
-                            None,
-                        );
-                    }
+            ImportSpec::ModuleFrom { name, .. } => match &decl.spec {
+                ImportSpec::ModuleFrom { path, .. }
+                    if matches!(classify_import_path(&path.value), ImportPathKind::Asset(_)) =>
+                {
+                    self.define_global(
+                        name,
+                        SymbolKind::Variable,
+                        format!("import {}", name.name),
+                        None,
+                        None,
+                    );
                 }
-            }
+                _ => {
+                    self.define_global(
+                        name,
+                        SymbolKind::Module,
+                        format!("module {}", name.name),
+                        None,
+                        None,
+                    );
+                }
+            },
             ImportSpec::AliasFrom { alias, .. } => {
                 self.define_global(
                     alias,
@@ -957,13 +955,8 @@ impl<'a> IndexBuilder<'a> {
                 .map(|c| format!(": {}", c.interface.name))
                 .unwrap_or_default();
             let detail = format!("type param {}{}", tp.name.name, bound);
-            let def_id = self.define_local(
-                &tp.name,
-                SymbolKind::Param,
-                detail,
-                None,
-                container.clone(),
-            );
+            let def_id =
+                self.define_local(&tp.name, SymbolKind::Param, detail, None, container.clone());
             self.insert_local(&tp.name.name, def_id);
         }
         for param in &decl.params {

@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use crate::ast::{
     Block, ComponentDecl, ConfigDecl, EnumDecl, Expr, ExprKind, FnDecl, Ident, ImplDecl,
-    ImportDecl, ImportSpec, InterfaceDecl, InterfaceMember, InterpPart, Item, Pattern,
-    PatternKind, Program, ServiceDecl, Stmt, StmtKind, TypeDecl, TypeRef, TypeRefKind,
+    ImportDecl, ImportSpec, InterfaceDecl, InterfaceMember, InterpPart, Item, Pattern, PatternKind,
+    Program, ServiceDecl, Stmt, StmtKind, TypeDecl, TypeRef, TypeRefKind,
 };
 use crate::diag::Diagnostics;
 use crate::loader::{ImportPathKind, classify_import_path};
@@ -504,7 +504,9 @@ fn stmt_uses_ident(stmt: &Stmt, ident: &str) -> bool {
         StmtKind::Assign { target, expr } => {
             expr_uses_ident(target, ident) || expr_uses_ident(expr, ident)
         }
-        StmtKind::Return { expr } => expr.as_ref().is_some_and(|expr| expr_uses_ident(expr, ident)),
+        StmtKind::Return { expr } => expr
+            .as_ref()
+            .is_some_and(|expr| expr_uses_ident(expr, ident)),
         StmtKind::If {
             cond,
             then_block,
@@ -513,23 +515,27 @@ fn stmt_uses_ident(stmt: &Stmt, ident: &str) -> bool {
         } => {
             expr_uses_ident(cond, ident)
                 || block_uses_ident(then_block, ident)
-                || else_if
-                    .iter()
-                    .any(|(expr, block)| expr_uses_ident(expr, ident) || block_uses_ident(block, ident))
+                || else_if.iter().any(|(expr, block)| {
+                    expr_uses_ident(expr, ident) || block_uses_ident(block, ident)
+                })
                 || else_block
                     .as_ref()
                     .is_some_and(|block| block_uses_ident(block, ident))
         }
         StmtKind::Match { expr, cases } => {
             expr_uses_ident(expr, ident)
-                || cases
-                    .iter()
-                    .any(|(pat, block)| pattern_uses_ident(pat, ident) || block_uses_ident(block, ident))
+                || cases.iter().any(|(pat, block)| {
+                    pattern_uses_ident(pat, ident) || block_uses_ident(block, ident)
+                })
         }
         StmtKind::For { pat, iter, block } => {
-            pattern_uses_ident(pat, ident) || expr_uses_ident(iter, ident) || block_uses_ident(block, ident)
+            pattern_uses_ident(pat, ident)
+                || expr_uses_ident(iter, ident)
+                || block_uses_ident(block, ident)
         }
-        StmtKind::While { cond, block } => expr_uses_ident(cond, ident) || block_uses_ident(block, ident),
+        StmtKind::While { cond, block } => {
+            expr_uses_ident(cond, ident) || block_uses_ident(block, ident)
+        }
         StmtKind::Transaction { block } => block_uses_ident(block, ident),
         StmtKind::Expr(expr) => expr_uses_ident(expr, ident),
         StmtKind::Break | StmtKind::Continue => false,
@@ -551,11 +557,7 @@ fn expr_uses_ident(expr: &Expr, ident: &str) -> bool {
             expr,
             error: Some(error),
         } => expr_uses_ident(expr, ident) || expr_uses_ident(error, ident),
-        ExprKind::Call {
-            callee,
-            args,
-            ..
-        } => {
+        ExprKind::Call { callee, args, .. } => {
             expr_uses_ident(callee, ident)
                 || args.iter().any(|arg| {
                     arg.name.as_ref().is_some_and(|name| name.name == ident)
@@ -569,7 +571,10 @@ fn expr_uses_ident(expr: &Expr, ident: &str) -> bool {
             expr_uses_ident(base, ident) || expr_uses_ident(index, ident)
         }
         ExprKind::StructLit { name, fields } => {
-            name.name == ident || fields.iter().any(|field| expr_uses_ident(&field.value, ident))
+            name.name == ident
+                || fields
+                    .iter()
+                    .any(|field| expr_uses_ident(&field.value, ident))
         }
         ExprKind::ListLit(items) => items.iter().any(|item| expr_uses_ident(item, ident)),
         ExprKind::MapLit(items) => items
@@ -587,12 +592,16 @@ fn expr_uses_ident(expr: &Expr, ident: &str) -> bool {
             else_children,
         } => {
             expr_uses_ident(cond, ident)
-                || then_children.iter().any(|expr| expr_uses_ident(expr, ident))
+                || then_children
+                    .iter()
+                    .any(|expr| expr_uses_ident(expr, ident))
                 || else_if.iter().any(|(cond, children)| {
                     expr_uses_ident(cond, ident)
                         || children.iter().any(|expr| expr_uses_ident(expr, ident))
                 })
-                || else_children.iter().any(|expr| expr_uses_ident(expr, ident))
+                || else_children
+                    .iter()
+                    .any(|expr| expr_uses_ident(expr, ident))
         }
         ExprKind::HtmlFor {
             pat,
@@ -601,7 +610,9 @@ fn expr_uses_ident(expr: &Expr, ident: &str) -> bool {
         } => {
             pattern_uses_ident(pat, ident)
                 || expr_uses_ident(iter, ident)
-                || body_children.iter().any(|expr| expr_uses_ident(expr, ident))
+                || body_children
+                    .iter()
+                    .any(|expr| expr_uses_ident(expr, ident))
         }
     }
 }
@@ -615,9 +626,9 @@ fn pattern_uses_ident(pattern: &Pattern, ident: &str) -> bool {
         }
         PatternKind::Struct { name, fields } => {
             name.name == ident
-                || fields.iter().any(|field| {
-                    field.name.name == ident || pattern_uses_ident(&field.pat, ident)
-                })
+                || fields
+                    .iter()
+                    .any(|field| field.name.name == ident || pattern_uses_ident(&field.pat, ident))
         }
     }
 }

@@ -1,0 +1,77 @@
+# Prints the canonical token dump (RFC 0017 section 3):
+#
+#   T <start>..<end> <Kind>[ <payload>]
+#   D <start>..<end> <json-string-message>
+#
+# Run from the repository root:
+#
+#   fuse run bootstrap/lexer/dump.fuse -- --path=examples/lexer_sketch.fuse
+#
+# `--files=<file>` dumps every path named in <file> (one per line), each preceded by a
+# `=== <path>` line; one process then covers thousands of inputs. A built (AOT) binary does not
+# take arguments: it reads LEXER_DUMP_PATH and LEXER_DUMP_LIST instead.
+
+requires fs
+
+import Lexer from "../../crates/fusec/src/lexer"
+
+fn dump_source(src: String):
+  let result = Lexer.lex(src)
+  for token in result.tokens:
+    var line = "T ${token.start}..${token.end} ${token.kind}"
+    if token.kind == "Ident" or token.kind == "String" or token.kind == "DocComment":
+      line = "${line} ${json.encode(token.text)}"
+    else if token.kind == "Keyword" or token.kind == "Punct":
+      line = "${line} ${token.text}"
+    else if token.kind == "Bool" or token.kind == "Int" or token.kind == "Float":
+      line = "${line} ${token.text}"
+    else if token.kind == "InterpString":
+      for segment in token.segments ?? []:
+        if segment.is_expr:
+          line = "${line} E${json.encode(segment.text)}@${segment.offset}"
+        else:
+          line = "${line} T${json.encode(segment.text)}"
+    print(line)
+  for d in result.diags:
+    print("D ${d.start}..${d.end} ${json.encode(d.message)}")
+
+fn dump_file(path: String):
+  match fs.read(path):
+    Ok(src):
+      dump_source(src)
+    Err(e):
+      print("error: cannot read ${e.path} (${e.code})")
+      process.exit(1)
+
+fn lines_of(listing: String) -> List<String>:
+  var lines: List<String> = []
+  var line = ""
+  for ch in text.chars(listing):
+    if ch == "\n":
+      if line != "":
+        lines = lines + [line]
+      line = ""
+    else:
+      line = line + ch
+  if line != "":
+    lines = lines + [line]
+  return lines
+
+fn dump_list(list_path: String):
+  match fs.read(list_path):
+    Ok(listing):
+      for path in lines_of(listing):
+        print("=== ${path}")
+        dump_file(path)
+    Err(e):
+      print("error: cannot read ${e.path} (${e.code})")
+      process.exit(1)
+
+fn main(path: String = env("LEXER_DUMP_PATH") ?? "", files: String = env("LEXER_DUMP_LIST") ?? ""):
+  if files != "":
+    dump_list(files)
+  else:
+    dump_file(path)
+
+app "lexer_dump":
+  main()

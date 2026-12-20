@@ -510,36 +510,33 @@ impl ModuleLoader {
                         self.insert_module_alias(&mut module_map, &name.name, module_id);
                     }
                 }
-                ImportSpec::ModuleFrom { name, path } => {
-                    match classify_import_path(&path.value) {
-                        ImportPathKind::Module => {
-                            let module_id = self.load_std_module(&path.value, span).or_else(|| {
-                                let path = self.resolve_path(&base_dir, &path.value, path.span);
-                                self.load_module(&path, None, span)
-                            });
-                            if let Some(module_id) = module_id {
-                                self.insert_module_alias(&mut module_map, &name.name, module_id);
-                            }
-                        }
-                        ImportPathKind::Asset(kind) => {
-                            let target_path =
-                                self.resolve_path(&base_dir, &path.value, path.span);
-                            if let Some(asset) =
-                                self.load_asset(&target_path, &importer_path, path.span, kind)
-                            {
-                                import_assets.entry(name.name.clone()).or_insert(asset);
-                            }
-                        }
-                        ImportPathKind::UnsupportedAssetExtension => {
-                            self.diags.error_at_path_with_code(
-                                importer_path.clone(),
-                                path.span,
-                                FUSE_IMPORT_UNSUPPORTED_EXTENSION,
-                                unsupported_import_extension_message(&path.value),
-                            );
+                ImportSpec::ModuleFrom { name, path } => match classify_import_path(&path.value) {
+                    ImportPathKind::Module => {
+                        let module_id = self.load_std_module(&path.value, span).or_else(|| {
+                            let path = self.resolve_path(&base_dir, &path.value, path.span);
+                            self.load_module(&path, None, span)
+                        });
+                        if let Some(module_id) = module_id {
+                            self.insert_module_alias(&mut module_map, &name.name, module_id);
                         }
                     }
-                }
+                    ImportPathKind::Asset(kind) => {
+                        let target_path = self.resolve_path(&base_dir, &path.value, path.span);
+                        if let Some(asset) =
+                            self.load_asset(&target_path, &importer_path, path.span, kind)
+                        {
+                            import_assets.entry(name.name.clone()).or_insert(asset);
+                        }
+                    }
+                    ImportPathKind::UnsupportedAssetExtension => {
+                        self.diags.error_at_path_with_code(
+                            importer_path.clone(),
+                            path.span,
+                            FUSE_IMPORT_UNSUPPORTED_EXTENSION,
+                            unsupported_import_extension_message(&path.value),
+                        );
+                    }
+                },
                 ImportSpec::AliasFrom { alias, path, .. } => {
                     match classify_import_path(&path.value) {
                         ImportPathKind::Module => {
@@ -569,62 +566,60 @@ impl ModuleLoader {
                         }
                     }
                 }
-                ImportSpec::NamedFrom { names, path } => {
-                    match classify_import_path(&path.value) {
-                        ImportPathKind::Module => {
-                            let module_id = self.load_std_module(&path.value, span).or_else(|| {
-                                let path = self.resolve_path(&base_dir, &path.value, path.span);
-                                self.load_module(&path, None, span)
-                            });
-                            let Some(module_id) = module_id else {
+                ImportSpec::NamedFrom { names, path } => match classify_import_path(&path.value) {
+                    ImportPathKind::Module => {
+                        let module_id = self.load_std_module(&path.value, span).or_else(|| {
+                            let path = self.resolve_path(&base_dir, &path.value, path.span);
+                            self.load_module(&path, None, span)
+                        });
+                        let Some(module_id) = module_id else {
+                            continue;
+                        };
+                        let exports = self.modules.get(&module_id).map(|unit| &unit.exports);
+                        for name in names {
+                            if let Some(prev_span) = import_item_spans.get(&name.name).copied() {
+                                self.diags.error_with_code(
+                                    name.span,
+                                    FUSE_IMPORT_DUPLICATE,
+                                    format!("duplicate import {}", name.name),
+                                );
+                                self.diags.error_with_code(
+                                    prev_span,
+                                    FUSE_IMPORT_DUPLICATE,
+                                    format!("previous import of {} here", name.name),
+                                );
                                 continue;
-                            };
-                            let exports = self.modules.get(&module_id).map(|unit| &unit.exports);
-                            for name in names {
-                                if let Some(prev_span) = import_item_spans.get(&name.name).copied() {
-                                    self.diags.error_with_code(
-                                        name.span,
-                                        FUSE_IMPORT_DUPLICATE,
-                                        format!("duplicate import {}", name.name),
-                                    );
-                                    self.diags.error_with_code(
-                                        prev_span,
-                                        FUSE_IMPORT_DUPLICATE,
-                                        format!("previous import of {} here", name.name),
-                                    );
-                                    continue;
-                                }
-                                let Some(exports) = exports else { continue };
-                                if !exports.contains(&name.name) {
-                                    self.diags.error_with_code(
-                                        name.span,
-                                        FUSE_IMPORT_UNKNOWN,
-                                        format!("unknown import {} in {}", name.name, path.value),
-                                    );
-                                    continue;
-                                }
-                                import_items.insert(name.name.clone(), self.link_for(module_id));
-                                import_item_spans.insert(name.name.clone(), name.span);
                             }
-                        }
-                        ImportPathKind::Asset(_) => {
-                            self.diags.error_at_path_with_code(
-                                importer_path.clone(),
-                                span,
-                                FUSE_IMPORT_ASSET_FORM,
-                                asset_import_form_message(),
-                            );
-                        }
-                        ImportPathKind::UnsupportedAssetExtension => {
-                            self.diags.error_at_path_with_code(
-                                importer_path.clone(),
-                                path.span,
-                                FUSE_IMPORT_UNSUPPORTED_EXTENSION,
-                                unsupported_import_extension_message(&path.value),
-                            );
+                            let Some(exports) = exports else { continue };
+                            if !exports.contains(&name.name) {
+                                self.diags.error_with_code(
+                                    name.span,
+                                    FUSE_IMPORT_UNKNOWN,
+                                    format!("unknown import {} in {}", name.name, path.value),
+                                );
+                                continue;
+                            }
+                            import_items.insert(name.name.clone(), self.link_for(module_id));
+                            import_item_spans.insert(name.name.clone(), name.span);
                         }
                     }
-                }
+                    ImportPathKind::Asset(_) => {
+                        self.diags.error_at_path_with_code(
+                            importer_path.clone(),
+                            span,
+                            FUSE_IMPORT_ASSET_FORM,
+                            asset_import_form_message(),
+                        );
+                    }
+                    ImportPathKind::UnsupportedAssetExtension => {
+                        self.diags.error_at_path_with_code(
+                            importer_path.clone(),
+                            path.span,
+                            FUSE_IMPORT_UNSUPPORTED_EXTENSION,
+                            unsupported_import_extension_message(&path.value),
+                        );
+                    }
+                },
             }
         }
 

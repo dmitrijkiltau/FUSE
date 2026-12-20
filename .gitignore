@@ -13,6 +13,8 @@ tools/vscode/bin/
 build/app
 *.log
 *.tmp
+# Local agent progress notes
+STATE.md
 .DS_Store
 .idea/
 .vscode/

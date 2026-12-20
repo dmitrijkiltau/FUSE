@@ -176,7 +176,10 @@ pub fn run_project_check(
         );
         if !diags.is_empty() {
             super::emit_diags_with_fallback(&diags, Some((&file, &src)));
-            if diags.iter().any(|d| matches!(d.level, fusec::diag::Level::Error)) {
+            if diags
+                .iter()
+                .any(|d| matches!(d.level, fusec::diag::Level::Error))
+            {
                 had_errors = true;
             }
         }

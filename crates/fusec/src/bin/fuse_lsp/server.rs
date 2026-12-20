@@ -47,6 +47,8 @@ pub(crate) fn run(
             Some("initialize") => {
                 state.root_uri = extract_root_uri(&obj);
                 state.invalidate_workspace_cache();
+                // Build the lexer once now (RFC 0018) rather than inside the first diagnostics.
+                fusec::lexer::warm_up();
                 let result = capabilities_result();
                 let response = json_response(id, result);
                 write_message(stdout, &response)?;

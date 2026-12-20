@@ -126,7 +126,13 @@ fn load_bad() -> User!Err:
   let user = fetch() ?! Other(message="missing")
   return user
 "#;
-    assert_diags(src, &["Error: type mismatch: expected Err, found Other"]);
+    assert_diags(
+        src,
+        &[
+            "Error: type mismatch: expected Err, found Other",
+            "Warning: type `Err` shadows the `Err(...)` Result constructor in this module",
+        ],
+    );
 }
 
 #[test]
@@ -297,7 +303,10 @@ fn main() -> String:
     assert!(
         load_diags.is_empty(),
         "unexpected loader diagnostics: {:?}",
-        load_diags.iter().map(|diag| &diag.message).collect::<Vec<_>>()
+        load_diags
+            .iter()
+            .map(|diag| &diag.message)
+            .collect::<Vec<_>>()
     );
     let (_analysis, diags) = sema::analyze_registry(&registry);
     assert!(
@@ -325,12 +334,17 @@ fn main() -> String:
     assert!(
         load_diags.is_empty(),
         "unexpected loader diagnostics: {:?}",
-        load_diags.iter().map(|diag| &diag.message).collect::<Vec<_>>()
+        load_diags
+            .iter()
+            .map(|diag| &diag.message)
+            .collect::<Vec<_>>()
     );
     let (_analysis, diags) = sema::analyze_registry(&registry);
     let messages: Vec<String> = diags.into_iter().map(|diag| diag.message).collect();
     assert!(
-        messages.iter().any(|message| message == "duplicate symbol: Docs"),
+        messages
+            .iter()
+            .any(|message| message == "duplicate symbol: Docs"),
         "expected duplicate asset import diagnostic, got {messages:?}"
     );
     let _ = fs::remove_dir_all(&dir);
@@ -1124,10 +1138,7 @@ fn main():
 "#;
     // Join query is not avoidable; no diagnostic expected.
     let codes = analyze_codes(src);
-    assert!(
-        codes.is_empty(),
-        "expected no diagnostics, got: {codes:?}"
-    );
+    assert!(codes.is_empty(), "expected no diagnostics, got: {codes:?}");
 }
 
 #[test]
@@ -1174,4 +1185,314 @@ fn foo():
         !codes.contains(&"FUSE_RAW_QUERY_UNANNOTATED".to_string()),
         "expected annotation inside transaction to suppress warning, got: {codes:?}"
     );
+}
+
+#[test]
+fn list_concatenation_type_checks() {
+    let src = r#"
+type Token:
+  text: String
+
+fn push(tokens: List<Token>, token: Token) -> List<Token>:
+  return tokens + [token]
+
+fn optional(xs: List<Int>) -> List<Int?>:
+  return xs + [null]
+
+fn build() -> List<String>:
+  var cs: List<String> = []
+  cs = cs + ["a"]
+  cs = [] + cs + []
+  return cs
+"#;
+    assert_diags(src, &[]);
+}
+
+#[test]
+fn list_concatenation_rejects_incompatible_element_types() {
+    let src = r#"
+fn main():
+  let xs = [1] + ["a"]
+"#;
+    assert_diags(src, &["Error: incompatible types"]);
+}
+
+#[test]
+fn list_concatenation_result_keeps_its_element_type() {
+    let src = r#"
+fn bad(xs: List<Int>) -> List<String>:
+  return xs + [1]
+"#;
+    assert_diags(
+        src,
+        &["Error: type mismatch: expected List<String>, found List<Int>"],
+    );
+}
+
+#[test]
+fn list_arithmetic_other_than_concatenation_is_rejected() {
+    let src = r#"
+fn main():
+  let xs = [1] - [1]
+  let ys = [1] + 1
+"#;
+    assert_diags(
+        src,
+        &[
+            "Error: binary operator requires numeric types",
+            "Error: binary operator requires numeric types",
+        ],
+    );
+}
+
+const RESULT_CTOR_PRELUDE: &str = "type E:\n  message: String\n\ntype F:\n  message: String\n\n";
+
+fn with_prelude(body: &str) -> String {
+    format!("{RESULT_CTOR_PRELUDE}{body}")
+}
+
+#[test]
+fn result_constructor_expected_type_sources() {
+    let src = with_prelude(
+        r#"
+fn ret() -> Int!E:
+  return Err(E(message="x"))
+
+fn tail() -> Int!E:
+  Ok(1)
+
+fn branch(flag: Bool) -> Int!E:
+  if flag:
+    return Ok(1)
+  else:
+    return Err(E(message="x"))
+
+fn take(r: Int!E) -> Int:
+  return 0
+
+fn main():
+  let a: Int!E = Ok(1)
+  var b: Int!E = Err(E(message="x"))
+  b = Ok(2)
+  let c: List<Int!E> = [Ok(1), Err(E(message="x"))]
+  let n = take(Ok(3))
+  let m = take(Err(E(message="y")))
+"#,
+    );
+    assert_diags(&src, &[]);
+}
+
+#[test]
+fn result_constructor_without_expected_type_is_rejected() {
+    let src = with_prelude(
+        r#"
+fn main():
+  let r = Ok(1)
+  let s = [Err(E(message="x"))]
+"#,
+    );
+    assert_diags(
+        &src,
+        &[
+            "Error: cannot infer the Result type of Err(...); add a type annotation",
+            "Error: cannot infer the Result type of Ok(...); add a type annotation",
+        ],
+    );
+}
+
+#[test]
+fn result_constructor_payload_must_match() {
+    let src = with_prelude(
+        r#"
+fn a() -> Int!E:
+  return Ok("no")
+
+fn b() -> Int!E:
+  return Err(F(message="no"))
+
+fn c() -> Int!E:
+  return Ok(null)
+"#,
+    );
+    assert_diags(
+        &src,
+        &[
+            "Error: type mismatch: expected Int, found String",
+            "Error: type mismatch: expected Int, found _?",
+            "Error: type mismatch: expected E, found F",
+        ],
+    );
+}
+
+#[test]
+fn result_constructor_optional_payload_accepts_null() {
+    let src = with_prelude(
+        r#"
+fn a() -> Option<Int>!E:
+  return Ok(null)
+"#,
+    );
+    assert_diags(&src, &[]);
+}
+
+#[test]
+fn result_constructor_chained_error_domains() {
+    let src = with_prelude(
+        r#"
+fn a() -> Int!E!F:
+  return Err(F(message="f"))
+
+fn b() -> Int!E!F:
+  return Err(E(message="e"))
+"#,
+    );
+    assert_diags(&src, &[]);
+}
+
+#[test]
+fn result_constructor_arity_and_named_arguments() {
+    let src = with_prelude(
+        r#"
+fn a() -> Int!E:
+  return Ok()
+
+fn b() -> Int!E:
+  return Ok(1, 2)
+
+fn c() -> Int!E:
+  return Err(x=1)
+"#,
+    );
+    let diags = analyze(&src);
+    assert!(
+        diags
+            .iter()
+            .filter(|d| d.as_str() == "Error: Ok takes exactly one positional argument")
+            .count()
+            == 2
+            && diags
+                .iter()
+                .any(|d| d.as_str() == "Error: Err takes exactly one positional argument"),
+        "{diags:?}"
+    );
+}
+
+#[test]
+fn result_constructor_expected_type_must_be_result() {
+    let src = with_prelude(
+        r#"
+fn a() -> Int:
+  return Ok(1)
+"#,
+    );
+    assert_diags(
+        &src,
+        &["Error: Ok(...) builds a Result, but the expected type is Int"],
+    );
+}
+
+#[test]
+fn result_constructor_is_shadowed_by_user_declarations() {
+    let src = r#"
+fn Ok(x: Int) -> Int:
+  return x
+
+type Err:
+  message: String
+
+fn main():
+  let a = Ok(1)
+  let local = 1
+"#;
+    let diags = analyze(src);
+    assert!(
+        diags.iter().any(|d| d
+            == "Warning: function `Ok` shadows the `Ok(...)` Result constructor in this module"),
+        "{diags:?}"
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| d
+                == "Warning: type `Err` shadows the `Err(...)` Result constructor in this module"),
+        "{diags:?}"
+    );
+    assert!(diags.iter().all(|d| !d.starts_with("Error")), "{diags:?}");
+}
+
+#[test]
+fn function_with_declared_return_type_must_not_end_without_a_value() {
+    let src = r#"
+fn a(x: Int) -> Int:
+  let y = x
+
+fn b(x: Int) -> Int:
+  if x > 1:
+    return 9
+
+fn c(xs: List<Int>) -> Int:
+  for v in xs:
+    print(v)
+
+fn d(x: Int) -> Int:
+  while x > 0:
+    return 1
+
+fn e(x: Int) -> Int:
+  if x > 1:
+    return 1
+  else:
+    let z = 2
+
+fn f(x: Int) -> Int:
+  match x:
+    1:
+      return 1
+    _:
+      let z = 2
+"#;
+    let diags = analyze(src);
+    for name in ["a", "b", "c", "d", "e", "f"] {
+        let expected = format!(
+            "Error: function `{name}` can end without returning a value of type Int; add a `return`"
+        );
+        assert!(diags.contains(&expected), "{name}: {diags:?}");
+    }
+    assert_eq!(diags.len(), 6, "{diags:?}");
+}
+
+#[test]
+fn function_bodies_that_yield_a_value_are_accepted() {
+    let src = r#"
+fn a(x: Int) -> Int:
+  x + 1
+
+fn b(x: Int) -> Int:
+  if x > 1:
+    return 9
+  return 0
+
+fn c(x: Int) -> Int:
+  if x > 1:
+    1
+  else:
+    2
+
+fn d(x: Int) -> Int:
+  while true:
+    if x > 0:
+      return x
+
+fn e(x: Int) -> Int:
+  match x:
+    1 -> 10
+    _ -> 20
+
+fn g():
+  let z = 1
+
+fn h() -> Unit:
+  let z = 1
+"#;
+    assert_diags(src, &[]);
 }

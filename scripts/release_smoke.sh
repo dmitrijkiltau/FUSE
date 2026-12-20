@@ -7,7 +7,7 @@ USE_CASE_BENCH_MAX_ATTEMPTS="${FUSE_USE_CASE_BENCH_MAX_ATTEMPTS:-3}"
 CLEAR_FUSE_CACHE=0
 SKIP_BENCH=0
 
-TOTAL_STEPS=23
+TOTAL_STEPS=24
 STEP_INDEX=0
 CURRENT_STEP="initialization"
 
@@ -23,6 +23,8 @@ release_smoke_err() {
 
 trap 'release_smoke_err' ERR
 
+QUIET_ARGS=()
+
 usage() {
   cat <<'USAGE'
 Usage: scripts/release_smoke.sh [options]
@@ -32,6 +34,7 @@ Runs the full release smoke suite.
 Options:
   --clear-fuse-cache  Remove all .fuse-cache directories under the repo before running
   --skip-bench        Skip benchmark collection and perf/SLO enforcement steps
+  -q, --quiet         Print only step headers, warnings, and failures (same as FUSE_QUIET=1)
   -h, --help          Show this help
 USAGE
 }
@@ -46,6 +49,10 @@ while [[ $# -gt 0 ]]; do
       SKIP_BENCH=1
       shift
       ;;
+    -q|--quiet)
+      export FUSE_QUIET=1
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -58,13 +65,17 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ "${FUSE_QUIET:-0}" == "1" ]]; then
+  QUIET_ARGS=(-q)
+fi
+
 if ! [[ "$USE_CASE_BENCH_MAX_ATTEMPTS" =~ ^[1-9][0-9]*$ ]]; then
   echo "invalid FUSE_USE_CASE_BENCH_MAX_ATTEMPTS: $USE_CASE_BENCH_MAX_ATTEMPTS" >&2
   exit 1
 fi
 
 if [[ "$SKIP_BENCH" -eq 1 ]]; then
-  TOTAL_STEPS=19
+  TOTAL_STEPS=20
 fi
 
 if [[ "$CLEAR_FUSE_CACHE" -eq 1 ]]; then
@@ -87,13 +98,19 @@ run_step "Run fuse CLI test suite"
 "$ROOT/scripts/cargo_env.sh" cargo test -p fuse
 
 run_step "Run LSP contract/perf suite"
-"$ROOT/scripts/lsp_suite.sh"
+"$ROOT/scripts/lsp_suite.sh" "${QUIET_ARGS[@]}"
 
 run_step "Release-mode compile check (fuse CLI)"
 "$ROOT/scripts/cargo_env.sh" cargo build -p fuse --release
 
 run_step "Release-mode compile check (fusec binaries)"
 "$ROOT/scripts/cargo_env.sh" cargo build -p fusec --release --bins
+
+run_step "List performance gate (AST and native release builds)"
+"$ROOT/scripts/list_scaling_gate.sh"
+
+run_step "Bootstrap lexer equals lexer.rs (RFC 0017)"
+"$ROOT/scripts/bootstrap_lexer_check.sh" "${QUIET_ARGS[@]}"
 
 run_step "Build package from clean state"
 "$ROOT/scripts/fuse" build --clean

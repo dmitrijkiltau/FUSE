@@ -1,3 +1,6 @@
+mod list;
+pub use list::ListValue;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
@@ -13,17 +16,17 @@ use fuse_rt::{
     validate as rt_validate,
 };
 
-use crate::frontend::component::component_fn_decl;
 use crate::ast::{
-    AppDecl, BinaryOp, Block, ConfigDecl, EnumDecl, Expr, ExprKind, FnDecl,
-    HttpVerb, Ident, InterpPart, Item, Literal, MigrationDecl, Pattern, PatternField,
-    PatternKind, Program, RouteDecl, ServiceDecl, Stmt, StmtKind, StructField, TestDecl, TypeDecl,
-    TypeRef, TypeRefKind, UnaryOp,
+    AppDecl, BinaryOp, Block, ConfigDecl, EnumDecl, Expr, ExprKind, FnDecl, HttpVerb, Ident,
+    InterpPart, Item, Literal, MigrationDecl, Pattern, PatternField, PatternKind, Program,
+    RouteDecl, ServiceDecl, Stmt, StmtKind, StructField, TestDecl, TypeDecl, TypeRef, TypeRefKind,
+    UnaryOp,
 };
 use crate::callbind::{
     CallArgSpec, CallBindError, ParamBinding, ParamSpec, bind_call_args, bind_positional_args,
 };
 use crate::db::{DEFAULT_DB_POOL_SIZE, Db, Query, parse_db_pool_size, parse_db_pool_size_value};
+use crate::frontend::component::component_fn_decl;
 use crate::frontend::html_shorthand::{CanonicalizationPhase, validate_named_args_for_phase};
 use crate::frontend::html_tag_builtin::should_use_html_tag_builtin;
 use crate::html_tags::{self, HtmlTagKind};
@@ -34,6 +37,7 @@ use crate::observability;
 use crate::refinement::{
     NumberLiteral, RefinementConstraint, base_is_string_like, parse_constraints,
 };
+use crate::runtime_tooling;
 use crate::span::Span;
 
 #[derive(Clone, Debug)]
@@ -52,8 +56,9 @@ pub enum Value {
     Bytes(Vec<u8>),
     Html(HtmlNode),
     Null,
-    List(Vec<Value>),
-    Map(HashMap<String, Value>),
+    /// Shared and copy-on-write: reading a variable or passing it to a function is O(1).
+    List(ListValue),
+    Map(Arc<HashMap<String, Value>>),
     Boxed(Arc<Mutex<Value>>),
     Query(Query),
     Task(Task),
@@ -305,6 +310,14 @@ impl Task {
 }
 
 impl Value {
+    pub fn map(items: HashMap<String, Value>) -> Self {
+        Value::Map(Arc::new(items))
+    }
+
+    pub fn list(items: Vec<Value>) -> Self {
+        Value::List(ListValue::new(items))
+    }
+
     pub fn to_string_value(&self) -> String {
         match self.unboxed() {
             Value::Unit => "()".to_string(),
@@ -556,7 +569,7 @@ fn extract_validation_fields(value: Option<&Value>) -> Vec<rt_error::ValidationF
     let Value::List(items) = value else {
         return out;
     };
-    for item in items {
+    for item in items.to_vec() {
         let item = item.unboxed();
         let Value::Struct { fields, .. } = item else {
             continue;
@@ -590,15 +603,64 @@ pub(crate) enum ExecError {
 
 type ExecResult<T> = Result<T, ExecError>;
 
+/// Matches `name = name + tail`.
+fn self_add_assignment<'a>(target: &'a Expr, expr: &'a Expr) -> Option<(&'a str, &'a Expr)> {
+    let ExprKind::Ident(name) = &target.kind else {
+        return None;
+    };
+    let ExprKind::Binary {
+        op: BinaryOp::Add,
+        left,
+        right,
+    } = &expr.kind
+    else {
+        return None;
+    };
+    match &left.kind {
+        ExprKind::Ident(ident) if ident.name == name.name => Some((&name.name, right)),
+        _ => None,
+    }
+}
+
+/// An operator native code evaluates through [`Interpreter::eval_dynamic_op`].
+#[derive(Clone, Copy)]
+pub(crate) enum DynamicOp {
+    Binary(BinaryOp),
+    Neg,
+    Not,
+    Condition,
+}
+
+/// Every [`DynamicOp`], so native code can pass one to a hostcall as its index.
+pub(crate) const DYNAMIC_OPS: [DynamicOp; 13] = [
+    DynamicOp::Binary(BinaryOp::Sub),
+    DynamicOp::Binary(BinaryOp::Mul),
+    DynamicOp::Binary(BinaryOp::Div),
+    DynamicOp::Binary(BinaryOp::Mod),
+    DynamicOp::Binary(BinaryOp::Lt),
+    DynamicOp::Binary(BinaryOp::LtEq),
+    DynamicOp::Binary(BinaryOp::Gt),
+    DynamicOp::Binary(BinaryOp::GtEq),
+    DynamicOp::Binary(BinaryOp::And),
+    DynamicOp::Binary(BinaryOp::Or),
+    DynamicOp::Neg,
+    DynamicOp::Not,
+    DynamicOp::Condition,
+];
+
 #[derive(Clone, Default)]
 struct Env {
     scopes: Vec<HashMap<String, Value>>,
+    /// Indices into `scopes` where a function frame starts; lookups never cross the
+    /// innermost one, so a callee cannot see its caller's locals.
+    frames: Vec<usize>,
 }
 
 impl Env {
     fn new() -> Self {
         Self {
             scopes: vec![HashMap::new()],
+            frames: Vec::new(),
         }
     }
 
@@ -606,10 +668,23 @@ impl Env {
         self.scopes.push(HashMap::new());
     }
 
+    /// Starts a function frame: scopes below it become invisible until `pop`.
+    fn push_frame(&mut self) {
+        self.frames.push(self.scopes.len());
+        self.scopes.push(HashMap::new());
+    }
+
     fn pop(&mut self) {
         if self.scopes.len() > 1 {
             self.scopes.pop();
+            if self.frames.last() == Some(&self.scopes.len()) {
+                self.frames.pop();
+            }
         }
+    }
+
+    fn floor(&self) -> usize {
+        self.frames.last().copied().unwrap_or(0)
     }
 
     fn insert(&mut self, name: &str, value: Value) {
@@ -619,7 +694,8 @@ impl Env {
     }
 
     fn assign(&mut self, name: &str, value: Value) -> bool {
-        for scope in self.scopes.iter_mut().rev() {
+        let floor = self.floor();
+        for scope in self.scopes[floor..].iter_mut().rev() {
             if scope.contains_key(name) {
                 scope.insert(name.to_string(), value);
                 return true;
@@ -629,7 +705,7 @@ impl Env {
     }
 
     fn get(&self, name: &str) -> Option<Value> {
-        for scope in self.scopes.iter().rev() {
+        for scope in self.scopes[self.floor()..].iter().rev() {
             if let Some(val) = scope.get(name) {
                 return Some(val.clone());
             }
@@ -637,8 +713,17 @@ impl Env {
         None
     }
 
+    /// Like `get` without the clone; reading one entry of a large map must not copy the map.
+    fn get_ref(&self, name: &str) -> Option<&Value> {
+        self.scopes[self.floor()..]
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name))
+    }
+
     fn get_mut(&mut self, name: &str) -> Option<&mut Value> {
-        for scope in self.scopes.iter_mut().rev() {
+        let floor = self.floor();
+        for scope in self.scopes[floor..].iter_mut().rev() {
             if scope.contains_key(name) {
                 return scope.get_mut(name);
             }
@@ -658,6 +743,7 @@ pub struct Interpreter {
     services: HashMap<String, ServiceDecl>,
     service_owner: HashMap<String, ModuleId>,
     types: HashMap<String, TypeDecl>,
+    type_owner: HashMap<String, ModuleId>,
     config_decls: HashMap<String, ConfigDecl>,
     enums: HashMap<String, EnumDecl>,
     module_maps: HashMap<ModuleId, ModuleMap>,
@@ -751,6 +837,7 @@ impl Interpreter {
         let mut services = HashMap::new();
         let mut service_owner = HashMap::new();
         let mut types = HashMap::new();
+        let mut type_owner = HashMap::new();
         let mut config_decls = HashMap::new();
         let mut config_owner = HashMap::new();
         let mut enums = HashMap::new();
@@ -785,6 +872,7 @@ impl Interpreter {
                 }
                 Item::Type(decl) => {
                     types.insert(decl.name.name.clone(), decl.clone());
+                    type_owner.insert(decl.name.name.clone(), 0);
                 }
                 Item::Config(decl) => {
                     config_decls.insert(decl.name.name.clone(), decl.clone());
@@ -807,6 +895,7 @@ impl Interpreter {
             services,
             service_owner,
             types,
+            type_owner,
             config_decls,
             enums,
             module_maps: HashMap::from([(0, modules)]),
@@ -830,6 +919,7 @@ impl Interpreter {
         let mut services = HashMap::new();
         let mut service_owner = HashMap::new();
         let mut types = HashMap::new();
+        let mut type_owner = HashMap::new();
         let mut config_decls = HashMap::new();
         let mut config_owner = HashMap::new();
         let mut enums = HashMap::new();
@@ -866,6 +956,7 @@ impl Interpreter {
                     }
                     Item::Type(decl) => {
                         types.insert(decl.name.name.clone(), decl.clone());
+                        type_owner.insert(decl.name.name.clone(), *id);
                     }
                     Item::Config(decl) => {
                         config_decls.insert(decl.name.name.clone(), decl.clone());
@@ -889,6 +980,7 @@ impl Interpreter {
             services,
             service_owner,
             types,
+            type_owner,
             config_decls,
             enums,
             module_maps,
@@ -918,6 +1010,7 @@ impl Interpreter {
             services: self.services.clone(),
             service_owner: self.service_owner.clone(),
             types: self.types.clone(),
+            type_owner: self.type_owner.clone(),
             config_decls: self.config_decls.clone(),
             enums: self.enums.clone(),
             module_maps: self.module_maps.clone(),
@@ -1260,6 +1353,13 @@ impl Interpreter {
         name: &str,
         args: &HashMap<String, Value>,
     ) -> Result<Value, String> {
+        // Entering through a function (`fusec --run file -- --flag`) skips `run_app`, which is
+        // where configs are evaluated; the native backend loads them on any entry.
+        if self.configs.is_empty() && !self.config_decls.is_empty() {
+            if let Err(err) = self.eval_configs() {
+                return Err(self.render_exec_error(err));
+            }
+        }
         let func_ref = match self.resolve_function_ref(self.current_module, name) {
             Some(func_ref) => func_ref,
             None => {
@@ -1280,7 +1380,7 @@ impl Interpreter {
         let prev_module = self.current_module;
         self.current_module = func_ref.module_id;
         let out = (|| -> Result<Value, String> {
-            self.env.push();
+            self.env.push_frame();
             let result = (|| -> Result<Value, String> {
                 let param_specs: Vec<ParamSpec<'_>> = decl
                     .params
@@ -1461,13 +1561,17 @@ impl Interpreter {
                 self.env.insert(&name.name, value);
                 Ok(Value::Unit)
             }
-            StmtKind::Assign { target, expr } => match &target.kind {
-                _ => {
-                    let value = self.eval_expr(expr)?;
-                    self.assign_target(target, value)?;
-                    Ok(Value::Unit)
+            StmtKind::Assign { target, expr } => {
+                if let Some((name, tail)) = self_add_assignment(target, expr) {
+                    if matches!(self.env.get_mut(name), Some(Value::List(_))) {
+                        self.append_assign(target, name, tail)?;
+                        return Ok(Value::Unit);
+                    }
                 }
-            },
+                let value = self.eval_expr(expr)?;
+                self.assign_target(target, value)?;
+                Ok(Value::Unit)
+            }
             StmtKind::Return { expr } => {
                 let value = match expr {
                     Some(expr) => self.eval_expr(expr)?,
@@ -1482,12 +1586,12 @@ impl Interpreter {
                 else_block,
             } => {
                 let cond_val = self.eval_expr(cond)?;
-                if self.as_bool(&cond_val)? {
+                if Self::as_bool(&cond_val)? {
                     self.eval_block(then_block)
                 } else {
                     for (cond, block) in else_if {
                         let cond_val = self.eval_expr(cond)?;
-                        if self.as_bool(&cond_val)? {
+                        if Self::as_bool(&cond_val)? {
                             return self.eval_block(block);
                         }
                     }
@@ -1523,7 +1627,10 @@ impl Interpreter {
                 let iter_value = iter_value.unboxed();
                 let items = match iter_value {
                     Value::List(items) => items,
-                    Value::Map(items) => items.into_values().collect(),
+                    Value::Map(items) => Arc::unwrap_or_clone(items)
+                        .into_values()
+                        .collect::<Vec<_>>()
+                        .into(),
                     other => {
                         return Err(ExecError::Runtime(format!(
                             "cannot iterate over {}",
@@ -1531,7 +1638,7 @@ impl Interpreter {
                         )));
                     }
                 };
-                for item in items {
+                for item in items.to_vec() {
                     let mut bindings = HashMap::new();
                     if !self.match_pattern(&item, pat, &mut bindings)? {
                         return Err(ExecError::Runtime(
@@ -1556,7 +1663,7 @@ impl Interpreter {
             StmtKind::While { cond, block } => {
                 loop {
                     let cond_val = self.eval_expr(cond)?;
-                    if !self.as_bool(&cond_val)? {
+                    if !Self::as_bool(&cond_val)? {
                         break;
                     }
                     match self.eval_block(block) {
@@ -1599,33 +1706,46 @@ impl Interpreter {
         match &expr.kind {
             ExprKind::Literal(lit) => Ok(self.value_from_literal(lit)),
             ExprKind::Ident(ident) => self.resolve_ident(&ident.name),
+            ExprKind::Binary {
+                op: op @ (BinaryOp::And | BinaryOp::Or),
+                left,
+                right,
+            } => {
+                // `and`/`or` short-circuit: the right operand runs only when it can change the result.
+                let left_val = self.eval_expr(left)?.unboxed();
+                let short = match op {
+                    BinaryOp::And => !Self::as_bool(&left_val)?,
+                    _ => Self::as_bool(&left_val)?,
+                };
+                if short {
+                    return Ok(left_val);
+                }
+                let right_val = self.eval_expr(right)?.unboxed();
+                Self::eval_bool(op, left_val, right_val)
+            }
             ExprKind::Binary { op, left, right } => {
                 let left_val = self.eval_expr(left)?.unboxed();
                 let right_val = self.eval_expr(right)?.unboxed();
                 match op {
                     BinaryOp::Add => self.eval_add(left_val, right_val),
                     BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => {
-                        self.eval_arith(op, left_val, right_val)
+                        Self::eval_arith(op, left_val, right_val)
                     }
                     BinaryOp::Eq
                     | BinaryOp::NotEq
                     | BinaryOp::Lt
                     | BinaryOp::LtEq
                     | BinaryOp::Gt
-                    | BinaryOp::GtEq => self.eval_compare(op, left_val, right_val),
-                    BinaryOp::And | BinaryOp::Or => self.eval_bool(op, left_val, right_val),
-                    BinaryOp::Range => self.eval_range(left_val, right_val),
+                    | BinaryOp::GtEq => Self::eval_compare(op, left_val, right_val),
+                    BinaryOp::And | BinaryOp::Or => Self::eval_bool(op, left_val, right_val),
+                    BinaryOp::Range => Self::eval_range(left_val, right_val),
                 }
             }
             ExprKind::Unary { op, expr } => {
                 let value = self.eval_expr(expr)?.unboxed();
                 match op {
-                    UnaryOp::Neg => match value {
-                        Value::Int(v) => Ok(Value::Int(-v)),
-                        Value::Float(v) => Ok(Value::Float(-v)),
-                        _ => Err(ExecError::Runtime("unary '-' expects number".to_string())),
-                    },
-                    UnaryOp::Not => Ok(Value::Bool(!self.as_bool(&value)?)),
+                    UnaryOp::Neg => Self::eval_neg(value),
+                    UnaryOp::Not => Ok(Value::Bool(!Self::as_bool(&value)?)),
                 }
             }
             ExprKind::Call {
@@ -1722,17 +1842,31 @@ impl Interpreter {
                 }
             }
             ExprKind::Index { base, index } => {
+                if let Some(result) = self.eval_local_index(base, index, false) {
+                    return result;
+                }
                 let base_val = self.eval_expr(base)?.unboxed();
                 let index_val = self.eval_expr(index)?.unboxed();
-                self.eval_index(base_val, index_val)
+                self.eval_index(&base_val, &index_val)
             }
             ExprKind::OptionalIndex { base, index } => {
+                if let Some(result) = self.eval_local_index(base, index, true) {
+                    return result;
+                }
                 let base_val = self.eval_expr(base)?.unboxed();
                 if matches!(base_val, Value::Null) {
                     Ok(Value::Null)
                 } else {
                     let index_val = self.eval_expr(index)?.unboxed();
-                    self.eval_index(base_val, index_val)
+                    match (&base_val, &index_val) {
+                        // Out of range on a list is `null`, like a missing map key.
+                        (Value::List(items), Value::Int(idx))
+                            if usize::try_from(*idx).map_or(true, |idx| idx >= items.len()) =>
+                        {
+                            Ok(Value::Null)
+                        }
+                        _ => self.eval_index(&base_val, &index_val),
+                    }
                 }
             }
             ExprKind::StructLit { name, fields } => self.eval_struct_lit(name, fields),
@@ -1741,7 +1875,7 @@ impl Interpreter {
                 for item in items {
                     values.push(self.eval_expr(item)?);
                 }
-                Ok(Value::List(values))
+                Ok(Value::list(values))
             }
             ExprKind::MapLit(pairs) => {
                 let mut values = HashMap::new();
@@ -1759,7 +1893,7 @@ impl Interpreter {
                     let value = self.eval_expr(value_expr)?;
                     values.insert(key, value);
                 }
-                Ok(Value::Map(values))
+                Ok(Value::map(values))
             }
             ExprKind::InterpString(parts) => {
                 let mut out = String::new();
@@ -1802,16 +1936,16 @@ impl Interpreter {
                 else_children,
             } => {
                 let cond_value = self.eval_expr(cond)?;
-                if self.as_bool(&cond_value)? {
-                    return Ok(Value::List(self.eval_html_child_values(then_children)?));
+                if Self::as_bool(&cond_value)? {
+                    return Ok(Value::list(self.eval_html_child_values(then_children)?));
                 }
                 for (branch_cond, branch_children) in else_if {
                     let branch_value = self.eval_expr(branch_cond)?;
-                    if self.as_bool(&branch_value)? {
-                        return Ok(Value::List(self.eval_html_child_values(branch_children)?));
+                    if Self::as_bool(&branch_value)? {
+                        return Ok(Value::list(self.eval_html_child_values(branch_children)?));
                     }
                 }
-                Ok(Value::List(self.eval_html_child_values(else_children)?))
+                Ok(Value::list(self.eval_html_child_values(else_children)?))
             }
             ExprKind::HtmlFor {
                 pat,
@@ -1821,7 +1955,10 @@ impl Interpreter {
                 let iter_value = self.eval_expr(iter)?.unboxed();
                 let items = match iter_value {
                     Value::List(items) => items,
-                    Value::Map(items) => items.into_values().collect(),
+                    Value::Map(items) => Arc::unwrap_or_clone(items)
+                        .into_values()
+                        .collect::<Vec<_>>()
+                        .into(),
                     other => {
                         return Err(ExecError::Runtime(format!(
                             "cannot iterate over {}",
@@ -1830,7 +1967,7 @@ impl Interpreter {
                     }
                 };
                 let mut out = Vec::new();
-                for item in items {
+                for item in items.to_vec() {
                     let mut bindings = HashMap::new();
                     if !self.match_pattern(&item, pat, &mut bindings)? {
                         return Err(ExecError::Runtime(
@@ -1846,7 +1983,7 @@ impl Interpreter {
                     let mut chunk = chunk?;
                     out.append(&mut chunk);
                 }
-                Ok(Value::List(out))
+                Ok(Value::list(out))
             }
             ExprKind::Await { expr } => {
                 let value = self.eval_expr(expr)?;
@@ -1934,7 +2071,10 @@ impl Interpreter {
             "print" | "input" | "env" | "env_int" | "env_float" | "env_bool" | "serve" | "log"
             | "db" | "assert" | "asset" | "json" | "html" | "svg" | "request" | "response"
             | "http" | "time" | "crypto" => Ok(Value::Builtin(name.to_string())),
+            _ if runtime_tooling::is_namespace(name) => Ok(Value::Builtin(name.to_string())),
             _ if html_tags::is_html_tag(name) => Ok(Value::Builtin(name.to_string())),
+            // Last, so a user declaration named `Ok` / `Err` wins (RFC 0019).
+            "Ok" | "Err" => Ok(Value::Builtin(name.to_string())),
             _ => Err(ExecError::Runtime(format!("unknown identifier {name}"))),
         }
     }
@@ -2005,7 +2145,7 @@ impl Interpreter {
         row: HashMap<String, Value>,
         type_name: &str,
     ) -> ExecResult<Value> {
-        let json = self.value_to_json(&Value::Map(row));
+        let json = self.value_to_json(&Value::map(row));
         let ty = TypeRef {
             kind: TypeRefKind::Simple(Ident {
                 name: type_name.to_string(),
@@ -2041,7 +2181,15 @@ impl Interpreter {
         if html_tags::is_html_tag(name) && name != "input" {
             return self.eval_html_tag_builtin(name, &args);
         }
+        if runtime_tooling::BUILTINS.contains(&name) {
+            return runtime_tooling::call(name, &args).map_err(ExecError::Runtime);
+        }
         match name {
+            "Ok" | "Err" => match <[Value; 1]>::try_from(args) {
+                Ok([value]) if name == "Ok" => Ok(Value::ResultOk(Box::new(value))),
+                Ok([value]) => Ok(Value::ResultErr(Box::new(value))),
+                Err(_) => Err(ExecError::Runtime(format!("{name} expects 1 argument"))),
+            },
             "print" => {
                 let text = args.get(0).map(|v| v.to_string_value()).unwrap_or_default();
                 println!("{text}");
@@ -2414,7 +2562,7 @@ impl Interpreter {
                 let attrs = match args.get(1) {
                     Some(Value::Map(map)) => {
                         let mut attrs = HashMap::with_capacity(map.len());
-                        for (key, value) in map {
+                        for (key, value) in map.iter() {
                             let Value::String(text) = value else {
                                 return Err(ExecError::Runtime(
                                     "html.node attrs must be Map<String, String>".to_string(),
@@ -2505,7 +2653,7 @@ impl Interpreter {
                         }
                     }
                 } else {
-                    Vec::new()
+                    ListValue::default()
                 };
                 let db = self.db_mut()?;
                 db.exec_params(&sql, &params).map_err(ExecError::Runtime)?;
@@ -2568,11 +2716,11 @@ impl Interpreter {
                         }
                     }
                 } else {
-                    Vec::new()
+                    ListValue::default()
                 };
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
-                let list = rows.into_iter().map(Value::Map).collect();
+                let list = rows.into_iter().map(Value::map).collect::<Vec<_>>().into();
                 Ok(Value::List(list))
             }
             "db.one" => {
@@ -2599,12 +2747,12 @@ impl Interpreter {
                         }
                     }
                 } else {
-                    Vec::new()
+                    ListValue::default()
                 };
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
                 if let Some(row) = rows.into_iter().next() {
-                    Ok(Value::Map(row))
+                    Ok(Value::map(row))
                 } else {
                     Ok(Value::Null)
                 }
@@ -2638,7 +2786,7 @@ impl Interpreter {
                 let columns = match args.get(1) {
                     Some(Value::List(items)) => {
                         let mut out = Vec::with_capacity(items.len());
-                        for item in items {
+                        for item in items.iter() {
                             match item {
                                 Value::String(text) => out.push(text.clone()),
                                 _ => {
@@ -2860,7 +3008,7 @@ impl Interpreter {
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
                 if has_group_by {
-                    let list = rows.into_iter().map(Value::Map).collect();
+                    let list = rows.into_iter().map(Value::map).collect::<Vec<_>>().into();
                     Ok(Value::List(list))
                 } else {
                     let count = rows
@@ -2888,7 +3036,7 @@ impl Interpreter {
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
                 if let Some(row) = rows.into_iter().next() {
-                    Ok(Value::Map(row))
+                    Ok(Value::map(row))
                 } else {
                     Ok(Value::Null)
                 }
@@ -2937,7 +3085,7 @@ impl Interpreter {
                 let (sql, params) = query.build_sql(None).map_err(ExecError::Runtime)?;
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
-                let list = rows.into_iter().map(Value::Map).collect();
+                let list = rows.into_iter().map(Value::map).collect::<Vec<_>>().into();
                 Ok(Value::List(list))
             }
             "query.all_typed" => {
@@ -2969,7 +3117,7 @@ impl Interpreter {
                 for row in rows {
                     list.push(self.decode_query_row_typed(row, &type_name)?);
                 }
-                Ok(Value::List(list))
+                Ok(Value::list(list))
             }
             "query.count_into_typed" => {
                 if args.len() != 2 {
@@ -3006,7 +3154,7 @@ impl Interpreter {
                 for row in rows {
                     list.push(self.decode_query_row_typed(row, &type_name)?);
                 }
-                Ok(Value::List(list))
+                Ok(Value::list(list))
             }
             "query.join" => {
                 if args.len() != 4 {
@@ -3023,7 +3171,7 @@ impl Interpreter {
                     _ => {
                         return Err(ExecError::Runtime(
                             "query.join expects a table name string".to_string(),
-                        ))
+                        ));
                     }
                 };
                 let left_col = match args.get(2) {
@@ -3031,7 +3179,7 @@ impl Interpreter {
                     _ => {
                         return Err(ExecError::Runtime(
                             "query.join expects a left column string".to_string(),
-                        ))
+                        ));
                     }
                 };
                 let right_col = match args.get(3) {
@@ -3039,10 +3187,12 @@ impl Interpreter {
                     _ => {
                         return Err(ExecError::Runtime(
                             "query.join expects a right column string".to_string(),
-                        ))
+                        ));
                     }
                 };
-                let next = query.join(table, left_col, right_col).map_err(ExecError::Runtime)?;
+                let next = query
+                    .join(table, left_col, right_col)
+                    .map_err(ExecError::Runtime)?;
                 Ok(Value::Query(next))
             }
             "query.left_join" => {
@@ -3056,7 +3206,7 @@ impl Interpreter {
                     _ => {
                         return Err(ExecError::Runtime(
                             "query.left_join expects a Query".to_string(),
-                        ))
+                        ));
                     }
                 };
                 let table = match args.get(1) {
@@ -3064,7 +3214,7 @@ impl Interpreter {
                     _ => {
                         return Err(ExecError::Runtime(
                             "query.left_join expects a table name string".to_string(),
-                        ))
+                        ));
                     }
                 };
                 let left_col = match args.get(2) {
@@ -3072,7 +3222,7 @@ impl Interpreter {
                     _ => {
                         return Err(ExecError::Runtime(
                             "query.left_join expects a left column string".to_string(),
-                        ))
+                        ));
                     }
                 };
                 let right_col = match args.get(3) {
@@ -3080,7 +3230,7 @@ impl Interpreter {
                     _ => {
                         return Err(ExecError::Runtime(
                             "query.left_join expects a right column string".to_string(),
-                        ))
+                        ));
                     }
                 };
                 let next = query
@@ -3099,19 +3249,19 @@ impl Interpreter {
                     _ => {
                         return Err(ExecError::Runtime(
                             "query.group_by expects a Query".to_string(),
-                        ))
+                        ));
                     }
                 };
                 let fields = match args.get(1) {
                     Some(Value::List(items)) => {
                         let mut out = Vec::with_capacity(items.len());
-                        for item in items {
+                        for item in items.iter() {
                             match item {
                                 Value::String(s) => out.push(s.clone()),
                                 _ => {
                                     return Err(ExecError::Runtime(
                                         "query.group_by expects a list of strings".to_string(),
-                                    ))
+                                    ));
                                 }
                             }
                         }
@@ -3120,7 +3270,7 @@ impl Interpreter {
                     _ => {
                         return Err(ExecError::Runtime(
                             "query.group_by expects a list of strings".to_string(),
-                        ))
+                        ));
                     }
                 };
                 let next = query.group_by(fields).map_err(ExecError::Runtime)?;
@@ -3141,7 +3291,7 @@ impl Interpreter {
                     _ => {
                         return Err(ExecError::Runtime(
                             "query.sum expects a field name string".to_string(),
-                        ))
+                        ));
                     }
                 };
                 let has_group_by = !query.group_by_fields().is_empty();
@@ -3150,9 +3300,7 @@ impl Interpreter {
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
                 if has_group_by {
-                    Ok(Value::List(
-                        rows.into_iter().map(|row| Value::Map(row)).collect(),
-                    ))
+                    Ok(Value::list(rows.into_iter().map(Value::map).collect()))
                 } else {
                     let value = rows
                         .first()
@@ -3177,7 +3325,7 @@ impl Interpreter {
                     _ => {
                         return Err(ExecError::Runtime(
                             "query.avg expects a field name string".to_string(),
-                        ))
+                        ));
                     }
                 };
                 let has_group_by = !query.group_by_fields().is_empty();
@@ -3186,9 +3334,7 @@ impl Interpreter {
                 let db = self.db_mut()?;
                 let rows = db.query_params(&sql, &params).map_err(ExecError::Runtime)?;
                 if has_group_by {
-                    Ok(Value::List(
-                        rows.into_iter().map(|row| Value::Map(row)).collect(),
-                    ))
+                    Ok(Value::list(rows.into_iter().map(Value::map).collect()))
                 } else {
                     let value = rows
                         .first()
@@ -3241,7 +3387,7 @@ impl Interpreter {
                     }
                 };
                 let params = query.params().map_err(ExecError::Runtime)?;
-                Ok(Value::List(params))
+                Ok(Value::list(params))
             }
             "assert" => {
                 let cond = match args.get(0) {
@@ -3407,7 +3553,7 @@ impl Interpreter {
         let attrs = match args.get(0) {
             Some(Value::Map(map)) => {
                 let mut attrs = HashMap::with_capacity(map.len());
-                for (key, value) in map {
+                for (key, value) in map.iter() {
                     let Value::String(text) = value else {
                         return Err(ExecError::Runtime(format!(
                             "{} attrs must be Map<String, String>",
@@ -3481,7 +3627,7 @@ impl Interpreter {
         let prev_module = self.current_module;
         self.current_module = func.module_id;
         let out = (|| -> ExecResult<Value> {
-            self.env.push();
+            self.env.push_frame();
             let result = (|| -> ExecResult<Value> {
                 for (idx, param) in decl.params.iter().enumerate() {
                     let value = match plan.param_bindings.get(idx) {
@@ -4318,6 +4464,14 @@ impl Interpreter {
                 }
                 _ => Err(ExecError::Runtime(format!("unknown crypto method {field}"))),
             },
+            Value::Builtin(name) if runtime_tooling::is_namespace(&name) => {
+                let builtin = format!("{name}.{field}");
+                if runtime_tooling::BUILTINS.contains(&builtin.as_str()) {
+                    Ok(Value::Builtin(builtin))
+                } else {
+                    Err(ExecError::Runtime(format!("unknown {name} method {field}")))
+                }
+            }
             Value::Config(name) => {
                 let map = self
                     .configs
@@ -4331,34 +4485,67 @@ impl Interpreter {
                 .get(field)
                 .cloned()
                 .ok_or_else(|| ExecError::Runtime(format!("unknown field {field}"))),
-            Value::Map(map) => Ok(map
-                .get(field)
-                .cloned()
-                .unwrap_or(Value::Null)),
+            Value::Map(map) => Ok(map.get(field).cloned().unwrap_or(Value::Null)),
             _ => Err(ExecError::Runtime(
                 "member access not supported on this value".to_string(),
             )),
         }
     }
 
-    fn eval_index(&self, base: Value, index: Value) -> ExecResult<Value> {
-        match base.unboxed() {
+    fn eval_index(&self, base: &Value, index: &Value) -> ExecResult<Value> {
+        match base {
             Value::List(items) => {
-                let idx = Self::list_index(&index)?;
+                let idx = Self::list_index(index)?;
                 items
                     .get(idx)
                     .cloned()
                     .ok_or_else(|| ExecError::Runtime("index out of bounds".to_string()))
             }
             Value::Map(items) => {
-                let key = Self::map_key(&index)?;
+                let key = Self::map_key(index)?;
                 Ok(items.get(&key).cloned().unwrap_or(Value::Null))
             }
+            Value::Boxed(_) => self.eval_index(&base.unboxed(), index),
             Value::Null => Err(ExecError::Runtime("null access".to_string())),
             _ => Err(ExecError::Runtime(
                 "index access not supported on this value".to_string(),
             )),
         }
+    }
+
+    /// `name[index]` / `name?[index]` where `name` is a local list or map: reads the element
+    /// through a reference, so the cost does not depend on the size of the collection. `None`
+    /// when `base` is anything else; the caller then evaluates it normally.
+    fn eval_local_index(
+        &mut self,
+        base: &Expr,
+        index: &Expr,
+        optional: bool,
+    ) -> Option<ExecResult<Value>> {
+        let ExprKind::Ident(ident) = &base.kind else {
+            return None;
+        };
+        if !matches!(
+            self.env.get_ref(&ident.name),
+            Some(Value::Map(_) | Value::List(_))
+        ) {
+            return None;
+        }
+        // The base is a plain variable, so evaluating the index first changes nothing observable.
+        let index_val = match self.eval_expr(index) {
+            Ok(value) => value.unboxed(),
+            Err(err) => return Some(Err(err)),
+        };
+        let base_val = self.env.get_ref(&ident.name)?;
+        if optional {
+            // Out of range on a list is `null`, like a missing map key.
+            if let (Value::List(items), Value::Int(idx)) = (base_val, &index_val) {
+                if usize::try_from(*idx).map_or(true, |idx| idx >= items.len()) {
+                    return Some(Ok(Value::Null));
+                }
+            }
+        }
+        Some(self.eval_index(base_val, &index_val))
     }
 
     fn eval_module_member(&mut self, base: &Expr, field: &str) -> ExecResult<Option<Value>> {
@@ -4445,7 +4632,21 @@ impl Interpreter {
         self.enum_variant_arity(enum_name, variant).is_some()
     }
 
+    /// Splits `alias.Type` into the aliased module and the type name.
+    fn aliased_type<'n>(&self, name: &'n str) -> Option<(ModuleId, &'n str)> {
+        let (alias, item) = name.split_once('.')?;
+        let link = self.module_maps.get(&self.current_module)?.get(alias)?;
+        link.exports.types.contains(item).then_some((link.id, item))
+    }
+
     fn qualify_struct_name(&self, name: &str) -> String {
+        if let Some((module_id, item)) = self.aliased_type(name) {
+            return match self.std_error_module_id {
+                Some(id) if id == module_id && item == "Error" => "std.Error".to_string(),
+                Some(id) if id == module_id => format!("std.Error.{item}"),
+                _ => item.to_string(),
+            };
+        }
         if let Some(std_error_id) = self.std_error_module_id {
             // Check if explicitly imported from std.Error in the current module
             if let Some(import_items) = self.module_import_items.get(&self.current_module) {
@@ -4466,8 +4667,22 @@ impl Interpreter {
         name.to_string()
     }
 
+    /// Evaluates a field default in the module that declares the type.
+    fn eval_field_default(&mut self, type_name: &str, default: &Expr) -> ExecResult<Value> {
+        let prev_module = self.current_module;
+        if let Some(owner) = self.type_owner.get(type_name) {
+            self.current_module = *owner;
+        }
+        let out = self.eval_expr(default);
+        self.current_module = prev_module;
+        out
+    }
+
     fn eval_struct_lit(&mut self, name: &Ident, fields: &[StructField]) -> ExecResult<Value> {
-        let decl = match self.types.get(&name.name) {
+        let type_name = self
+            .aliased_type(&name.name)
+            .map_or(name.name.as_str(), |(_, item)| item);
+        let decl = match self.types.get(type_name) {
             Some(decl) => decl.clone(),
             None => return Err(ExecError::Runtime(format!("unknown type {}", name.name))),
         };
@@ -4497,7 +4712,7 @@ impl Interpreter {
             }
             let path = format!("{}.{}", name.name, field_decl.name.name);
             if let Some(default) = &field_decl.default {
-                let value = self.eval_expr(default)?;
+                let value = self.eval_field_default(type_name, default)?;
                 self.validate_value(&value, &field_decl.ty, &path)?;
                 values.insert(field_decl.name.name.clone(), value);
             } else if self.is_optional_type(&field_decl.ty) {
@@ -4535,6 +4750,19 @@ impl Interpreter {
             }
             other => Ok(other),
         }
+    }
+
+    /// `xs = xs + tail` on a list variable: extends the list in place when no one else
+    /// shares it, so building a list is amortized O(1) per element.
+    fn append_assign(&mut self, target: &Expr, name: &str, tail: &Expr) -> ExecResult<()> {
+        let tail = self.eval_expr(tail)?.unboxed();
+        if let (Some(Value::List(items)), Value::List(tail)) = (self.env.get_mut(name), &tail) {
+            *items = items.appended(tail);
+            return Ok(());
+        }
+        let current = self.resolve_ident(name)?.unboxed();
+        let value = self.eval_add(current, tail)?;
+        self.assign_target(target, value)
     }
 
     fn assign_target(&mut self, target: &Expr, value: Value) -> ExecResult<()> {
@@ -4660,6 +4888,7 @@ impl Interpreter {
                     if idx >= items.len() {
                         return Err(ExecError::Runtime("index out of bounds".to_string()));
                     }
+                    let items = items.make_mut();
                     if path.len() == 1 {
                         items[idx] = value;
                         Ok(())
@@ -4673,10 +4902,10 @@ impl Interpreter {
                 Value::Map(items) => {
                     let key = Self::map_key(key)?;
                     if path.len() == 1 {
-                        items.insert(key, value);
+                        Arc::make_mut(items).insert(key, value);
                         Ok(())
                     } else {
-                        let next = items
+                        let next = Arc::make_mut(items)
                             .get_mut(&key)
                             .ok_or_else(|| ExecError::Runtime("missing map entry".to_string()))?;
                         Self::assign_in_value(next, &path[1..], value)
@@ -4714,7 +4943,38 @@ impl Interpreter {
         }
     }
 
-    fn as_bool(&self, value: &Value) -> ExecResult<bool> {
+    fn eval_neg(value: Value) -> ExecResult<Value> {
+        match value {
+            Value::Int(v) => Ok(Value::Int(v.wrapping_neg())),
+            Value::Float(v) => Ok(Value::Float(-v)),
+            _ => Err(ExecError::Runtime("unary '-' expects number".to_string())),
+        }
+    }
+
+    /// Operator semantics for native code whose operand types are only known at run time.
+    /// Unary operators ignore `rhs`.
+    pub(crate) fn eval_dynamic_op(op: DynamicOp, lhs: Value, rhs: Value) -> Result<Value, String> {
+        let lhs = lhs.unboxed();
+        let rhs = rhs.unboxed();
+        let result = match op {
+            DynamicOp::Binary(op) => match op {
+                BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => {
+                    Self::eval_arith(&op, lhs, rhs)
+                }
+                BinaryOp::And | BinaryOp::Or => Self::eval_bool(&op, lhs, rhs),
+                _ => Self::eval_compare(&op, lhs, rhs),
+            },
+            DynamicOp::Neg => Self::eval_neg(lhs),
+            DynamicOp::Not => Self::as_bool(&lhs).map(|value| Value::Bool(!value)),
+            DynamicOp::Condition => Self::as_bool(&lhs).map(Value::Bool),
+        };
+        result.map_err(|err| match err {
+            ExecError::Runtime(message) => message,
+            _ => "unsupported operands".to_string(),
+        })
+    }
+
+    fn as_bool(value: &Value) -> ExecResult<bool> {
         match value.unboxed() {
             Value::Bool(v) => Ok(v),
             _ => Err(ExecError::Runtime("condition must be a Bool".to_string())),
@@ -4725,14 +4985,11 @@ impl Interpreter {
         let left = left.unboxed();
         let right = right.unboxed();
         match (left, right) {
-            (Value::List(mut a), Value::List(mut b)) => {
-                a.append(&mut b);
-                Ok(Value::List(a))
-            }
+            (Value::List(a), Value::List(b)) => Ok(Value::List(a.appended(&b))),
             (Value::String(a), Value::String(b)) => Ok(Value::String(format!("{a}{b}"))),
             (Value::String(a), b) => Ok(Value::String(format!("{a}{}", b.to_string_value()))),
             (a, Value::String(b)) => Ok(Value::String(format!("{}{}", a.to_string_value(), b))),
-            (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a + b)),
+            (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a.wrapping_add(b))),
             (Value::Float(a), Value::Float(b)) => Ok(Value::Float(a + b)),
             (Value::Int(a), Value::Float(b)) => Ok(Value::Float(a as f64 + b)),
             (Value::Float(a), Value::Int(b)) => Ok(Value::Float(a + b as f64)),
@@ -4740,15 +4997,18 @@ impl Interpreter {
         }
     }
 
-    fn eval_arith(&self, op: &BinaryOp, left: Value, right: Value) -> ExecResult<Value> {
+    fn eval_arith(op: &BinaryOp, left: Value, right: Value) -> ExecResult<Value> {
         let left = left.unboxed();
         let right = right.unboxed();
         match (left, right) {
             (Value::Int(a), Value::Int(b)) => match op {
-                BinaryOp::Sub => Ok(Value::Int(a - b)),
-                BinaryOp::Mul => Ok(Value::Int(a * b)),
-                BinaryOp::Div => Ok(Value::Int(a / b)),
-                BinaryOp::Mod => Ok(Value::Int(a % b)),
+                BinaryOp::Sub => Ok(Value::Int(a.wrapping_sub(b))),
+                BinaryOp::Mul => Ok(Value::Int(a.wrapping_mul(b))),
+                BinaryOp::Div | BinaryOp::Mod if b == 0 => {
+                    Err(ExecError::Runtime("integer division by zero".to_string()))
+                }
+                BinaryOp::Div => Ok(Value::Int(a.wrapping_div(b))),
+                BinaryOp::Mod => Ok(Value::Int(a.wrapping_rem(b))),
                 _ => Err(ExecError::Runtime("unsupported arithmetic op".to_string())),
             },
             (Value::Float(a), Value::Float(b)) => match op {
@@ -4784,25 +5044,25 @@ impl Interpreter {
         }
     }
 
-    fn eval_range(&self, left: Value, right: Value) -> ExecResult<Value> {
+    fn eval_range(left: Value, right: Value) -> ExecResult<Value> {
         match (left.unboxed(), right.unboxed()) {
             (Value::Int(start), Value::Int(end)) => {
                 if start > end {
                     return Err(ExecError::Runtime("range start must be <= end".to_string()));
                 }
-                let items = (start..=end).map(Value::Int).collect();
+                let items = (start..=end).map(Value::Int).collect::<Vec<_>>().into();
                 Ok(Value::List(items))
             }
-            (Value::Float(start), Value::Float(end)) => self.eval_float_range(start, end),
-            (Value::Int(start), Value::Float(end)) => self.eval_float_range(start as f64, end),
-            (Value::Float(start), Value::Int(end)) => self.eval_float_range(start, end as f64),
+            (Value::Float(start), Value::Float(end)) => Self::eval_float_range(start, end),
+            (Value::Int(start), Value::Float(end)) => Self::eval_float_range(start as f64, end),
+            (Value::Float(start), Value::Int(end)) => Self::eval_float_range(start, end as f64),
             _ => Err(ExecError::Runtime(
                 "range expects numeric bounds".to_string(),
             )),
         }
     }
 
-    fn eval_float_range(&self, start: f64, end: f64) -> ExecResult<Value> {
+    fn eval_float_range(start: f64, end: f64) -> ExecResult<Value> {
         if !start.is_finite() || !end.is_finite() {
             return Err(ExecError::Runtime("invalid range bounds".to_string()));
         }
@@ -4816,10 +5076,10 @@ impl Interpreter {
             items.push(Value::Float(current));
             current += 1.0;
         }
-        Ok(Value::List(items))
+        Ok(Value::list(items))
     }
 
-    fn eval_compare(&self, op: &BinaryOp, left: Value, right: Value) -> ExecResult<Value> {
+    fn eval_compare(op: &BinaryOp, left: Value, right: Value) -> ExecResult<Value> {
         let left = left.unboxed();
         let right = right.unboxed();
         let result = match (left, right) {
@@ -4877,9 +5137,9 @@ impl Interpreter {
         Ok(Value::Bool(result))
     }
 
-    fn eval_bool(&self, op: &BinaryOp, left: Value, right: Value) -> ExecResult<Value> {
-        let left = self.as_bool(&left)?;
-        let right = self.as_bool(&right)?;
+    fn eval_bool(op: &BinaryOp, left: Value, right: Value) -> ExecResult<Value> {
+        let left = Self::as_bool(&left)?;
+        let right = Self::as_bool(&right)?;
         let result = match op {
             BinaryOp::And => left && right,
             BinaryOp::Or => left || right,
@@ -4914,8 +5174,10 @@ impl Interpreter {
         ident: &Ident,
         bindings: &mut HashMap<String, Value>,
     ) -> ExecResult<bool> {
-        if let Some(is_match) = self.match_builtin_variant(value, &ident.name)? {
-            return Ok(is_match);
+        if !self.declares_variant(value, &ident.name) {
+            if let Some(is_match) = self.match_builtin_variant(value, &ident.name)? {
+                return Ok(is_match);
+            }
         }
         if let Value::Enum {
             variant, payload, ..
@@ -4934,6 +5196,12 @@ impl Interpreter {
         Ok(true)
     }
 
+    /// True when `value` is an enum value whose enum declares a variant called `name`; such a
+    /// user variant takes precedence over the builtin `None`/`Some`/`Ok`/`Err` patterns.
+    fn declares_variant(&self, value: &Value, name: &str) -> bool {
+        matches!(value, Value::Enum { name: enum_name, .. } if self.enum_variant_exists(enum_name, name))
+    }
+
     fn match_builtin_variant(&self, value: &Value, name: &str) -> ExecResult<Option<bool>> {
         match name {
             "None" => Ok(Some(matches!(value, Value::Null))),
@@ -4949,8 +5217,9 @@ impl Interpreter {
         args: &[Pattern],
         bindings: &mut HashMap<String, Value>,
     ) -> ExecResult<bool> {
+        let user = self.declares_variant(value, name);
         match name {
-            "Some" => {
+            "Some" if !user => {
                 if args.len() != 1 {
                     return Err(ExecError::Runtime("Some expects 1 pattern".to_string()));
                 }
@@ -4959,13 +5228,13 @@ impl Interpreter {
                 }
                 self.match_pattern(value, &args[0], bindings)
             }
-            "None" => {
+            "None" if !user => {
                 if !args.is_empty() {
                     return Err(ExecError::Runtime("None expects no patterns".to_string()));
                 }
                 Ok(matches!(value, Value::Null))
             }
-            "Ok" => {
+            "Ok" if !user => {
                 if args.len() != 1 {
                     return Err(ExecError::Runtime("Ok expects 1 pattern".to_string()));
                 }
@@ -4974,7 +5243,7 @@ impl Interpreter {
                     _ => Ok(false),
                 }
             }
-            "Err" => {
+            "Err" if !user => {
                 if args.len() != 1 {
                     return Err(ExecError::Runtime("Err expects 1 pattern".to_string()));
                 }
@@ -5121,7 +5390,7 @@ impl Interpreter {
             }
             let field_path = format!("{path}.{}", field_decl.name.name);
             if let Some(default) = &field_decl.default {
-                let value = self.eval_expr(default)?;
+                let value = self.eval_field_default(name, default)?;
                 self.validate_value(&value, &field_decl.ty, &field_path)?;
                 values.insert(field_decl.name.name.clone(), value);
             } else if self.is_optional_type(&field_decl.ty) {
@@ -5416,7 +5685,7 @@ impl Interpreter {
         }
         let prev_module = self.current_module;
         self.current_module = func_ref.module_id;
-        self.env.push();
+        self.env.push_frame();
         let param = &decl.params[0];
         if let Err(err) = self.validate_value(value, &param.ty, &param.name.name) {
             self.env.pop();
@@ -5686,7 +5955,7 @@ fn collect_html_children(items: &[Value], out: &mut Vec<HtmlNode>, ctx: &str) ->
             Value::Html(node) => out.push(node.clone()),
             Value::String(text) => out.push(HtmlNode::Text(text.clone())),
             Value::List(subitems) => {
-                for subitem in subitems {
+                for subitem in subitems.iter() {
                     match subitem {
                         Value::Html(node) => out.push(node.clone()),
                         Value::String(text) => out.push(HtmlNode::Text(text.clone())),

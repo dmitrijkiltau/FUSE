@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
-use fusec::ast::{FnDecl, Ident, InterfaceDecl, InterfaceMember, Item, Program, TypeParam, WhereConstraint};
+use fusec::ast::{
+    FnDecl, Ident, InterfaceDecl, InterfaceMember, Item, Program, TypeParam, WhereConstraint,
+};
 use fusec::parse_source;
 
 use super::super::{SymbolKind, line_offsets, offset_to_line_col};
@@ -84,8 +86,6 @@ pub(crate) fn render_impl_method_param_labels(decl: &FnDecl, text: &str) -> Vec<
         .map(|param| format!("{}: {}", param.name.name, slice_span(text, param.ty.span)))
         .collect()
 }
-
-
 
 pub(crate) fn render_interface_member_stub(
     member: &InterfaceMember,

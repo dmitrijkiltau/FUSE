@@ -163,7 +163,9 @@ fn main():
         diags.iter().map(|diag| &diag.message).collect::<Vec<_>>()
     );
     assert!(
-        diags.iter().any(|diag| diag.code.as_deref() == Some("FUSE_ASSET_MISSING")),
+        diags
+            .iter()
+            .any(|diag| diag.code.as_deref() == Some("FUSE_ASSET_MISSING")),
         "missing asset diagnostic should carry FUSE_ASSET_MISSING: {:?}",
         diags
             .iter()
@@ -171,7 +173,9 @@ fn main():
             .collect::<Vec<_>>()
     );
     assert!(
-        diags.iter().any(|diag| diag.path.as_ref() == Some(&main_path)),
+        diags
+            .iter()
+            .any(|diag| diag.path.as_ref() == Some(&main_path)),
         "missing asset diagnostic should attach to importer path"
     );
 
@@ -237,9 +241,9 @@ fn main():
     assert!(
         named_diags.iter().any(|diag| {
             diag.code.as_deref() == Some("FUSE_IMPORT_ASSET_FORM")
-                &&
-            diag.message
-                .contains("asset imports only support `import Name from \"path.ext\"`")
+                && diag
+                    .message
+                    .contains("asset imports only support `import Name from \"path.ext\"`")
         }),
         "expected named asset import rejection, got {:?}",
         named_diags
@@ -258,9 +262,9 @@ fn main():
     assert!(
         alias_diags.iter().any(|diag| {
             diag.code.as_deref() == Some("FUSE_IMPORT_ASSET_FORM")
-                &&
-            diag.message
-                .contains("asset imports only support `import Name from \"path.ext\"`")
+                && diag
+                    .message
+                    .contains("asset imports only support `import Name from \"path.ext\"`")
         }),
         "expected alias asset import rejection, got {:?}",
         alias_diags

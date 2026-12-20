@@ -677,184 +677,186 @@ fn build_module_links_for_registry(
                     .entry(name.name.clone())
                     .or_insert_with(|| module_link_for_registry(&snapshot.registry, target_id));
             }
-            ImportSpec::ModuleFrom { name, path } => {
-                match classify_import_path(&path.value) {
-                    ImportPathKind::Module => {
-                        let target_id = match resolve_import_target_for_relink(
-                            &unit_path,
-                            &base_dir,
-                            &path.value,
-                            path.span,
-                            snapshot,
-                            path_to_id,
-                            &mut diags,
-                            next_module_diags,
-                        ) {
-                            Ok(Some((target, loaded_now))) => {
-                                if loaded_now {
-                                    newly_loaded_ids.push(target);
-                                }
-                                target
+            ImportSpec::ModuleFrom { name, path } => match classify_import_path(&path.value) {
+                ImportPathKind::Module => {
+                    let target_id = match resolve_import_target_for_relink(
+                        &unit_path,
+                        &base_dir,
+                        &path.value,
+                        path.span,
+                        snapshot,
+                        path_to_id,
+                        &mut diags,
+                        next_module_diags,
+                    ) {
+                        Ok(Some((target, loaded_now))) => {
+                            if loaded_now {
+                                newly_loaded_ids.push(target);
                             }
-                            Ok(None) => continue,
-                            Err(()) => return None,
-                        };
-                        module_map.modules.entry(name.name.clone()).or_insert_with(|| {
-                            module_link_for_registry(&snapshot.registry, target_id)
-                        });
-                    }
-                    ImportPathKind::Asset(kind) => {
-                        let Some(asset) = load_import_asset_for_relink(
-                            snapshot,
-                            &unit_path,
-                            &base_dir,
-                            &path.value,
-                            path.span,
-                            kind,
-                            &mut diags,
-                        ) else {
-                            continue;
-                        };
-                        import_assets.entry(name.name.clone()).or_insert(asset);
-                    }
-                    ImportPathKind::UnsupportedAssetExtension => diags.push(Diag {
-                        level: Level::Error,
-                        code: None,
-                        message: unsupported_import_extension_message(&path.value),
-                        span: path.span,
-                        path: Some(unit_path.clone()),
-                    }),
-                }
-            }
-            ImportSpec::AliasFrom { alias, path, .. } => {
-                match classify_import_path(&path.value) {
-                    ImportPathKind::Module => {
-                        let target_id = match resolve_import_target_for_relink(
-                            &unit_path,
-                            &base_dir,
-                            &path.value,
-                            path.span,
-                            snapshot,
-                            path_to_id,
-                            &mut diags,
-                            next_module_diags,
-                        ) {
-                            Ok(Some((target, loaded_now))) => {
-                                if loaded_now {
-                                    newly_loaded_ids.push(target);
-                                }
-                                target
-                            }
-                            Ok(None) => continue,
-                            Err(()) => return None,
-                        };
-                        module_map.modules.entry(alias.name.clone()).or_insert_with(|| {
-                            module_link_for_registry(&snapshot.registry, target_id)
-                        });
-                    }
-                    ImportPathKind::Asset(_) => diags.push(Diag {
-                        level: Level::Error,
-                        code: None,
-                        message: asset_import_form_message().to_string(),
-                        span: decl.span,
-                        path: Some(unit_path.clone()),
-                    }),
-                    ImportPathKind::UnsupportedAssetExtension => diags.push(Diag {
-                        level: Level::Error,
-                        code: None,
-                        message: unsupported_import_extension_message(&path.value),
-                        span: path.span,
-                        path: Some(unit_path.clone()),
-                    }),
-                }
-            }
-            ImportSpec::NamedFrom { names, path } => {
-                match classify_import_path(&path.value) {
-                    ImportPathKind::Module => {
-                        let target_id = match resolve_import_target_for_relink(
-                            &unit_path,
-                            &base_dir,
-                            &path.value,
-                            path.span,
-                            snapshot,
-                            path_to_id,
-                            &mut diags,
-                            next_module_diags,
-                        ) {
-                            Ok(Some((target, loaded_now))) => {
-                                if loaded_now {
-                                    newly_loaded_ids.push(target);
-                                }
-                                target
-                            }
-                            Ok(None) => continue,
-                            Err(()) => return None,
-                        };
-                        let Some(target_exports) = snapshot
-                            .registry
-                            .modules
-                            .get(&target_id)
-                            .map(|unit| &unit.exports)
-                        else {
-                            return None;
-                        };
-                        for name in names {
-                            if let Some(prev_span) = import_item_spans.get(&name.name).copied() {
-                                diags.push(Diag {
-                                    level: Level::Error,
-                                    code: None,
-                                    message: format!("duplicate import {}", name.name),
-                                    span: name.span,
-                                    path: Some(unit_path.clone()),
-                                });
-                                diags.push(Diag {
-                                    level: Level::Error,
-                                    code: None,
-                                    message: format!("previous import of {} here", name.name),
-                                    span: prev_span,
-                                    path: Some(unit_path.clone()),
-                                });
-                                continue;
-                            }
-                            if !module_exports_contains(target_exports, &name.name) {
-                                diags.push(Diag {
-                                    level: Level::Error,
-                                    code: None,
-                                    message: format!("unknown import {} in {}", name.name, path.value),
-                                    span: name.span,
-                                    path: Some(unit_path.clone()),
-                                });
-                                continue;
-                            }
-                            import_items.insert(
-                                name.name.clone(),
-                                module_link_for_registry(&snapshot.registry, target_id),
-                            );
-                            import_item_spans.insert(name.name.clone(), name.span);
+                            target
                         }
-                    }
-                    ImportPathKind::Asset(_) => diags.push(Diag {
-                        level: Level::Error,
-                        code: None,
-                        message: asset_import_form_message().to_string(),
-                        span: decl.span,
-                        path: Some(unit_path.clone()),
-                    }),
-                    ImportPathKind::UnsupportedAssetExtension => diags.push(Diag {
-                        level: Level::Error,
-                        code: None,
-                        message: unsupported_import_extension_message(&path.value),
-                        span: path.span,
-                        path: Some(unit_path.clone()),
-                    }),
+                        Ok(None) => continue,
+                        Err(()) => return None,
+                    };
+                    module_map
+                        .modules
+                        .entry(name.name.clone())
+                        .or_insert_with(|| module_link_for_registry(&snapshot.registry, target_id));
                 }
-            }
+                ImportPathKind::Asset(kind) => {
+                    let Some(asset) = load_import_asset_for_relink(
+                        snapshot,
+                        &unit_path,
+                        &base_dir,
+                        &path.value,
+                        path.span,
+                        kind,
+                        &mut diags,
+                    ) else {
+                        continue;
+                    };
+                    import_assets.entry(name.name.clone()).or_insert(asset);
+                }
+                ImportPathKind::UnsupportedAssetExtension => diags.push(Diag {
+                    level: Level::Error,
+                    code: None,
+                    message: unsupported_import_extension_message(&path.value),
+                    span: path.span,
+                    path: Some(unit_path.clone()),
+                }),
+            },
+            ImportSpec::AliasFrom { alias, path, .. } => match classify_import_path(&path.value) {
+                ImportPathKind::Module => {
+                    let target_id = match resolve_import_target_for_relink(
+                        &unit_path,
+                        &base_dir,
+                        &path.value,
+                        path.span,
+                        snapshot,
+                        path_to_id,
+                        &mut diags,
+                        next_module_diags,
+                    ) {
+                        Ok(Some((target, loaded_now))) => {
+                            if loaded_now {
+                                newly_loaded_ids.push(target);
+                            }
+                            target
+                        }
+                        Ok(None) => continue,
+                        Err(()) => return None,
+                    };
+                    module_map
+                        .modules
+                        .entry(alias.name.clone())
+                        .or_insert_with(|| module_link_for_registry(&snapshot.registry, target_id));
+                }
+                ImportPathKind::Asset(_) => diags.push(Diag {
+                    level: Level::Error,
+                    code: None,
+                    message: asset_import_form_message().to_string(),
+                    span: decl.span,
+                    path: Some(unit_path.clone()),
+                }),
+                ImportPathKind::UnsupportedAssetExtension => diags.push(Diag {
+                    level: Level::Error,
+                    code: None,
+                    message: unsupported_import_extension_message(&path.value),
+                    span: path.span,
+                    path: Some(unit_path.clone()),
+                }),
+            },
+            ImportSpec::NamedFrom { names, path } => match classify_import_path(&path.value) {
+                ImportPathKind::Module => {
+                    let target_id = match resolve_import_target_for_relink(
+                        &unit_path,
+                        &base_dir,
+                        &path.value,
+                        path.span,
+                        snapshot,
+                        path_to_id,
+                        &mut diags,
+                        next_module_diags,
+                    ) {
+                        Ok(Some((target, loaded_now))) => {
+                            if loaded_now {
+                                newly_loaded_ids.push(target);
+                            }
+                            target
+                        }
+                        Ok(None) => continue,
+                        Err(()) => return None,
+                    };
+                    let Some(target_exports) = snapshot
+                        .registry
+                        .modules
+                        .get(&target_id)
+                        .map(|unit| &unit.exports)
+                    else {
+                        return None;
+                    };
+                    for name in names {
+                        if let Some(prev_span) = import_item_spans.get(&name.name).copied() {
+                            diags.push(Diag {
+                                level: Level::Error,
+                                code: None,
+                                message: format!("duplicate import {}", name.name),
+                                span: name.span,
+                                path: Some(unit_path.clone()),
+                            });
+                            diags.push(Diag {
+                                level: Level::Error,
+                                code: None,
+                                message: format!("previous import of {} here", name.name),
+                                span: prev_span,
+                                path: Some(unit_path.clone()),
+                            });
+                            continue;
+                        }
+                        if !module_exports_contains(target_exports, &name.name) {
+                            diags.push(Diag {
+                                level: Level::Error,
+                                code: None,
+                                message: format!("unknown import {} in {}", name.name, path.value),
+                                span: name.span,
+                                path: Some(unit_path.clone()),
+                            });
+                            continue;
+                        }
+                        import_items.insert(
+                            name.name.clone(),
+                            module_link_for_registry(&snapshot.registry, target_id),
+                        );
+                        import_item_spans.insert(name.name.clone(), name.span);
+                    }
+                }
+                ImportPathKind::Asset(_) => diags.push(Diag {
+                    level: Level::Error,
+                    code: None,
+                    message: asset_import_form_message().to_string(),
+                    span: decl.span,
+                    path: Some(unit_path.clone()),
+                }),
+                ImportPathKind::UnsupportedAssetExtension => diags.push(Diag {
+                    level: Level::Error,
+                    code: None,
+                    message: unsupported_import_extension_message(&path.value),
+                    span: path.span,
+                    path: Some(unit_path.clone()),
+                }),
+            },
         }
     }
 
     newly_loaded_ids.sort_unstable();
     newly_loaded_ids.dedup();
-    Some((module_map, import_items, import_assets, diags, newly_loaded_ids))
+    Some((
+        module_map,
+        import_items,
+        import_assets,
+        diags,
+        newly_loaded_ids,
+    ))
 }
 
 fn resolve_import_target_for_relink(
@@ -867,14 +869,9 @@ fn resolve_import_target_for_relink(
     diags: &mut Vec<Diag>,
     next_module_diags: &mut HashMap<PathBuf, Vec<Diag>>,
 ) -> Result<Option<(usize, bool)>, ()> {
-    let Some(path) = resolve_import_path_for_relink(
-        importer_path,
-        base_dir,
-        raw,
-        span,
-        snapshot,
-        diags,
-    )? else {
+    let Some(path) =
+        resolve_import_path_for_relink(importer_path, base_dir, raw, span, snapshot, diags)?
+    else {
         return Ok(None);
     };
     let (id, loaded_now) =
@@ -2362,8 +2359,14 @@ fn serialize_workspace_index(index: &WorkspaceIndex) -> Option<String> {
     root.insert("refs".to_string(), JsonValue::Array(global_refs_json));
     root.insert("calls".to_string(), JsonValue::Array(global_calls_json));
     root.insert("aliases".to_string(), JsonValue::Object(aliases_obj));
-    root.insert("module_refs".to_string(), JsonValue::Object(module_refs_obj));
-    root.insert("import_paths".to_string(), JsonValue::Object(import_targets_obj));
+    root.insert(
+        "module_refs".to_string(),
+        JsonValue::Object(module_refs_obj),
+    );
+    root.insert(
+        "import_paths".to_string(),
+        JsonValue::Object(import_targets_obj),
+    );
     root.insert("imported".to_string(), JsonValue::Object(imported_obj));
     root.insert("redirects".to_string(), JsonValue::Object(redirects_obj));
 
@@ -2727,43 +2730,43 @@ fn deserialize_workspace_index(json: &str) -> Option<WorkspaceIndex> {
         _ => HashMap::new(),
     };
 
-    let import_path_targets: HashMap<String, Vec<ImportPathTarget>> =
-        match root.get("import_paths") {
-            Some(JsonValue::Object(outer)) => outer
-                .iter()
-                .filter_map(|(file_uri, arr_v)| {
-                    let JsonValue::Array(arr) = arr_v else {
-                        return None;
-                    };
-                    let targets: Vec<ImportPathTarget> = arr
-                        .iter()
-                        .filter_map(|value| {
-                            let JsonValue::Object(m) = value else {
-                                return None;
-                            };
-                            let start = match m.get("s") {
-                                Some(JsonValue::Number(n)) => *n as usize,
-                                _ => return None,
-                            };
-                            let end = match m.get("e") {
-                                Some(JsonValue::Number(n)) => *n as usize,
-                                _ => return None,
-                            };
-                            let uri = match m.get("uri") {
-                                Some(JsonValue::String(uri)) => uri.clone(),
-                                _ => return None,
-                            };
-                            Some(ImportPathTarget {
-                                span: fusec::span::Span::new(start, end),
-                                uri,
-                            })
+    let import_path_targets: HashMap<String, Vec<ImportPathTarget>> = match root.get("import_paths")
+    {
+        Some(JsonValue::Object(outer)) => outer
+            .iter()
+            .filter_map(|(file_uri, arr_v)| {
+                let JsonValue::Array(arr) = arr_v else {
+                    return None;
+                };
+                let targets: Vec<ImportPathTarget> = arr
+                    .iter()
+                    .filter_map(|value| {
+                        let JsonValue::Object(m) = value else {
+                            return None;
+                        };
+                        let start = match m.get("s") {
+                            Some(JsonValue::Number(n)) => *n as usize,
+                            _ => return None,
+                        };
+                        let end = match m.get("e") {
+                            Some(JsonValue::Number(n)) => *n as usize,
+                            _ => return None,
+                        };
+                        let uri = match m.get("uri") {
+                            Some(JsonValue::String(uri)) => uri.clone(),
+                            _ => return None,
+                        };
+                        Some(ImportPathTarget {
+                            span: fusec::span::Span::new(start, end),
+                            uri,
                         })
-                        .collect();
-                    Some((file_uri.clone(), targets))
-                })
-                .collect(),
-            _ => HashMap::new(),
-        };
+                    })
+                    .collect();
+                Some((file_uri.clone(), targets))
+            })
+            .collect(),
+        _ => HashMap::new(),
+    };
 
     let imported_module_uris: HashMap<String, HashSet<String>> = match root.get("imported") {
         Some(JsonValue::Object(outer)) => outer
@@ -3029,7 +3032,8 @@ fn build_workspace_from_registry(
                 target: *target,
             });
             if let Some(module_span) = qualified.module_span {
-                if let Some(local_def_id) = find_module_binding_def(&file.index, &qualified.module) {
+                if let Some(local_def_id) = find_module_binding_def(&file.index, &qualified.module)
+                {
                     let global_id = file.def_map[local_def_id];
                     refs.push(WorkspaceRef {
                         uri: file.uri.clone(),
