@@ -47,6 +47,9 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Debug (`dev` profile) builds optimize `fusec` and `fuse-rt` at `opt-level = 1`: a cold `check` of
+  the reference service drops from about 780 ms to about 300 ms, because the FUSE lexer runs
+  through those crates' runtime helpers. Release builds are unchanged.
 - The native backend compiles a function whose body starts with a `while` loop (it failed with
   `callee compile failed`).
 - The native backend returns a function's last statement value when the body has no `return`

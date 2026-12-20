@@ -31,3 +31,11 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.smallvec]
 opt-level = 2
+
+# The lexer runs on the native backend, so every character goes through runtime helpers in these
+# two crates (list and map operations, hostcalls). Unoptimized they dominate a debug build's cold
+# `check` (reference-service: ~780 ms before, ~300 ms after). Release builds are unaffected.
+[profile.dev.package.fusec]
+opt-level = 1
+[profile.dev.package.fuse-rt]
+opt-level = 1
