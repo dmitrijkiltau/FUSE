@@ -2305,3 +2305,30 @@ app "p":
         assert_eq!(stdout, expected, "{backend} stdout");
     }
 }
+
+/// A `while` loop may start a function body (its head is then the first instruction).
+#[test]
+fn parity_while_loop_at_function_start() {
+    let program = r####"fn never(x: Int) -> Int:
+  while false:
+    print("never")
+  x
+
+fn countdown(n: Int) -> Int:
+  while n > 0:
+    print(n)
+    n = n - 1
+  return n
+
+app "p":
+  print(never(8))
+  print(countdown(3))
+"####;
+    for backend in ["ast", "native"] {
+        let output = run_temp_program(backend, program, &[]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend} failed: {stderr}");
+        assert_eq!(stdout, "8\n3\n2\n1\n0\n", "{backend} stdout");
+    }
+}

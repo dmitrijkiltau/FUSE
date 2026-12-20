@@ -1536,6 +1536,11 @@ impl FuncBuilder {
     }
 
     fn lower_while(&mut self, cond: &Expr, block: &Block) {
+        // The loop head is a jump target, and the native entry block cannot be one.
+        if self.code.is_empty() {
+            self.emit(Instr::Push(Const::Unit));
+            self.emit(Instr::Pop);
+        }
         let loop_start = self.code.len();
         self.lower_expr(cond);
         let jump_end = self.emit_placeholder();

@@ -6,6 +6,9 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- Sema rejects a function with a declared non-`Unit` return type that can end without a value
+  (last statement a `let`, assignment, loop, `if` without `else`, ...): AST returned `()` and
+  native returned `0`.
 - `Ok(expr)` / `Err(expr)` build `Result` values (RFC 0019). The expected type comes from a return
   type, a `let` / `var` annotation, an assignment target, a call parameter, or list elements;
   without one the compiler reports `cannot infer the Result type`. A user `Ok` / `Err` declaration
@@ -44,6 +47,8 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- The native backend compiles a function whose body starts with a `while` loop (it failed with
+  `callee compile failed`).
 - The native backend returns a function's last statement value when the body has no `return`
   (`fn f(x: Int) -> Int:` with body `x + 1`, an `if`/`else` of values, a `match`), as the AST
   backend does; it used to return `()`.

@@ -697,6 +697,7 @@ impl<'a> Checker<'a> {
                 }
                 let body_hint = Some(*sig.ret.clone());
                 let _ = this.check_block_expecting(&decl.body, body_hint.as_ref());
+                this.check_body_yields_value(decl, sig.ret.as_ref());
                 this.env.pop();
                 this.current_return = prev_return;
             },
@@ -866,6 +867,24 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A function with a declared return type other than `Unit` must end in a value or a
+    /// `return`: running off the end would produce `()`, which the AST backend returns as is and
+    /// the native backend cannot represent as the declared type.
+    fn check_body_yields_value(&mut self, decl: &crate::ast::FnDecl, ret: &Ty) {
+        if decl.ret.is_none() || matches!(ret, Ty::Unit | Ty::Unknown) {
+            return;
+        }
+        if block_can_end_without_value(&decl.body) {
+            self.diags.error(
+                decl.name.span,
+                format!(
+                    "function `{}` can end without returning a value of type {}; add a `return`",
+                    decl.name.name, ret
+                ),
+            );
+        }
+    }
+
     fn check_fn_decl(&mut self, decl: &crate::ast::FnDecl) {
         self.warn_result_ctor_shadow(&decl.name, "function");
         self.inference_scope = decl.name.name.clone();
@@ -890,6 +909,7 @@ impl<'a> Checker<'a> {
                 }
                 let body_hint = Some(*sig.ret.clone());
                 let _ = this.check_block_expecting(&decl.body, body_hint.as_ref());
+                this.check_body_yields_value(decl, sig.ret.as_ref());
                 this.env.pop();
                 this.in_html_context = prev_html;
                 this.current_return = None;
@@ -6423,5 +6443,46 @@ fn is_flat_form_field_type(ty: &crate::ast::TypeRef) -> bool {
         TypeRefKind::Refined { base, .. } => SCALARS.contains(&base.name.as_str()),
         TypeRefKind::Optional(inner) => is_flat_form_field_type(inner),
         _ => false,
+    }
+}
+
+/// True when control can reach the end of `block` with no value: the block is empty, or its last
+/// statement is a `let`, assignment, loop, or a branch that falls through without one.
+fn block_can_end_without_value(block: &Block) -> bool {
+    use crate::ast::StmtKind;
+    let Some(last) = block.stmts.last() else {
+        return true;
+    };
+    match &last.kind {
+        StmtKind::Return { .. } | StmtKind::Expr(_) | StmtKind::Transaction { .. } => false,
+        StmtKind::Let { .. }
+        | StmtKind::Var { .. }
+        | StmtKind::Assign { .. }
+        | StmtKind::For { .. }
+        | StmtKind::Break
+        | StmtKind::Continue => true,
+        // `while true:` only ends through a `return` or `break`.
+        StmtKind::While { cond, .. } => !matches!(
+            &cond.kind,
+            ExprKind::Literal(crate::ast::Literal::Bool(true))
+        ),
+        StmtKind::If {
+            then_block,
+            else_if,
+            else_block,
+            ..
+        } => match else_block {
+            None => true,
+            Some(else_block) => {
+                block_can_end_without_value(then_block)
+                    || else_if
+                        .iter()
+                        .any(|(_, block)| block_can_end_without_value(block))
+                    || block_can_end_without_value(else_block)
+            }
+        },
+        StmtKind::Match { cases, .. } => cases
+            .iter()
+            .any(|(_, block)| block_can_end_without_value(block)),
     }
 }

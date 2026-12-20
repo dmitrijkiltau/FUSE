@@ -1419,3 +1419,80 @@ fn main():
     );
     assert!(diags.iter().all(|d| !d.starts_with("Error")), "{diags:?}");
 }
+
+#[test]
+fn function_with_declared_return_type_must_not_end_without_a_value() {
+    let src = r#"
+fn a(x: Int) -> Int:
+  let y = x
+
+fn b(x: Int) -> Int:
+  if x > 1:
+    return 9
+
+fn c(xs: List<Int>) -> Int:
+  for v in xs:
+    print(v)
+
+fn d(x: Int) -> Int:
+  while x > 0:
+    return 1
+
+fn e(x: Int) -> Int:
+  if x > 1:
+    return 1
+  else:
+    let z = 2
+
+fn f(x: Int) -> Int:
+  match x:
+    1:
+      return 1
+    _:
+      let z = 2
+"#;
+    let diags = analyze(src);
+    for name in ["a", "b", "c", "d", "e", "f"] {
+        let expected = format!(
+            "Error: function `{name}` can end without returning a value of type Int; add a `return`"
+        );
+        assert!(diags.contains(&expected), "{name}: {diags:?}");
+    }
+    assert_eq!(diags.len(), 6, "{diags:?}");
+}
+
+#[test]
+fn function_bodies_that_yield_a_value_are_accepted() {
+    let src = r#"
+fn a(x: Int) -> Int:
+  x + 1
+
+fn b(x: Int) -> Int:
+  if x > 1:
+    return 9
+  return 0
+
+fn c(x: Int) -> Int:
+  if x > 1:
+    1
+  else:
+    2
+
+fn d(x: Int) -> Int:
+  while true:
+    if x > 0:
+      return x
+
+fn e(x: Int) -> Int:
+  match x:
+    1 -> 10
+    _ -> 20
+
+fn g():
+  let z = 1
+
+fn h() -> Unit:
+  let z = 1
+"#;
+    assert_diags(src, &[]);
+}

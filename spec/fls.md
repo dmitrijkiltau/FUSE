@@ -485,6 +485,10 @@ Reserved namespace:
 - A function returns the value of its last statement when its body does not `return`: the value of
   an expression statement, `()` for `let`, `var`, assignments and loops, and for an `if` without
   `else` whose condition is false. Both backends behave this way.
+- A function with a declared return type other than `Unit` must not be able to end without a
+  value: when its last statement is a `let`, `var`, assignment, `for` or `while` loop (other than
+  `while true`), an `if` without `else`, or an `if` / `match` with a branch that ends that way, sema
+  reports `function `f` can end without returning a value of type T; add a `return``.
 - An inline `match` arm `pattern -> expr` returns from the function; use the block form to continue
   after the `match`.
 
