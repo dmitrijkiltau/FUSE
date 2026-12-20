@@ -1,9 +1,9 @@
 # RFC 0019: `Ok` / `Err` Constructor Expressions
 
-- Status: Proposed
+- Status: Implemented
 - Authors: FUSE maintainers
 - Created: 2026-12-19
-- Updated: 2026-12-19
+- Updated: 2026-12-20
 - Related PRs: N/A
 - Related issues: RFC 0015 open question 3
 
@@ -162,3 +162,5 @@ AST/native/AOT.
 ## Decision log
 
 - 2026-12-19: Proposed
+- 2026-12-20: Implemented (expected types also flow into assignments, `var`, list elements, and
+  impl-method and route bodies; `Ok(x=1)` reports the arity error)

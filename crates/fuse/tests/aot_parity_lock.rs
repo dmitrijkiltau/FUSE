@@ -247,6 +247,25 @@ fn tx_rollback():
     db.exec("insert into items (id) values (2)")
     assert(false, "rollback-boom")
 
+type LexError:
+  message: String
+  pos: Int
+
+fn lex_check(x: Int) -> Int!LexError:
+  if x > 1:
+    return Err(LexError(message="big", pos=x))
+  return Ok(x)
+
+fn show_result(r: Int!LexError):
+  match r:
+    Ok(v) -> print("ok ${v}")
+    Err(e) -> print("err ${e.message} @${e.pos}")
+
+fn run_result():
+  let r: Int!LexError = Ok(1)
+  show_result(r)
+  show_result(lex_check(5))
+
 fn tx_status():
   tx_setup()
   print(json.encode(db.query("select id from items order by id")))
@@ -258,6 +277,8 @@ app "ParityLock":
     run_json()
   if App.mode == "log":
     run_log()
+  if App.mode == "result":
+    run_result()
   if App.mode == "error":
     run_error()
   if App.mode == "tx-prime":
@@ -288,6 +309,20 @@ app "ParityLock":
         json_outputs.push((kind, stdout));
     }
     assert_all_equal("json stdout", &json_outputs);
+
+    let mut result_outputs = Vec::new();
+    for kind in runtimes {
+        let output = run_mode(&dir, kind, "result", None);
+        let (stdout, _stderr) = assert_success("result", kind, &output);
+        assert_eq!(
+            stdout.trim(),
+            "ok 1\nerr big @5",
+            "backend={}",
+            kind.label()
+        );
+        result_outputs.push((kind, stdout));
+    }
+    assert_all_equal("result stdout", &result_outputs);
 
     let mut log_text_lines = Vec::new();
     let mut log_json_lines = Vec::new();

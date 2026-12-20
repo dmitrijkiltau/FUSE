@@ -2073,6 +2073,8 @@ impl Interpreter {
             | "http" | "time" | "crypto" => Ok(Value::Builtin(name.to_string())),
             _ if runtime_tooling::is_namespace(name) => Ok(Value::Builtin(name.to_string())),
             _ if html_tags::is_html_tag(name) => Ok(Value::Builtin(name.to_string())),
+            // Last, so a user declaration named `Ok` / `Err` wins (RFC 0019).
+            "Ok" | "Err" => Ok(Value::Builtin(name.to_string())),
             _ => Err(ExecError::Runtime(format!("unknown identifier {name}"))),
         }
     }
@@ -2183,6 +2185,11 @@ impl Interpreter {
             return runtime_tooling::call(name, &args).map_err(ExecError::Runtime);
         }
         match name {
+            "Ok" | "Err" => match <[Value; 1]>::try_from(args) {
+                Ok([value]) if name == "Ok" => Ok(Value::ResultOk(Box::new(value))),
+                Ok([value]) => Ok(Value::ResultErr(Box::new(value))),
+                Err(_) => Err(ExecError::Runtime(format!("{name} expects 1 argument"))),
+            },
             "print" => {
                 let text = args.get(0).map(|v| v.to_string_value()).unwrap_or_default();
                 println!("{text}");

@@ -126,7 +126,13 @@ fn load_bad() -> User!Err:
   let user = fetch() ?! Other(message="missing")
   return user
 "#;
-    assert_diags(src, &["Error: type mismatch: expected Err, found Other"]);
+    assert_diags(
+        src,
+        &[
+            "Error: type mismatch: expected Err, found Other",
+            "Warning: type `Err` shadows the `Err(...)` Result constructor in this module",
+        ],
+    );
 }
 
 #[test]
@@ -1237,4 +1243,179 @@ fn main():
             "Error: binary operator requires numeric types",
         ],
     );
+}
+
+const RESULT_CTOR_PRELUDE: &str = "type E:\n  message: String\n\ntype F:\n  message: String\n\n";
+
+fn with_prelude(body: &str) -> String {
+    format!("{RESULT_CTOR_PRELUDE}{body}")
+}
+
+#[test]
+fn result_constructor_expected_type_sources() {
+    let src = with_prelude(
+        r#"
+fn ret() -> Int!E:
+  return Err(E(message="x"))
+
+fn tail() -> Int!E:
+  Ok(1)
+
+fn branch(flag: Bool) -> Int!E:
+  if flag:
+    return Ok(1)
+  else:
+    return Err(E(message="x"))
+
+fn take(r: Int!E) -> Int:
+  return 0
+
+fn main():
+  let a: Int!E = Ok(1)
+  var b: Int!E = Err(E(message="x"))
+  b = Ok(2)
+  let c: List<Int!E> = [Ok(1), Err(E(message="x"))]
+  let n = take(Ok(3))
+  let m = take(Err(E(message="y")))
+"#,
+    );
+    assert_diags(&src, &[]);
+}
+
+#[test]
+fn result_constructor_without_expected_type_is_rejected() {
+    let src = with_prelude(
+        r#"
+fn main():
+  let r = Ok(1)
+  let s = [Err(E(message="x"))]
+"#,
+    );
+    assert_diags(
+        &src,
+        &[
+            "Error: cannot infer the Result type of Err(...); add a type annotation",
+            "Error: cannot infer the Result type of Ok(...); add a type annotation",
+        ],
+    );
+}
+
+#[test]
+fn result_constructor_payload_must_match() {
+    let src = with_prelude(
+        r#"
+fn a() -> Int!E:
+  return Ok("no")
+
+fn b() -> Int!E:
+  return Err(F(message="no"))
+
+fn c() -> Int!E:
+  return Ok(null)
+"#,
+    );
+    assert_diags(
+        &src,
+        &[
+            "Error: type mismatch: expected Int, found String",
+            "Error: type mismatch: expected Int, found _?",
+            "Error: type mismatch: expected E, found F",
+        ],
+    );
+}
+
+#[test]
+fn result_constructor_optional_payload_accepts_null() {
+    let src = with_prelude(
+        r#"
+fn a() -> Option<Int>!E:
+  return Ok(null)
+"#,
+    );
+    assert_diags(&src, &[]);
+}
+
+#[test]
+fn result_constructor_chained_error_domains() {
+    let src = with_prelude(
+        r#"
+fn a() -> Int!E!F:
+  return Err(F(message="f"))
+
+fn b() -> Int!E!F:
+  return Err(E(message="e"))
+"#,
+    );
+    assert_diags(&src, &[]);
+}
+
+#[test]
+fn result_constructor_arity_and_named_arguments() {
+    let src = with_prelude(
+        r#"
+fn a() -> Int!E:
+  return Ok()
+
+fn b() -> Int!E:
+  return Ok(1, 2)
+
+fn c() -> Int!E:
+  return Err(x=1)
+"#,
+    );
+    let diags = analyze(&src);
+    assert!(
+        diags
+            .iter()
+            .filter(|d| d.as_str() == "Error: Ok takes exactly one positional argument")
+            .count()
+            == 2
+            && diags
+                .iter()
+                .any(|d| d.as_str() == "Error: Err takes exactly one positional argument"),
+        "{diags:?}"
+    );
+}
+
+#[test]
+fn result_constructor_expected_type_must_be_result() {
+    let src = with_prelude(
+        r#"
+fn a() -> Int:
+  return Ok(1)
+"#,
+    );
+    assert_diags(
+        &src,
+        &["Error: Ok(...) builds a Result, but the expected type is Int"],
+    );
+}
+
+#[test]
+fn result_constructor_is_shadowed_by_user_declarations() {
+    let src = r#"
+fn Ok(x: Int) -> Int:
+  return x
+
+type Err:
+  message: String
+
+fn main():
+  let a = Ok(1)
+  let local = 1
+"#;
+    let diags = analyze(src);
+    assert!(
+        diags.iter().any(|d| d
+            == "Warning: function `Ok` shadows the `Ok(...)` Result constructor in this module"),
+        "{diags:?}"
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| d
+                == "Warning: type `Err` shadows the `Err(...)` Result constructor in this module"),
+        "{diags:?}"
+    );
+    assert!(diags.iter().all(|d| !d.starts_with("Error")), "{diags:?}");
 }

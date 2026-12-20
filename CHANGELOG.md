@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- `Ok(expr)` / `Err(expr)` build `Result` values (RFC 0019). The expected type comes from a return
+  type, a `let` / `var` annotation, an assignment target, a call parameter, or list elements;
+  without one the compiler reports `cannot infer the Result type`. A user `Ok` / `Err` declaration
+  shadows the constructor. `return null ?! e` still works.
 - The compiler lexes with the FUSE lexer, `crates/fusec/src/lexer.fuse` (RFC 0018), compiled on
   first use and run on the native backend; `lexer.rs` stays as the seed that compiles it and as the
   reference it is tested against. The `seed-lexer` feature of `fusec` and `fuse` builds the Rust

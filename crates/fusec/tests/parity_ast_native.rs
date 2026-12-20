@@ -2098,3 +2098,143 @@ fn native_list_element_checks_match_ast_for_id_email_and_refined() {
         );
     }
 }
+
+/// `Ok(e)` / `Err(e)` build `Result` values (RFC 0019); both backends agree on every position
+/// where an expected type reaches the constructor.
+#[test]
+fn parity_result_constructors_build_values() {
+    let program = r####"type LexError:
+  message: String
+  pos: Int
+
+fn f(x: Int) -> Int!LexError:
+  if x > 1:
+    return Err(LexError(message="big", pos=x))
+  return Ok(x)
+
+fn plus_one(x: Int) -> Int!LexError:
+  return Ok(x + 1)
+
+fn show(r: Int!LexError):
+  match r:
+    Ok(v) -> print("ok ${v}")
+    Err(e) -> print("err ${e.message} @${e.pos}")
+
+fn count(rs: List<Int!LexError>) -> Int:
+  var n = 0
+  for r in rs:
+    match r:
+      Ok(v):
+        n = n + v
+      Err(e):
+        n = n + 100
+  return n
+
+fn unwrap(x: Int) -> Int!LexError:
+  let v = f(x)?!
+  return Ok(v * 10)
+
+app "p":
+  let r: Int!LexError = Ok(1)
+  show(r)
+  show(f(5))
+  show(f(0))
+  show(plus_one(4))
+  show(Err(LexError(message="arg", pos=9)))
+  show(unwrap(1))
+  show(unwrap(3))
+  print(count([Ok(1), Err(LexError(message="l", pos=0)), Ok(2)]))
+  let nested: Int!LexError!LexError = Ok(7)
+  var slot: Int!LexError = Err(LexError(message="first", pos=1))
+  show(slot)
+  slot = Ok(2)
+  show(slot)
+"####;
+    let expected =
+        "ok 1\nerr big @5\nok 0\nok 5\nerr arg @9\nok 10\nerr big @3\n103\nerr first @1\nok 2\n";
+    for backend in ["ast", "native"] {
+        let output = run_temp_program(backend, program, &[]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend} failed: {stderr}");
+        assert_eq!(stdout, expected, "{backend} stdout");
+    }
+}
+
+#[test]
+fn parity_result_constructor_err_reaches_app_entry() {
+    let program = r####"type Boom:
+  message: String
+
+fn fail() -> Int!Boom:
+  return Err(Boom(message="bad"))
+
+app "p":
+  print("start")
+  let v = fail()?!
+  print("unreachable ${v}")
+"####;
+    for backend in ["ast", "native"] {
+        let output = run_temp_program(backend, program, &[]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(stdout, "start\n", "{backend} stdout");
+        assert!(
+            stderr.contains("run error: Boom(bad)"),
+            "{backend} stderr: {stderr}"
+        );
+        assert!(!output.status.success(), "{backend} should fail");
+    }
+}
+
+#[test]
+fn parity_result_constructor_user_declaration_shadows() {
+    let program = r####"fn Ok(x: Int) -> Int:
+  return x * 2
+
+fn Err(x: Int) -> Int:
+  return x * 3
+
+app "p":
+  print(Ok(4))
+  print(Err(4))
+"####;
+    for backend in ["ast", "native"] {
+        let output = run_temp_program(backend, program, &[]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{backend} failed: {stderr}");
+        assert_eq!(stdout, "8\n12\n", "{backend} stdout");
+    }
+}
+
+#[test]
+fn parity_route_returning_err_constructor_matches_bang_form() {
+    let service = |body: &str| {
+        format!(
+            r#"
+requires network
+
+import {{ Conflict }} from "std.Error"
+
+config App:
+  port: Int = 0
+
+service Api at "":
+  get "/case" -> String!Conflict:
+    return {body}
+
+app "demo":
+  serve(App.port)
+"#
+        )
+    };
+    let ctor = service("Err(Conflict(message=\"taken\"))");
+    let bang = service("null ?! Conflict(message=\"taken\")");
+    let ctor_ast = run_http_program_request("ast", &ctor, "GET", "/case", None);
+    let ctor_native = run_http_program_request("native", &ctor, "GET", "/case", None);
+    let bang_ast = run_http_program_request("ast", &bang, "GET", "/case", None);
+    assert_eq!(ctor_ast, ctor_native);
+    assert_eq!(ctor_ast, bang_ast);
+    assert_eq!(ctor_ast.0, 409, "body={}", ctor_ast.1);
+}

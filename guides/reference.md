@@ -224,9 +224,9 @@ enum Status:
 match user.status:
   Active -> serve_request()
   Suspended(reason = r):
-    return null ?! std.Error.Forbidden(message = "suspended: ${r}")
+    return Err(std.Error.Forbidden(message = "suspended: ${r}"))
   Banned(reason = r, since = _):
-    return null ?! std.Error.Forbidden(message = "banned: ${r}")
+    return Err(std.Error.Forbidden(message = "banned: ${r}"))
 ```
 
 Enums encode to JSON as a tagged object:
@@ -264,6 +264,19 @@ let result = create("bad")
 match result:
   Ok(user) -> print(user.id)
   Err(e)   -> print(e.message)
+
+# Build a Result with Ok(x) / Err(e). An expected type must be known: a return type,
+# a let/var annotation, an assignment target, a parameter type, or list elements.
+fn parse(s: String) -> Int!ParseError:
+  match text.to_int(s):
+    None:
+      return Err(ParseError(message="not a number"))
+    Some(n):
+      return Ok(n)
+
+let r: Int!ParseError = Ok(1)
+let rs: List<Int!ParseError> = [Ok(1), Err(ParseError(message="bad"))]
+# let x = Ok(1)   # error: cannot infer the Result type of Ok(...); add a type annotation
 ```
 
 ### Refinements
@@ -908,7 +921,7 @@ fn create(input: Input) -> Output!ValidationError!DbError: ...
 ```fuse
 match db.from("users").where("id", "=", id).one<User>():
   None:
-    return null ?! NotFound(message = "not found")   # returns Err
+    return Err(NotFound(message = "not found"))      # returns Err
   Some(u):
     return u                                        # returns Ok
 

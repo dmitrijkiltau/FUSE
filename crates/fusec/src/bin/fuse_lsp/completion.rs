@@ -1929,7 +1929,8 @@ pub(crate) fn handle_completion(
         for keyword in COMPLETION_KEYWORDS {
             upsert_completion_candidate(&mut candidates, keyword, 14, None, 4, 0);
         }
-        for literal in ["true", "false", "null"] {
+        // `Ok(x)` / `Err(x)` build a `Result` (RFC 0019).
+        for literal in ["true", "false", "null", "Ok", "Err"] {
             upsert_completion_candidate(&mut candidates, literal, 14, None, 4, 0);
         }
     }

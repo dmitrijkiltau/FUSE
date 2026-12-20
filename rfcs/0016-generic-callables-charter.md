@@ -1,9 +1,9 @@
 # RFC 0016: Charter Alignment for Generic Callables and Interfaces
 
-- Status: Accepted
+- Status: Implemented
 - Authors: FUSE maintainers (draft)
 - Created: 2026-12-16
-- Updated: 2026-12-16
+- Updated: 2026-12-19
 - Related PRs: N/A
 - Related issues: N/A (retrospective; see `governance/RFC_GENERIC_CALLABLES_WHERE.md`)
 
@@ -93,3 +93,4 @@ One PR with the governance edits, after maintainer approval. Complete when they 
 
 - 2026-12-16: Proposed
 - 2026-12-16: Accepted; governance edits applied
+- 2026-12-19: Implemented; edits verified against the charter, extensibility boundaries, scope, and `spec/fls.md` (generic type declarations are rejected by the parser)

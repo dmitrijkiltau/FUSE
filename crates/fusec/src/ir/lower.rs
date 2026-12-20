@@ -1817,7 +1817,22 @@ impl FuncBuilder {
                     }
                     let declared_by_user = self.fn_decls.contains_key(&ident.name)
                         || self.resolve_imported_function_name(&ident.name).is_some();
-                    if self.builtin_names.contains(&ident.name) && !declared_by_user {
+                    if matches!(ident.name.as_str(), "Ok" | "Err")
+                        && args.len() == 1
+                        && !self.declares_name(&ident.name)
+                    {
+                        self.lower_expr(&args[0].value);
+                        let name = if ident.name == "Ok" {
+                            runtime_tooling::RESULT_OK
+                        } else {
+                            runtime_tooling::RESULT_ERR
+                        };
+                        self.emit(Instr::Call {
+                            name: name.to_string(),
+                            argc: 1,
+                            kind: CallKind::Builtin,
+                        });
+                    } else if self.builtin_names.contains(&ident.name) && !declared_by_user {
                         for arg in args {
                             self.lower_expr(&arg.value);
                         }

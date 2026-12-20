@@ -29,6 +29,10 @@ pub const OPTIONAL_INDEX: &str = "index.optional";
 /// It behaves exactly like `+` on the two operands.
 pub const APPEND_ONE: &str = "list.append_one";
 
+/// Internal names native code uses for the `Ok(x)` / `Err(x)` constructor expressions (RFC 0019).
+pub const RESULT_OK: &str = "result.ok";
+pub const RESULT_ERR: &str = "result.err";
+
 pub fn is_namespace(name: &str) -> bool {
     NAMESPACES.contains(&name)
 }

@@ -3020,7 +3020,7 @@ macro_rules! tooling_hostcalls {
                 tooling_hostcall($builtin, heap, args, len, out)
             }
         )*
-        const TOOLING_HOSTCALLS: [(&str, &str, ToolingHostcall); 12] = [
+        const TOOLING_HOSTCALLS: [(&str, &str, ToolingHostcall); 14] = [
             $(($builtin, stringify!($symbol), $symbol)),*
         ];
     };
@@ -3039,6 +3039,8 @@ tooling_hostcalls! {
     "process.exit" => fuse_native_process_exit,
     "index.optional" => fuse_native_index_optional,
     "list.append_one" => fuse_native_list_append_one,
+    "result.ok" => fuse_native_result_ok,
+    "result.err" => fuse_native_result_err,
 }
 
 fn tooling_hostcall(
@@ -3090,6 +3092,14 @@ fn tooling_hostcall(
             };
             let operands = [*base, one];
             return fuse_native_add(heap, operands.as_ptr(), 2, out);
+        }
+        (runtime_tooling::RESULT_OK, [value]) => {
+            *out = NativeValue::result_ok(*value, heap);
+            return 0;
+        }
+        (runtime_tooling::RESULT_ERR, [value]) => {
+            *out = NativeValue::result_err(*value, heap);
+            return 0;
         }
         (runtime_tooling::OPTIONAL_INDEX, [base, index]) => {
             if let Some(list) = native_list(heap, *base) {

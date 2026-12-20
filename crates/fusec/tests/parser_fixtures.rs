@@ -839,3 +839,27 @@ fn interface(impl: Int) -> Int:
 "#;
     assert_parse_err_code(src, "FUSE_RESERVED_KEYWORD");
 }
+
+#[test]
+fn parses_result_constructor_calls() {
+    let program = parse_ok(
+        r#"
+fn f(x: Int) -> Int!E:
+  if x > 1:
+    return Err(E(message="big"))
+  return Ok(x)
+"#,
+    );
+    let Item::Fn(decl) = &program.items[0] else {
+        panic!("expected fn");
+    };
+    let StmtKind::Return { expr: Some(expr) } = &decl.body.stmts[1].kind else {
+        panic!("expected return");
+    };
+    let ExprKind::Call { callee, args, .. } = &expr.kind else {
+        panic!("expected call");
+    };
+    assert!(matches!(&callee.kind, ExprKind::Ident(id) if id.name == "Ok"));
+    assert_eq!(args.len(), 1);
+    assert!(args[0].name.is_none());
+}

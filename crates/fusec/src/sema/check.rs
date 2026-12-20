@@ -120,6 +120,9 @@ pub struct Checker<'a> {
     env: TypeEnv,
     fn_cache: HashMap<(ModuleId, String), FnSig>,
     current_return: Option<Ty>,
+    /// Expected type for the next `check_expr` call; only `Ok(..)` / `Err(..)` and the
+    /// expressions that forward it to their parts read it (RFC 0019).
+    expected_hint: Option<Ty>,
     spawn_scope_markers: Vec<usize>,
     transaction_scope_depth: usize,
     in_migration_block: bool,
@@ -253,6 +256,7 @@ impl<'a> Checker<'a> {
             env,
             fn_cache: HashMap::new(),
             current_return: None,
+            expected_hint: None,
             spawn_scope_markers: Vec::new(),
             transaction_scope_depth: 0,
             in_migration_block: false,
@@ -531,7 +535,21 @@ impl<'a> Checker<'a> {
         resolved
     }
 
+    /// A top-level `fn` or `type` named `Ok` / `Err` hides the result constructor (RFC 0019).
+    fn warn_result_ctor_shadow(&mut self, name: &crate::ast::Ident, kind: &str) {
+        if matches!(name.name.as_str(), "Ok" | "Err") {
+            self.diags.warning(
+                name.span,
+                format!(
+                    "{kind} `{}` shadows the `{}(...)` Result constructor in this module",
+                    name.name, name.name
+                ),
+            );
+        }
+    }
+
     fn check_type_decl(&mut self, decl: &crate::ast::TypeDecl) {
+        self.warn_result_ctor_shadow(&decl.name, "type");
         for field in &decl.fields {
             let field_ty = self.resolve_type_ref(&field.ty);
             if let Some(default) = &field.default {
@@ -677,7 +695,8 @@ impl<'a> Checker<'a> {
                 for param in &sig.params {
                     this.insert_var(&param.name, param.ty.clone(), false, decl.span);
                 }
-                let _ = this.check_block(&decl.body);
+                let body_hint = Some(*sig.ret.clone());
+                let _ = this.check_block_expecting(&decl.body, body_hint.as_ref());
                 this.env.pop();
                 this.current_return = prev_return;
             },
@@ -838,7 +857,8 @@ impl<'a> Checker<'a> {
                 let ty = self.resolve_type_ref(form_ty);
                 self.insert_var("form", ty, false, route.span);
             }
-            let _ = self.check_block(&route.body);
+            let route_hint = self.current_return.clone();
+            let _ = self.check_block_expecting(&route.body, route_hint.as_ref());
             self.current_return = prev_return;
             self.in_html_context = prev_html;
             self.exit_forbidden = None;
@@ -847,6 +867,7 @@ impl<'a> Checker<'a> {
     }
 
     fn check_fn_decl(&mut self, decl: &crate::ast::FnDecl) {
+        self.warn_result_ctor_shadow(&decl.name, "function");
         self.inference_scope = decl.name.name.clone();
         self.with_ast_type_params(
             &decl.type_params,
@@ -867,7 +888,8 @@ impl<'a> Checker<'a> {
                 for param in &sig.params {
                     this.insert_var(&param.name, param.ty.clone(), false, decl.span);
                 }
-                let _ = this.check_block(&decl.body);
+                let body_hint = Some(*sig.ret.clone());
+                let _ = this.check_block_expecting(&decl.body, body_hint.as_ref());
                 this.env.pop();
                 this.in_html_context = prev_html;
                 this.current_return = None;
@@ -1351,6 +1373,12 @@ impl<'a> Checker<'a> {
     }
 
     fn check_stmt(&mut self, stmt: &Stmt) -> Ty {
+        self.check_stmt_expecting(stmt, None)
+    }
+
+    /// `expected` is the type the enclosing block's value must have, when this is its last
+    /// statement.
+    fn check_stmt_expecting(&mut self, stmt: &Stmt, expected: Option<&Ty>) -> Ty {
         // Validate @raw_query annotation if present.
         if let Some(ann) = &stmt.annotation {
             if ann.name == "no_openapi" {
@@ -1388,9 +1416,9 @@ impl<'a> Checker<'a> {
                 if stmt.annotation.as_ref().map(|a| a.name.as_str()) != Some("raw_query") {
                     self.check_unannotated_raw_query(expr);
                 }
-                let value_ty = self.check_expr(expr);
-                let final_ty = if let Some(ty_ref) = ty {
-                    let ann_ty = self.resolve_type_ref(ty_ref);
+                let ann_ty = ty.as_ref().map(|ty_ref| self.resolve_type_ref(ty_ref));
+                let value_ty = self.check_expr_expecting(expr, ann_ty.as_ref());
+                let final_ty = if let Some(ann_ty) = ann_ty {
                     if !self.is_assignable(&value_ty, &ann_ty) {
                         self.type_mismatch(expr.span, &ann_ty, &value_ty);
                     }
@@ -1405,9 +1433,9 @@ impl<'a> Checker<'a> {
                 Ty::Unit
             }
             StmtKind::Var { name, ty, expr } => {
-                let value_ty = self.check_expr(expr);
-                let final_ty = if let Some(ty_ref) = ty {
-                    let ann_ty = self.resolve_type_ref(ty_ref);
+                let ann_ty = ty.as_ref().map(|ty_ref| self.resolve_type_ref(ty_ref));
+                let value_ty = self.check_expr_expecting(expr, ann_ty.as_ref());
+                let final_ty = if let Some(ann_ty) = ann_ty {
                     if !self.is_assignable(&value_ty, &ann_ty) {
                         self.type_mismatch(expr.span, &ann_ty, &value_ty);
                     }
@@ -1433,7 +1461,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 let target_ty = self.check_lvalue(target);
-                let value_ty = self.check_expr(expr);
+                let value_ty = self.check_expr_expecting(expr, Some(&target_ty));
                 if !self.is_assignable(&value_ty, &target_ty) {
                     self.type_mismatch(expr.span, &target_ty, &value_ty);
                 }
@@ -1465,9 +1493,10 @@ impl<'a> Checker<'a> {
                         "transaction blocks cannot return early; use the final expression result",
                     );
                 }
+                let return_hint = self.current_return.clone();
                 let value_ty = expr
                     .as_ref()
-                    .map(|expr| self.check_expr(expr))
+                    .map(|expr| self.check_expr_expecting(expr, return_hint.as_ref()))
                     .unwrap_or(Ty::Unit);
                 if let Some(expected) = self.current_return.clone() {
                     if !self.is_assignable(&value_ty, &expected) {
@@ -1484,14 +1513,14 @@ impl<'a> Checker<'a> {
             } => {
                 let cond_ty = self.check_expr(cond);
                 self.expect_bool(cond.span, &cond_ty);
-                let _ = self.check_block(then_block);
+                let _ = self.check_block_expecting(then_block, expected);
                 for (cond, block) in else_if {
                     let cond_ty = self.check_expr(cond);
                     self.expect_bool(cond.span, &cond_ty);
-                    let _ = self.check_block(block);
+                    let _ = self.check_block_expecting(block, expected);
                 }
                 if let Some(block) = else_block {
-                    let _ = self.check_block(block);
+                    let _ = self.check_block_expecting(block, expected);
                 }
                 Ty::Unit
             }
@@ -1500,7 +1529,7 @@ impl<'a> Checker<'a> {
                 for (pat, block) in cases {
                     self.env.push();
                     self.bind_pattern(pat, &expr_ty);
-                    let _ = self.check_block(block);
+                    let _ = self.check_block_expecting(block, expected);
                     self.env.pop();
                 }
                 Ty::Unit
@@ -1562,7 +1591,7 @@ impl<'a> Checker<'a> {
                 if stmt.annotation.as_ref().map(|a| a.name.as_str()) != Some("raw_query") {
                     self.check_unannotated_raw_query(expr);
                 }
-                let expr_ty = self.check_expr(expr);
+                let expr_ty = self.check_expr_expecting(expr, expected);
                 if matches!(expr_ty, Ty::Task(_)) {
                     self.diags.error_with_code(
                         expr.span,
@@ -1584,7 +1613,133 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Checks `expr` where the context expects `expected` (`None`: no expectation).
+    fn check_expr_expecting(&mut self, expr: &Expr, expected: Option<&Ty>) -> Ty {
+        self.expected_hint = expected.cloned();
+        let ty = self.check_expr(expr);
+        self.expected_hint = None;
+        ty
+    }
+
+    /// Like `check_block`, with `expected` given to the final expression (and to the final
+    /// `if` / `match` branches), which is the block's value.
+    fn check_block_expecting(&mut self, block: &Block, expected: Option<&Ty>) -> Ty {
+        self.env.push();
+        let mut last = Ty::Unit;
+        let count = block.stmts.len();
+        for (index, stmt) in block.stmts.iter().enumerate() {
+            let hint = if index + 1 == count { expected } else { None };
+            last = self.check_stmt_expecting(stmt, hint);
+        }
+        self.report_unawaited_tasks_in_current_scope();
+        self.env.pop();
+        last
+    }
+
+    fn check_expr_ctor_or(&mut self, expr: &Expr, hint: Option<Ty>) -> Option<Ty> {
+        let ExprKind::Call {
+            callee,
+            args,
+            type_args,
+            slot_fills,
+        } = &expr.kind
+        else {
+            return None;
+        };
+        let ExprKind::Ident(ident) = &callee.kind else {
+            return None;
+        };
+        if !matches!(ident.name.as_str(), "Ok" | "Err")
+            || !type_args.is_empty()
+            || !slot_fills.is_empty()
+            || self.user_declares(&ident.name)
+        {
+            return None;
+        }
+        Some(self.check_result_ctor(expr.span, &ident.name, args, hint))
+    }
+
+    /// `Ok(e)` / `Err(e)` (RFC 0019): the type is the expected `Result<T, E>`.
+    fn check_result_ctor(
+        &mut self,
+        span: Span,
+        name: &str,
+        args: &[crate::ast::CallArg],
+        hint: Option<Ty>,
+    ) -> Ty {
+        let is_ok = name == "Ok";
+        let well_formed = args.len() == 1 && args[0].name.is_none() && !args[0].is_block_sugar;
+        if !well_formed {
+            self.diags.error(
+                span,
+                format!("{name} takes exactly one positional argument"),
+            );
+        }
+        let Some(hint) = hint else {
+            for arg in args {
+                let _ = self.check_expr(&arg.value);
+            }
+            self.diags.error(
+                span,
+                format!("cannot infer the Result type of {name}(...); add a type annotation"),
+            );
+            return Ty::Unknown;
+        };
+        let hint = Self::unbox_transparent(hint);
+        match &hint {
+            Ty::Result(ok, err) if well_formed => {
+                let arg = &args[0];
+                if is_ok {
+                    let arg_ty = self.check_expr_expecting(&arg.value, Some(ok));
+                    if !self.is_assignable(&arg_ty, ok) {
+                        self.type_mismatch(arg.span, ok, &arg_ty);
+                    }
+                } else {
+                    let mut domains = Vec::new();
+                    self.collect_result_errors(&hint, &mut domains);
+                    let single = (domains.len() == 1).then(|| domains[0].clone());
+                    let arg_ty = self.check_expr_expecting(&arg.value, single.as_ref());
+                    if !arg_ty.is_unknown()
+                        && !domains.iter().any(|d| self.is_assignable(&arg_ty, d))
+                    {
+                        let expected = domains.first().unwrap_or(err);
+                        self.type_mismatch(arg.span, expected, &arg_ty);
+                    }
+                }
+                hint
+            }
+            Ty::Result(..) | Ty::Unknown => {
+                for arg in args {
+                    let _ = self.check_expr(&arg.value);
+                }
+                hint
+            }
+            other => {
+                for arg in args {
+                    let _ = self.check_expr(&arg.value);
+                }
+                self.diags.error(
+                    span,
+                    format!("{name}(...) builds a Result, but the expected type is {other}"),
+                );
+                Ty::Unknown
+            }
+        }
+    }
+
     fn check_expr(&mut self, expr: &Expr) -> Ty {
+        let hint = self.expected_hint.take();
+        if let Some(ty) = self.check_expr_ctor_or(expr, hint.clone()) {
+            return ty;
+        }
+        if let (ExprKind::ListLit(items), Some(Ty::List(elem))) = (&expr.kind, &hint) {
+            let mut elem_ty = Ty::Unknown;
+            for item in items {
+                let item_ty = self.check_expr_expecting(item, Some(elem));
+                elem_ty = self.unify_types(item.span, elem_ty, item_ty);
+            }
+            return Ty::List(Box::new(elem_ty));
+        }
         match &expr.kind {
             ExprKind::Literal(lit) => self.ty_from_literal(lit),
             ExprKind::Ident(ident) => self.resolve_ident_expr(ident),
@@ -1790,7 +1945,7 @@ impl<'a> Checker<'a> {
                             {
                                 self.check_html_children_expr(&arg.value);
                             } else {
-                                let arg_ty = self.check_expr(&arg.value);
+                                let arg_ty = self.check_expr_expecting(&arg.value, Some(&param.ty));
                                 if !self.is_assignable(&arg_ty, &param.ty) {
                                     self.type_mismatch(arg.span, &param.ty, &arg_ty);
                                 }
@@ -1980,6 +2135,17 @@ impl<'a> Checker<'a> {
         fields: &[crate::ast::StructField],
         span: Span,
     ) -> Ty {
+        if matches!(name.name.as_str(), "Ok" | "Err") && !self.user_declares(&name.name) {
+            // `Ok(x=1)` parses as a struct literal; the constructors take one positional value.
+            for field in fields {
+                let _ = self.check_expr(&field.value);
+            }
+            self.diags.error(
+                span,
+                format!("{} takes exactly one positional argument", name.name),
+            );
+            return Ty::Unknown;
+        }
         // `alias.Type(...)` names a type of the aliased module; its field types
         // resolve there.
         let aliased = split_qualified_type_name(&name.name).and_then(|(alias, item)| {

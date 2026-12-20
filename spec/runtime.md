@@ -271,6 +271,8 @@ Status mapping uses the error name first, then `std.Error.status` if present:
 - If `expr` is `Result<T, E>` and is `Err`, replace the error with `err`.
 - If `expr ?!` omits `err`, `Result` propagates the existing error.
 - `Option<T> ?!` without an explicit `err` is a compile-time error.
+- `Ok(x)` / `Err(x)` expressions (RFC 0019) build the same `Result` values a `Result`-typed function
+  returns, on both backends; boundaries map them as described in this document (no new boundary behavior).
 
 See also: [Boundary model](#boundary-model), [Type system (current static model)](fls.md#type-system-current-static-model).
 

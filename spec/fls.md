@@ -465,6 +465,20 @@ Reserved namespace:
 - for function/service return boundaries, each `E` must be a declared nominal `type` or `enum`, or a builtin `fs.error` / `http.error` (including chained forms like `T!AuthError!DbError`)
 - `expr ?! err` applies bang-chain error conversion.
 - `expr ?!` is propagation-only for `Result<T,E>`; `Option<T> ?!` requires an explicit `err`.
+- `Ok(expr)` and `Err(expr)` are expressions that build a `Result<T, E>` value (RFC 0019). They take
+  exactly one positional argument and need an expected type `Result<T, E>`:
+  - Sources of an expected type: a function, impl method or route return type (for `return` and the
+    final expression, including the branches of a final `if` / `match`), a `let` / `var`
+    annotation, the target of an assignment, a call argument whose parameter type is known, and the
+    elements of a list whose expected type is `List<Result<..>>`. With no expected type the
+    constructor is an error: `cannot infer the Result type of Ok(...); add a type annotation`.
+  - `Ok(e)`: `e` must be assignable to `T`. `Err(e)`: `e` must be assignable to `E`; for a chained
+    domain `T!A!B`, `e` may be a value of any listed domain, as with `?!`.
+  - The type of the constructor is the expected `Result<T, E>`. An `Err` whose argument is itself a
+    `Result` is not flattened, and payloads are not widened (`Ok(null)` needs an optional `T`).
+  - A user declaration named `Ok` or `Err` (type, function, local, import) takes priority over the
+    constructor in expression position; a top-level `fn` or `type` with that name gets a warning.
+  - `return Err(e)` behaves like `return null ?! e`; `return Ok(x)` like `return x`.
 
 ### Refined types
 
