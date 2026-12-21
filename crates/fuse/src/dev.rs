@@ -285,6 +285,12 @@ fn collect_module_files_for_dev(
         if unit.path.exists() {
             out.insert(unit.path.clone());
         }
+        // Imported assets are compiled into the program (RFC 0024), so an edit must reload.
+        for asset in unit.import_assets.values() {
+            if asset.path.exists() {
+                out.insert(asset.path.clone());
+            }
+        }
     }
     out
 }
@@ -470,4 +476,48 @@ fn websocket_text_frame(payload: &str) -> Vec<u8> {
     }
     frame.extend_from_slice(bytes);
     frame
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn dev_watch_files_include_imported_assets() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("fuse_dev_watch_assets_{nanos}"));
+        fs::create_dir_all(&dir).expect("create dir");
+        for (name, text) in [
+            ("style.css", "a{}\n"),
+            ("app.js", "1\n"),
+            ("logo.svg", "<svg/>\n"),
+            ("README.md", "# hi\n"),
+            ("unused.css", "b{}\n"),
+        ] {
+            fs::write(dir.join(name), text).expect("write asset");
+        }
+        let entry = dir.join("main.fuse");
+        fs::write(
+            &entry,
+            "import Style from \"./style.css\"\nimport App from \"./app.js\"\nimport Logo from \"./logo.svg\"\nimport Docs from \"./README.md\"\n\nfn main():\n  print(Style.url)\n",
+        )
+        .expect("write entry");
+
+        let files = collect_dev_watch_files(&entry, None, Some(&dir), &HashMap::new());
+        for name in ["main.fuse", "style.css", "app.js", "logo.svg", "README.md"] {
+            assert!(
+                files.contains(&dir.join(name)),
+                "{name} should be watched: {files:?}"
+            );
+        }
+        assert!(
+            !files.contains(&dir.join("unused.css")),
+            "files that are not imported stay unwatched"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- `fuse dev` now reloads when an imported asset (`.md`, `.json`, `.css`, `.js`, `.mjs`, `.svg`)
+  changes; before, only module files and `[assets] css` were watched.
 - Static files: path segments starting with `.` (`/.env`, `.git/...`) are no longer served from
   `FUSE_STATIC_DIR` (`.well-known` stays). `examples/reference-service` now serves only
   `public/` instead of the whole package directory.
@@ -32,7 +34,10 @@ All notable changes to this project are documented in this file.
   binds an `Asset` with `url`, `integrity` (`sha384-...`) and `text`. A missing file is a compile
   error. The bytes are compiled into the program, including AOT binaries, and the runtime serves
   them at `/_assets/<stem>.<hash>.<ext>` (`GET` and `HEAD`, `Cache-Control: immutable`) on both
-  backends. `html.raw(Logo.text)` inlines an SVG.
+  backends. `html.raw(Logo.text)` inlines an SVG. Editors: hover on a web asset import shows its
+  URL, integrity digest and size; `Name.` completes `url`, `integrity` and `text`; the language
+  server now completes relative paths in `import X from "./..."` (module files, directories, and
+  `.md`/`.json`/`.css`/`.js`/`.mjs`/`.svg` files; `/` is now a completion trigger character).
 
 - `std:i18n` (RFC 0020, stage 1): `import I18n from "std:i18n"` gives `Locale`, `I18n.default`,
   `I18n.locales`, `I18n.parse`, `I18n.tag`, `I18n.negotiate` (`Accept-Language` with q-values and

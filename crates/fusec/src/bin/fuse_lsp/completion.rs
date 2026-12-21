@@ -11,13 +11,14 @@ use super::super::{
     COMPLETION_BUILTIN_FUNCTIONS, COMPLETION_BUILTIN_RECEIVERS, COMPLETION_BUILTIN_TYPES,
     COMPLETION_KEYWORDS, LspState, SymbolDef, SymbolKind, WorkspaceDef, WorkspaceIndex,
     build_workspace_index_cached, extract_position, is_callable_def_kind, is_exported_def_kind,
-    line_col_to_offset, line_offsets, offset_to_line_col, span_contains,
+    line_col_to_offset, line_offsets, offset_to_line_col, span_contains, uri_to_path,
 };
 use super::interface_support::{
     render_impl_method_param_labels, render_impl_method_signature,
     render_interface_member_signature, render_interface_member_stub, resolve_interface_decl,
 };
 use super::tokens::{load_text_for_uri, parse_fn_parameter_labels};
+use super::workspace::web_asset_import_detail;
 
 /// Common `hx-*` attribute names (using `_` normalisation, matching Fuse's `_`→`-` rule).
 /// Offered as suggestions in HTML attribute position; no validation or diagnostics.
@@ -1829,6 +1830,9 @@ pub(crate) fn handle_completion(
     };
     let offsets = line_offsets(&text);
     let offset = line_col_to_offset(&text, &offsets, line, character);
+    if let Some(items) = import_path_completion_items(&uri, &text, &offsets, offset) {
+        return completion_list_json(items);
+    }
     let prefix_start = completion_ident_start(&text, offset);
     let prefix = text.get(prefix_start..offset).unwrap_or_default();
     let member_base = completion_member_base(&text, prefix_start);
@@ -1931,6 +1935,24 @@ pub(crate) fn handle_completion(
 
     if let Some(base) = member_base {
         if let Some(index) = index {
+            // A web asset import (RFC 0024) has three `String` fields.
+            let asset_detail = web_asset_import_detail(&base);
+            if index
+                .defs
+                .iter()
+                .any(|def| def.uri == uri && def.def.name == base && def.def.detail == asset_detail)
+            {
+                for field in ["url", "integrity", "text"] {
+                    upsert_completion_candidate(
+                        &mut candidates,
+                        field,
+                        5,
+                        Some("String".to_string()),
+                        0,
+                        0,
+                    );
+                }
+            }
             for name in index.alias_exports_for_module(&uri, &base) {
                 let mut kind = 3u32;
                 let mut detail = None;
@@ -2184,6 +2206,116 @@ fn named_argument_candidates(
         .map(|label| (signature_param_name(label).to_string(), label.clone()))
         .filter(|(name, _)| name != "self" && !given.contains(name.as_str()))
         .collect()
+}
+
+/// Completes the path of `import Name from "<cursor>"` from the files next to the importing file
+/// (relative paths only): module files without their extension, directories, and the asset kinds
+/// an import accepts (`.md`, `.json`, `.css`, `.js`, `.mjs`, `.svg`). `None` when the cursor is not
+/// in such a path, so ordinary completion applies.
+fn import_path_completion_items(
+    uri: &str,
+    text: &str,
+    offsets: &[usize],
+    offset: usize,
+) -> Option<Vec<JsonValue>> {
+    let line_start = text.get(..offset)?.rfind('\n').map_or(0, |pos| pos + 1);
+    let before = text.get(line_start..offset)?;
+    if !before.trim_start().starts_with("import ") {
+        return None;
+    }
+    let quote = before.rfind('"')?;
+    if !before[..quote].trim_end().ends_with(" from") {
+        return None;
+    }
+    let typed = &before[quote + 1..];
+    let (dir_part, name_prefix) = match typed.rfind('/') {
+        Some(pos) => (&typed[..=pos], &typed[pos + 1..]),
+        None => ("", typed),
+    };
+    let name_start = offset - name_prefix.len();
+    let (start_line, start_col) = offset_to_line_col(offsets, name_start);
+    let (end_line, end_col) = offset_to_line_col(offsets, offset);
+    let range = {
+        let position = |line: usize, col: usize| {
+            let mut map = BTreeMap::new();
+            map.insert("line".to_string(), JsonValue::Number(line as f64));
+            map.insert("character".to_string(), JsonValue::Number(col as f64));
+            JsonValue::Object(map)
+        };
+        let mut map = BTreeMap::new();
+        map.insert("start".to_string(), position(start_line, start_col));
+        map.insert("end".to_string(), position(end_line, end_col));
+        JsonValue::Object(map)
+    };
+    let item = |label: &str, new_text: &str, kind: u32, detail: &str| {
+        let mut map = BTreeMap::new();
+        map.insert("label".to_string(), JsonValue::String(label.to_string()));
+        map.insert("kind".to_string(), JsonValue::Number(kind as f64));
+        map.insert("detail".to_string(), JsonValue::String(detail.to_string()));
+        map.insert(
+            "sortText".to_string(),
+            JsonValue::String(format!("{}_{label}", if kind == 19 { 0 } else { 1 })),
+        );
+        let mut edit = BTreeMap::new();
+        edit.insert("range".to_string(), range.clone());
+        edit.insert(
+            "newText".to_string(),
+            JsonValue::String(new_text.to_string()),
+        );
+        map.insert("textEdit".to_string(), JsonValue::Object(edit));
+        JsonValue::Object(map)
+    };
+    if dir_part.is_empty() {
+        // Only relative paths are completed; start one with `./`.
+        if name_prefix.is_empty() || name_prefix.starts_with('.') {
+            return Some(vec![item("./", "./", 19, "directory")]);
+        }
+        return None;
+    }
+    if !(dir_part.starts_with("./") || dir_part.starts_with("../")) {
+        return None;
+    }
+    let importer = uri_to_path(uri)?;
+    let dir = importer.parent()?.join(dir_part);
+    let mut items = Vec::new();
+    for entry in std::fs::read_dir(&dir).ok()?.flatten() {
+        let path = entry.path();
+        let file_name = entry.file_name().to_string_lossy().to_string();
+        if file_name.starts_with('.') || !file_name.starts_with(name_prefix) {
+            continue;
+        }
+        if path.is_dir() {
+            if matches!(file_name.as_str(), "target" | "node_modules") {
+                continue;
+            }
+            let with_slash = format!("{file_name}/");
+            items.push(item(&with_slash, &with_slash, 19, "directory"));
+            continue;
+        }
+        if path == importer {
+            continue;
+        }
+        match path.extension().and_then(|ext| ext.to_str()) {
+            Some("fuse") => {
+                let stem = path.file_stem()?.to_string_lossy().to_string();
+                if stem.starts_with(name_prefix) {
+                    items.push(item(&stem, &stem, 9, "module"));
+                }
+            }
+            Some("md" | "json" | "css" | "js" | "mjs" | "svg") => {
+                items.push(item(&file_name, &file_name, 17, "asset"));
+            }
+            _ => {}
+        }
+    }
+    items.sort_by_key(|item| match item {
+        JsonValue::Object(map) => match map.get("sortText") {
+            Some(JsonValue::String(text)) => text.clone(),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    });
+    Some(items)
 }
 
 fn completion_item_json(

@@ -195,8 +195,10 @@ existing static-dir content-type table moves into the same module.
 - `aot_parity_lock_web_assets_are_embedded` (implemented): the AOT binary serves the asset from an
   empty directory.
 - `runtime_assets.rs` unit tests (implemented): base64 vectors, content-addressed URLs, `HEAD`.
-- Still to add: `project_cli` (a `before_build` hook output imported; `fuse dev` reload),
-  `lsp_*` (hover, path completion, rename).
+- `lsp_web_assets.rs` (implemented): hover, field completion, import-path completion, definition,
+  rename.
+- `dev_watch_files_include_imported_assets` in `crates/fuse/src/dev.rs` (implemented).
+- Still to add: `project_cli` (a `before_build` hook output imported).
 - Docs checks: examples in `guides/` compile (`scripts/semantic_suite.sh`).
 
 ## Documentation updates
@@ -230,9 +232,12 @@ existing static-dir content-type table moves into the same module.
    tests. Not in stage 1: `std:assets`, `[serve] assets_path`, `FUSE_ASSET_ROUTE_CONFLICT`
    (open questions 7 and 8). Done when the parity and AOT tests pass and `semantic_suite.sh` and
    `authority_parity.sh` are green.
-2. **Tooling:** LSP hover, path completion and rename for web asset imports (the language server
-   loads and type-checks them, but has no asset-specific features yet), and the dev watcher
-   (verify that edits to imported assets trigger a reload). Done when `lsp_suite.sh` is green.
+2. **Tooling (implemented):** hover on the import binding and its uses (type, URL, integrity,
+   size, content type), `url`/`integrity`/`text` completion after `Name.`, relative import-path
+   completion (module files without extension, directories, and the asset kinds an import accepts),
+   definition and rename (already worked), and the `fuse dev` watcher, which now watches every
+   imported asset (`.md` and `.json` too). The language server's index fingerprint includes imported
+   assets, so a changed file refreshes hover. Done: `lsp_suite.sh` is green.
 3. **Cleanup:** deprecate `[assets] hash` and the `FUSE_ASSET_MAP` pipeline for imported files;
    decide binary extensions (open question 1).
 

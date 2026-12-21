@@ -2102,9 +2102,16 @@ fn find_first_fuse_file(root: &Path) -> Option<PathBuf> {
 /// Coarse fingerprint of all source files in the snapshot.
 /// Each entry is "<canonical_path>:<mtime_nanos>" sorted lexicographically.
 fn workspace_fingerprint(snapshot: &WorkspaceSnapshot) -> String {
+    // Imported assets are inputs too: hover shows their URL and digest (RFC 0024).
+    let asset_paths = snapshot
+        .registry
+        .modules
+        .values()
+        .flat_map(|unit| unit.import_assets.values().map(|asset| &asset.path));
     let mut parts: Vec<String> = snapshot
         .module_ids_by_path
         .keys()
+        .chain(asset_paths)
         .map(|path| {
             let mtime = std::fs::metadata(path)
                 .ok()
@@ -2115,7 +2122,9 @@ fn workspace_fingerprint(snapshot: &WorkspaceSnapshot) -> String {
             format!("{}:{}", path.to_string_lossy(), mtime)
         })
         .collect();
+    parts.push("schema:4".to_string());
     parts.sort();
+    parts.dedup();
     parts.join(";")
 }
 
@@ -3065,7 +3074,8 @@ fn build_workspace_from_registry(
             .cloned()
             .or_else(|| std::fs::read_to_string(&unit.path).ok())
             .unwrap_or_default();
-        let index = build_index_with_program(&text, &unit.program);
+        let mut index = build_index_with_program(&text, &unit.program);
+        describe_web_asset_imports(&mut index, unit);
         let def_map = vec![0; index.defs.len()];
         let file_idx = files.len();
         files.push(WorkspaceFile {
@@ -3490,6 +3500,35 @@ pub(crate) fn compute_transitive_import_depth(
         result.insert(origin.clone(), depths);
     }
     result
+}
+
+/// The detail every web asset import binding carries (RFC 0024); member completion keys on it.
+pub(crate) fn web_asset_import_detail(name: &str) -> String {
+    format!("import {name}: Asset")
+}
+
+/// Shows what a `.css`/`.js`/`.mjs`/`.svg` import evaluates to: its type, public URL, integrity
+/// digest and size. Plain imports only know that they are imports.
+fn describe_web_asset_imports(index: &mut Index, unit: &fusec::loader::ModuleUnit) {
+    for def in &mut index.defs {
+        if def.kind != SymbolKind::Variable || def.detail != format!("import {}", def.name) {
+            continue;
+        }
+        let Some(asset) = unit.import_assets.get(&def.name) else {
+            continue;
+        };
+        let ImportedAssetValue::Web(web) = &asset.value else {
+            continue;
+        };
+        def.detail = web_asset_import_detail(&def.name);
+        def.doc = Some(format!(
+            "`url` `{}`\n\n`integrity` `{}`\n\n{} bytes, `{}`",
+            web.url,
+            web.integrity,
+            web.text.len(),
+            web.content_type
+        ));
+    }
 }
 
 fn import_path_target_for_decl(
