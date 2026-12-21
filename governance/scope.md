@@ -135,6 +135,14 @@ Completed in `1.4.0`:
 2. `Ok(expr)` / `Err(expr)` Result construction (RFC 0019).
 3. The compiler lexes with the FUSE lexer (RFC 0018); list/map/field update performance and native GC.
 
+Completed after `1.4.0` (unreleased):
+
+1. `std:i18n` locales and typed message catalogs (RFC 0020): configured `Locale` values,
+   `Accept-Language` negotiation, the fixed cardinal plural table, and `i18n:` catalogs checked at
+   build time. In scope for server-rendered apps; out of scope are ICU
+   message syntax, locale-aware number/date formatting, runtime catalog loading, and
+   translation-management tooling.
+
 Next priorities (post-`1.4.0`):
 
 1. Broaden component/UI ergonomics while keeping the static boundary model strict.

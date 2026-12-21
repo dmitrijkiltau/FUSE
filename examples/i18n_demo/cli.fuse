@@ -1,0 +1,17 @@
+# i18n_demo: `std:i18n` outside a route handler (RFC 0020). Needs the [i18n] section of fuse.toml.
+
+import I18n from "std:i18n"
+
+fn label(header: String?) -> String:
+  return I18n.tag(I18n.negotiate(header))
+
+app "i18n_demo":
+  print("default ${I18n.tag(I18n.default())}")
+  print("negotiate ${label("de-CH, en;q=0.5")}")
+  print("negotiate ${label("en;q=0.2, es;q=0.9")}")
+  print("negotiate ${label("de;q=0")}")
+  print("negotiate ${label("fr, ja")}")
+  print("negotiate ${label(null)}")
+  print("parse ${I18n.tag(I18n.parse("DE-at") ?? I18n.default())}")
+  print("parse ${I18n.tag(I18n.parse("fr") ?? I18n.default())}")
+  print("locales ${list.len(I18n.locales())}")

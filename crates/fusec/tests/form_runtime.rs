@@ -18,12 +18,19 @@ fn run_form_example<F>(make_request: F) -> (u16, String)
 where
     F: FnOnce(u16) -> String,
 {
+    run_form_example_on("native", make_request)
+}
+
+fn run_form_example_on<F>(backend: &str, make_request: F) -> (u16, String)
+where
+    F: FnOnce(u16) -> String,
+{
     let port = find_free_port();
     let exe = env!("CARGO_BIN_EXE_fusec");
     let mut child = Command::new(exe)
         .arg("--run")
         .arg("--backend")
-        .arg("native")
+        .arg(backend)
         .arg(example_path("form_submit.fuse"))
         .env("APP_PORT", port.to_string())
         .env("FUSE_MAX_REQUESTS", "1")
@@ -91,6 +98,26 @@ fn form_submit_percent_encoded_value() {
 }
 
 // ── content-type mismatch → 400 form_content_type_mismatch ────────────────────
+
+/// Percent-encoded UTF-8 bytes must decode as UTF-8 (not one char per byte) on both backends.
+#[test]
+fn form_submit_utf8_percent_encoded_both_backends() {
+    if skip_if_loopback_unavailable("form_submit_utf8_percent_encoded_both_backends") {
+        return;
+    }
+    let payload = "title=J%C3%BCrgen+%E2%82%AC&done=true";
+    for backend in ["native", "ast"] {
+        let (status, body) = run_form_example_on(backend, |port| {
+            format!(
+                "POST /api/notes HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{}",
+                payload.len(),
+                payload
+            )
+        });
+        assert_eq!(status, 200, "{backend}");
+        assert_eq!(body, "\"Jürgen €\"", "{backend}");
+    }
+}
 
 #[test]
 fn form_wrong_content_type_json_rejected() {

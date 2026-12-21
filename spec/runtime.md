@@ -476,6 +476,8 @@ Validation errors are printed as JSON on stderr and usually exit with code 2.
 - route params use `{name: Type}` and must occupy the whole segment
 - params parse with env-like scalar/optional/refined rules
 - `body` introduces a JSON request body bound to `body` in the handler
+- JSON numbers without fraction or exponent decode as exact `Int` (64-bit), also beyond 2^53;
+  `Int` encodes back without rounding.
 - `form` introduces an `application/x-www-form-urlencoded` request body bound to `form` in the handler
 - `form` uses the same declared-`type` boundary validation path as `body`, but the inbound source is a
   URL-decoded form field map instead of JSON
@@ -526,9 +528,14 @@ Validation errors are printed as JSON on stderr and usually exit with code 2.
 - `FUSE_ASSET_MAP` provides logical-path -> public-URL mappings for `asset(path)`
 - `FUSE_VITE_PROXY_URL` enables fallback proxying of unknown routes to Vite dev server
 - `FUSE_SVG_DIR` overrides SVG base directory for `svg.inline`
-- `FUSE_STATIC_DIR` serves static files from the given directory at the service base path
+- `FUSE_STATIC_DIR` serves static files from the given directory at the service base path.
+  Any path segment starting with `.` (`/.env`, `/.git/config`) is never served and falls through
+  to routing (`404`), except `.well-known`
 - `FUSE_STATIC_INDEX` (default `index.html`) sets the fallback file served for directory requests
   when `FUSE_STATIC_DIR` is configured
+- static files are read as UTF-8 text: text formats are served (`html`, `css`, `js`, `mjs`,
+  `json`, `map`, `webmanifest`, `svg`, `xml` with their own `Content-Type`, anything else as
+  `text/plain`), binary files (images, fonts, `.wasm`) are not served
 - `FUSE_AOT_REQUEST_LOG_DEFAULT` (AOT release only) enables structured request logging default
   when `FUSE_REQUEST_LOG` is unset
 
@@ -637,10 +644,13 @@ See also: [Builtins and runtime subsystems](#builtins-and-runtime-subsystems), [
 - `http.get(url: String, headers?: Map<String, String>, timeout_ms?: Int) -> http.response!http.error`
 - `http.post(url: String, body: String, headers?: Map<String, String>, timeout_ms?: Int) -> http.response!http.error`
 - HTML tag builtins (`html`, `head`, `body`, `div`, `meta`, `button`, ...)
+- an `Html` route response whose root element is `<html>` is sent with `<!DOCTYPE html>` in front
+  (so browsers do not use quirks mode); other `Html` values (fragments) and `html.render(...)` are
+  unchanged
 - `html.text`, `html.raw`, `html.node`, `html.render`
 - `svg.inline(path: String) -> Html`
 - `json.encode(value) -> String` serializes a value to a JSON string
-- `json.decode(text: String) -> Value` parses a JSON string into a runtime value
+- `json.decode(text: String) -> Value` parses a JSON string into a runtime value; the result is untyped, so no type refinement is checked (use `body T` or another typed boundary to validate)
 - `time.now() -> Int` returns Unix epoch milliseconds
 - `time.sleep(ms: Int)` blocks the current execution for `ms` milliseconds
 - `time.format(epoch: Int, fmt: String) -> String` formats epoch milliseconds (UTC)
@@ -672,6 +682,55 @@ List cost notes (semantics are value semantics on both backends):
 - `fs.read(path: String) -> String!fs.error` reads a whole file as UTF-8
 - `fs.write(path: String, contents: String) -> Unit!fs.error` creates or truncates a file
 - `process.exit(code: Int)` ends the process with `code`
+
+Named arguments to builtins (RFC 0023):
+
+- a call to a builtin in the table below binds arguments like a call to a function written in FUSE:
+  positional arguments first, then `name = value` arguments by name, each parameter at most once,
+  every parameter without `?` given. The diagnostics are `FUSE_CALL_UNKNOWN_ARGUMENT`,
+  `FUSE_CALL_DUPLICATE_ARGUMENT`, `FUSE_CALL_POSITIONAL_AFTER_NAMED` and `FUSE_WRONG_ARITY`;
+  arguments are evaluated in the order written
+- skipping an optional parameter before a later one passes `null` for it, and every optional
+  parameter treats `null` as absent (`http.get(url, timeout_ms = 5000)` uses no headers)
+- the parameter names below are part of the language contract; renaming one is a breaking change
+  (`governance/VERSIONING_POLICY.md`)
+- builtins that are not in the table (`print`, `log`, `assert`, `serve`, `env*`, `asset`, `json.*`,
+  `db.*` and the query builder, `task.*`, `http.response`/`http.error` members, `Htmx.*`) take
+  positional arguments only; naming an argument is `FUSE_CALL_UNKNOWN_ARGUMENT`
+
+| Builtin | Parameters (`?` = optional) |
+|---|---|
+| `html.text` | `value` |
+| `html.raw` | `value` |
+| `html.node` | `name`, `attrs`, `children` |
+| `html.render` | `value` |
+| `svg.inline` | `path` |
+| `request.header` | `name` |
+| `request.cookie` | `name` |
+| `response.header` | `name`, `value` |
+| `response.cookie` | `name`, `value` |
+| `response.delete_cookie` | `name` |
+| `time.now` | (none) |
+| `time.sleep` | `ms` |
+| `time.format` | `epoch`, `fmt` |
+| `time.parse` | `text`, `fmt` |
+| `http.request` | `method`, `url`, `body?`, `headers?`, `timeout_ms?` |
+| `http.get` | `url`, `headers?`, `timeout_ms?` |
+| `http.post` | `url`, `body`, `headers?`, `timeout_ms?` |
+| `crypto.hash` | `algo`, `data` |
+| `crypto.hmac` | `algo`, `key`, `data` |
+| `crypto.random_bytes` | `n` |
+| `crypto.constant_time_eq` | `a`, `b` |
+| `text.len` | `s` |
+| `text.byte_len` | `s` |
+| `text.chars` | `s` |
+| `text.slice` | `s`, `start`, `count` |
+| `text.to_int` | `s` |
+| `text.to_float` | `s` |
+| `list.len` | `xs` |
+| `fs.read` | `path` |
+| `fs.write` | `path`, `contents` |
+| `process.exit` | `code` |
 
 Text notes:
 
@@ -752,6 +811,19 @@ Imported asset runtime values:
   additional runtime file read for imported assets
 - missing files, unreadable files, invalid UTF-8, and invalid JSON fail during load/check
 - relative, `root:`, and `dep:` resolution semantics match ordinary import resolution
+- `import Style from "./style.css"` (also `.js`, `.mjs`, `.svg`; RFC 0024) evaluates to an
+  immutable `Asset` struct with `String` fields `url`, `integrity` and `text`. `url` is
+  `/_assets/<stem>.<hash>.<ext>`, where `<hash>` is the first 10 hex digits of the SHA-256 of the
+  contents and `<stem>` is the file name with characters outside `[A-Za-z0-9._-]` replaced by `-`;
+  `integrity` is `sha384-` plus the base64 SHA-384 of the contents. The bytes are part of the
+  program (including AOT binaries); serving reads no file
+- every web asset imported anywhere in the loaded program is served by the HTTP runtime at its
+  `url` for `GET` and `HEAD`, before routes and before `FUSE_STATIC_DIR`, with
+  `Content-Type` `text/css; charset=utf-8`, `text/javascript; charset=utf-8` (`.js`, `.mjs`) or
+  `image/svg+xml`, and `Cache-Control: public, max-age=31536000, immutable`. Any other path under
+  `/_assets/` (including a stale hash) is `404`, and other methods under it are not served
+- FUSE does not parse, bundle or rewrite web assets: relative references inside a stylesheet or
+  script resolve against `/_assets/` and are not rewritten
 - asset imports are distinct from `asset(path)` public-URL lookup and `svg.inline(path)` HTML loading
 
 Compile-time sugar affecting HTML builtins:
@@ -853,6 +925,179 @@ Operational constraints:
 
 - these helpers are only valid in HTTP route-handler execution context
 - semantic analysis enforces this together with `requires network` via `FUSE_HTMX_WRONG_CONTEXT`
+
+### `std:i18n`
+
+`std:i18n` (RFC 0020) is a built-in stdlib import for locales: a closed set of configured
+languages, `Accept-Language` negotiation, and the cardinal plural rules that typed message catalogs
+will build on. It has no runtime mode and reads no files at run time.
+
+Configuration is the `[i18n]` section of `fuse.toml` (the nearest one above the entry file):
+
+```toml
+[i18n]
+default = "en"                      # must be one of `locales`
+locales = ["en", "de-AT", "de"]     # configured order matters for matching
+cookie = "lang"                     # optional; letters, digits, `_`, `-`
+```
+
+- Tags are `language` (2–3 ASCII letters) or `language-REGION` (REGION is 2 ASCII letters), in any
+  case; they are stored canonically (`de`, `de-AT`). Duplicates after canonicalization are errors.
+- Every language needs a plural rule (table below); otherwise `FUSE_I18N_LOCALE_UNSUPPORTED`.
+- The section is validated where `std:i18n` is imported. A missing section, a bad tag, an empty
+  list, a `default` outside `locales`, or a bad `cookie` is `FUSE_I18N_CONFIG` at that import.
+- The configuration is compiled into the program, so AOT binaries do not read `fuse.toml`.
+
+Import and API:
+
+```fuse
+import I18n from "std:i18n"
+```
+
+| Function | Signature | Notes |
+|---|---|---|
+| `I18n.default()` | `() -> Locale` | the configured default |
+| `I18n.parse(tag)` | `(tag: String) -> Locale?` | exact match against configured tags, case-insensitive; `null` if not configured |
+| `I18n.tag(l)` | `(l: Locale) -> String` | canonical tag, for `<html lang=...>` and cookies |
+| `I18n.negotiate(header)` | `(header: String?) -> Locale` | pure; see below |
+| `I18n.from_request()` | `() -> Locale` | route handlers only: cookie, then `Accept-Language`, then default |
+| `I18n.locales()` | `() -> List<Locale>` | configured order |
+
+`Locale` is exported by the module (`I18n.Locale`, or `import { Locale } from "std:i18n"`). It is
+a built-in opaque scalar (RFC 0022): a program cannot build one (`I18n.Locale(tag=...)` is an
+error), so every `Locale` is a configured one, and it is read only through `I18n.tag`. At run time
+it is a string holding a canonical configured tag, on every backend. On the wire it is a plain
+string: `"de"`, `"de-AT"`.
+
+Boundaries validate a `Locale` against the configured set, strictly (`DE` and `de-at` are
+rejected; leniency lives in `I18n.parse`). A value that is not configured, or not a string, is a
+validation failure for that field, in the usual shape and with the usual status. The message
+lists the configured tags (`value must be one of: en, de-AT, de`); the same message is used for any
+`regex(...)` refinement that is only a list of literal alternatives (`^(a|b)$`):
+
+| Entry point | Behavior |
+|---|---|
+| `body T` / `form T` field of type `Locale` or `Locale?` | validated; `null` / missing follows the field's optional and default rules; path `body.<field>` / `form.<field>` |
+| route parameter `{lang: Locale}` or `{lang: I18n.Locale}` | path segment validated like any other typed parameter (`400`, path `lang`); `I18n.Locale` is the only module-qualified route parameter type |
+| `json.encode` | a JSON string holding the tag |
+| config and environment values | not supported; they stay `String` |
+
+Untyped `json.decode(text)` does not validate typed values and is unchanged. OpenAPI documents a
+`Locale` as `type: string` with `enum` set to the configured tags in configured order. The
+configured set travels with the generated module, so AST, native and AOT validate against the same
+tags with no file access at run time.
+
+`I18n.negotiate(header)` (identical on every backend):
+
+1. `null`, empty, or whitespace-only gives the default.
+2. Split on `,`. An entry is `tag` followed by `;` parameters; `q=value` sets the weight (name
+   case-insensitive), other parameters are ignored. An empty tag or `*` is skipped.
+3. `q` defaults to `1`. It must be `0` or `1` optionally followed by `.` and one to three digits,
+   with a value in `0..=1`; anything else drops the entry. `q=0` also drops it ("not
+   acceptable", RFC 9110).
+4. Entries are ordered by `q` descending; equal `q` keeps header order.
+5. For each entry: a case-insensitive exact match of a configured tag; else the configured tag
+   equal to the entry's language subtag (`de-CH` gives `de`); else the first configured tag with
+   that language (`de` gives the first configured `de-*`). The first entry that matches wins.
+6. No match gives the default.
+
+`I18n.from_request()` reads the cookie named by `[i18n] cookie` (default `lang`) like
+`request.cookie`; a value that `I18n.parse` rejects is ignored. It then negotiates the
+`Accept-Language` header, then falls back to the default. It is only valid in route handlers;
+semantic analysis enforces this the way it does for `std:htmx`: the calling module must declare
+`requires network`, otherwise `FUSE_I18N_WRONG_CONTEXT`. All other functions are pure, need no
+capability, and are valid anywhere.
+
+`std:i18n` never sets cookies; persist a choice with `response.cookie("lang", I18n.tag(locale))`.
+
+Plural rules (CLDR 49, cardinal, integer operands; negative `n` uses `|n|`; regions inherit the
+language rule). Typed catalogs choose a form with this table:
+
+| Language | Categories | Rule |
+|---|---|---|
+| `en`, `de`, `nl` | `one`, `other` | `one` if `n = 1` |
+| `es`, `it` | `one`, `many`, `other` | `one` if `n = 1`; `many` if `n != 0` and `n % 1000000 = 0` |
+| `ja`, `ko`, `zh` | `other` | always `other` |
+
+Other languages (Slavic, Arabic, French, ...) are not supported yet; configuring one is
+`FUSE_I18N_LOCALE_UNSUPPORTED`.
+
+#### Typed message catalogs (`i18n:`)
+
+Catalogs (RFC 0020, stage 2) turn translations into ordinary typed functions. Declare them next to
+`[i18n]` in `fuse.toml`:
+
+```toml
+[i18n.catalogs]
+app = "i18n/app"      # a directory with one <locale>.json per configured locale
+```
+
+`i18n/app/en.json` (the default locale defines every signature) and `i18n/app/de.json`:
+
+```json
+{
+  "greeting": "Hello ${name}!",
+  "inbox": { "one": "${count} message", "other": "${count} messages" },
+  "save": "Save"
+}
+```
+
+```fuse
+import I18n from "std:i18n"
+import App from "i18n:app"
+
+fn header(l: I18n.Locale, user: String) -> String:
+  return App.greeting(l, user)
+
+fn inbox_label(l: I18n.Locale, n: Int) -> String:
+  return App.inbox(l, n)
+```
+
+- `import X from "i18n:<name>"` resolves `<name>` through `[i18n.catalogs]`; `i18n:` is a second
+  reserved import prefix next to `std:`. An unknown name is `FUSE_I18N_CATALOG_UNKNOWN`. The
+  directory is relative to `fuse.toml`; files are `<canonical tag>.json` (`de-AT.json`).
+- The module exports one function per top-level key of the default locale's file. Keys must be
+  identifiers and not keywords or the reserved names `i18n`, `I18n`, `locale`, `locale_tag`,
+  `category` (`FUSE_I18N_SYNTAX`); for example `delete` and `post` are keywords.
+- Parameters: first `locale: Locale`; then `count: Int` for a plural message; then the other
+  placeholders as `String`, sorted by name (bytewise). Parameter names are the placeholder names (and
+  `count`, `locale`), so calls may use named arguments (RFC 0021): `App.greeting(l, name = user)`.
+- A message is a string or a plural object. In a string `${ident}` is a placeholder, `$$` is a
+  literal `$`, and any other `$` is itself. An unterminated `${`, an invalid or reserved
+  placeholder name, or a value that is neither string nor object is `FUSE_I18N_SYNTAX`.
+- A plural object requires `other` and allows `zero | one | two | few | many | other`, each form a
+  string that may use `${count}`. The category comes from the plural table above applied to `count`
+  for the locale; a form the locale cannot produce is `FUSE_I18N_PLURAL_FORM`, as are a missing
+  `other`, an unknown category, a nested plural, and a message that is plural in one locale and
+  plain in another. A category the locale can produce but the file omits falls back to `other`.
+- The placeholders of a key (excluding the plural `count`) must be the same set in every locale; for
+  a plural the set is the union over its forms. Otherwise `FUSE_I18N_PLACEHOLDER_MISMATCH`.
+  A key in one locale only is `FUSE_I18N_KEY_MISSING`; a configured locale with no file is
+  `FUSE_I18N_CATALOG_MISSING`.
+- Substitution is literal: a placeholder value is never scanned again for `${...}` or `$$`. The
+  result is a plain `String`, escaped by HTML rendering like any other text.
+- Catalogs are read while loading and compiled into the program, so AOT binaries read no files. A
+  catalog problem is reported on the catalog file at the key; the importer then sees the default
+  locale's signatures, so it does not get follow-up errors. The CLI treats catalog files as inputs
+  of its check and IR caches.
+
+Diagnostics:
+
+| Code | Trigger |
+|---|---|
+| `FUSE_I18N_CONFIG` | missing or invalid `[i18n]` or `[i18n.catalogs]` entry (see above) |
+| `FUSE_I18N_LOCALE_UNSUPPORTED` | configured language has no plural rule |
+| `FUSE_I18N_WRONG_CONTEXT` | `I18n.from_request` in a module without `requires network` |
+| `FUSE_I18N_INTERNAL` | use of the internal `i18n.*` builtins outside `std:i18n` and catalog modules |
+| `FUSE_I18N_CATALOG_UNKNOWN` | `i18n:<name>` is not in `[i18n.catalogs]` |
+| `FUSE_I18N_CATALOG_MISSING` | no readable `<locale>.json` for a configured locale |
+| `FUSE_I18N_KEY_MISSING` | a key is in the default locale but not another, or the reverse |
+| `FUSE_I18N_PLACEHOLDER_MISMATCH` | placeholder sets differ between locales for a key |
+| `FUSE_I18N_PLURAL_FORM` | missing `other`, unknown or unproducible category, nested plural, plural/plain mismatch |
+| `FUSE_I18N_SYNTAX` | invalid JSON, bad key, malformed `${`, invalid placeholder, wrong value type |
+
+The `i18n.parse` / `i18n.negotiate` / `i18n.plural` builtins that implement the modules are
+internal, not part of the language surface.
 
 ### Database (SQLite only)
 

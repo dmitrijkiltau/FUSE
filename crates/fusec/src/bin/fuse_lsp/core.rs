@@ -151,7 +151,11 @@ pub(crate) fn capabilities_result() -> JsonValue {
     completion_provider.insert("resolveProvider".to_string(), JsonValue::Bool(false));
     completion_provider.insert(
         "triggerCharacters".to_string(),
-        JsonValue::Array(vec![JsonValue::String(".".to_string())]),
+        // `/` continues an import path (`import X from "./sub/`).
+        JsonValue::Array(vec![
+            JsonValue::String(".".to_string()),
+            JsonValue::String("/".to_string()),
+        ]),
     );
     caps.insert(
         "completionProvider".to_string(),

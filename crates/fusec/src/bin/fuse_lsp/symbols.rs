@@ -8,11 +8,34 @@ use fusec::ast::{
 use fusec::loader::{ImportPathKind, classify_import_path};
 use fusec::span::Span;
 
+#[derive(Default)]
 pub(crate) struct Index {
     pub(crate) defs: Vec<SymbolDef>,
     pub(crate) refs: Vec<SymbolRef>,
     pub(crate) calls: Vec<CallRef>,
     pub(crate) qualified_calls: Vec<QualifiedCallRef>,
+    /// `name = value` arguments of calls (RFC 0021), for renaming parameters.
+    pub(crate) named_args: Vec<NamedArgSite>,
+    /// Each function or method parameter, with the function that declares it.
+    pub(crate) param_owners: Vec<ParamOwnerSite>,
+}
+
+/// A parameter (local def id) and the name of the function or method that declares it.
+pub(crate) struct ParamOwnerSite {
+    pub(crate) param: usize,
+    pub(crate) fn_span: Span,
+    pub(crate) fn_name: String,
+    pub(crate) method: bool,
+}
+
+/// A named argument at a call site: where its name is written and where the callee's name is.
+pub(crate) struct NamedArgSite {
+    pub(crate) callee: Span,
+    pub(crate) callee_name: String,
+    /// The callee is written `base.name`, as for a method.
+    pub(crate) member: bool,
+    pub(crate) name: String,
+    pub(crate) span: Span,
 }
 
 impl Index {
@@ -572,6 +595,9 @@ pub(crate) struct IndexBuilder<'a> {
     refs: Vec<SymbolRef>,
     calls: Vec<CallRef>,
     qualified_calls: Vec<QualifiedCallRef>,
+    named_args: Vec<NamedArgSite>,
+    param_owners: Vec<ParamOwnerSite>,
+    in_impl: bool,
     scopes: Vec<HashMap<String, usize>>,
     globals: HashMap<String, usize>,
     app_defs: HashMap<String, usize>,
@@ -594,6 +620,9 @@ impl<'a> IndexBuilder<'a> {
             refs: Vec::new(),
             calls: Vec::new(),
             qualified_calls: Vec::new(),
+            named_args: Vec::new(),
+            param_owners: Vec::new(),
+            in_impl: false,
             scopes: Vec::new(),
             globals: HashMap::new(),
             app_defs: HashMap::new(),
@@ -614,6 +643,8 @@ impl<'a> IndexBuilder<'a> {
             refs: self.refs,
             calls: self.calls,
             qualified_calls: self.qualified_calls,
+            named_args: self.named_args,
+            param_owners: self.param_owners,
         }
     }
 
@@ -939,7 +970,9 @@ impl<'a> IndexBuilder<'a> {
         for method in &decl.methods {
             let prev = self.current_callable;
             self.current_callable = None;
+            self.in_impl = true;
             self.visit_fn_decl(method);
+            self.in_impl = false;
             self.current_callable = prev;
         }
     }
@@ -973,6 +1006,12 @@ impl<'a> IndexBuilder<'a> {
                 container.clone(),
             );
             self.insert_local(&param.name.name, def_id);
+            self.param_owners.push(ParamOwnerSite {
+                param: def_id,
+                fn_span: decl.name.span,
+                fn_name: decl.name.name.clone(),
+                method: self.in_impl,
+            });
             self.visit_type_ref(&param.ty);
             if let Some(expr) = &param.default {
                 self.visit_expr(expr);
@@ -1183,11 +1222,26 @@ impl<'a> IndexBuilder<'a> {
             } => {
                 self.record_call(callee);
                 self.visit_expr(callee);
+                let callee_name = match &callee.kind {
+                    ExprKind::Ident(ident) => Some((ident.span, ident.name.clone(), false)),
+                    ExprKind::Member { name, .. } | ExprKind::OptionalMember { name, .. } => {
+                        Some((name.span, name.name.clone(), true))
+                    }
+                    _ => None,
+                };
                 for arg in args {
-                    if let Some(name) = &arg.name {
-                        if let Some(def_id) = self.resolve_value(&name.name) {
-                            self.add_ref(name.span, def_id);
-                        }
+                    // The name of a named argument belongs to the callee's parameter, not to
+                    // a variable that happens to be called the same.
+                    if let (Some(name), Some((callee, callee_name, member))) =
+                        (&arg.name, &callee_name)
+                    {
+                        self.named_args.push(NamedArgSite {
+                            callee: *callee,
+                            callee_name: callee_name.clone(),
+                            member: *member,
+                            name: name.name.clone(),
+                            span: name.span,
+                        });
                     }
                     self.visit_expr(&arg.value);
                 }

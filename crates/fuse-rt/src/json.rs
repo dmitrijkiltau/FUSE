@@ -5,9 +5,25 @@ pub enum JsonValue {
     Null,
     Bool(bool),
     Number(f64),
+    /// An integer that `f64` cannot represent exactly (|n| > 2^53). The parser and
+    /// [`JsonValue::from_i64`] only produce this variant for such values, so every other
+    /// integer stays `Number`.
+    Int(i64),
     String(String),
     Array(Vec<JsonValue>),
     Object(BTreeMap<String, JsonValue>),
+}
+
+impl JsonValue {
+    /// Wrap an integer without losing precision: `Number` when `f64` holds it exactly.
+    pub fn from_i64(v: i64) -> JsonValue {
+        let f = v as f64;
+        if f as i64 == v && f != 9_223_372_036_854_775_808.0 {
+            JsonValue::Number(f)
+        } else {
+            JsonValue::Int(v)
+        }
+    }
 }
 
 pub fn encode(value: &JsonValue) -> String {
@@ -20,6 +36,7 @@ fn encode_value(value: &JsonValue, out: &mut String) {
     match value {
         JsonValue::Null => out.push_str("null"),
         JsonValue::Bool(v) => out.push_str(if *v { "true" } else { "false" }),
+        JsonValue::Int(v) => encode_i64(*v, out),
         JsonValue::Number(v) => {
             if v.is_finite() {
                 // Fast path: if the value is a whole number within i64 range,
@@ -216,6 +233,11 @@ impl<'a> Parser<'a> {
         }
         let slice = std::str::from_utf8(&self.bytes[start..self.pos])
             .map_err(|_| "invalid number".to_string())?;
+        if !slice.contains(['.', 'e', 'E']) {
+            if let Ok(int) = slice.parse::<i64>() {
+                return Ok(JsonValue::from_i64(int));
+            }
+        }
         let value = slice
             .parse::<f64>()
             .map_err(|_| "invalid number".to_string())?;
@@ -226,33 +248,48 @@ impl<'a> Parser<'a> {
         if self.bump() != Some(b'"') {
             return Err("expected string".to_string());
         }
-        let mut out = String::new();
+        // Collect bytes: the input is valid UTF-8, so multi-byte characters pass through intact.
+        let mut out: Vec<u8> = Vec::new();
         while let Some(ch) = self.bump() {
             match ch {
-                b'"' => return Ok(out),
+                b'"' => {
+                    return String::from_utf8(out).map_err(|_| "invalid utf-8".to_string());
+                }
                 b'\\' => {
                     let esc = self.bump().ok_or_else(|| "invalid escape".to_string())?;
-                    match esc {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'b' => out.push('\u{08}'),
-                        b'f' => out.push('\u{0C}'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
+                    let decoded = match esc {
+                        b'"' => '"',
+                        b'\\' => '\\',
+                        b'/' => '/',
+                        b'b' => '\u{08}',
+                        b'f' => '\u{0C}',
+                        b'n' => '\n',
+                        b'r' => '\r',
+                        b't' => '\t',
                         b'u' => {
                             let code = self.parse_hex4()?;
-                            if let Some(ch) = std::char::from_u32(code) {
-                                out.push(ch);
+                            let code = if (0xD800..0xDC00).contains(&code) {
+                                // High surrogate: the escape of the low surrogate must follow.
+                                if self.bump() != Some(b'\\') || self.bump() != Some(b'u') {
+                                    return Err("invalid unicode escape".to_string());
+                                }
+                                let low = self.parse_hex4()?;
+                                if !(0xDC00..0xE000).contains(&low) {
+                                    return Err("invalid unicode escape".to_string());
+                                }
+                                0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
                             } else {
-                                return Err("invalid unicode escape".to_string());
-                            }
+                                code
+                            };
+                            std::char::from_u32(code)
+                                .ok_or_else(|| "invalid unicode escape".to_string())?
                         }
                         _ => return Err("invalid escape".to_string()),
-                    }
+                    };
+                    let mut buf = [0u8; 4];
+                    out.extend_from_slice(decoded.encode_utf8(&mut buf).as_bytes());
                 }
-                _ => out.push(ch as char),
+                _ => out.push(ch),
             }
         }
         Err("unterminated string".to_string())
@@ -378,4 +415,69 @@ fn encode_i64(mut value: i64, out: &mut String) {
     }
     // SAFETY: buf contains only ASCII digits and an optional '-'.
     out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[end..]) });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn string(input: &str) -> String {
+        match decode(input) {
+            Ok(JsonValue::String(s)) => s,
+            other => panic!("{input}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn integers_beyond_2_pow_53_keep_precision() {
+        assert_eq!(
+            decode("9007199254740993"),
+            Ok(JsonValue::Int(9_007_199_254_740_993))
+        );
+        assert_eq!(
+            decode("9007199254740992"),
+            Ok(JsonValue::Number(9007199254740992.0))
+        );
+        assert_eq!(
+            encode(&decode("-9223372036854775808").unwrap()),
+            "-9223372036854775808"
+        );
+        assert_eq!(decode("1e3"), Ok(JsonValue::Number(1000.0)));
+        assert_eq!(
+            encode(&JsonValue::from_i64(i64::MAX)),
+            "9223372036854775807"
+        );
+        assert_eq!(
+            encode(&JsonValue::from_i64(9_007_199_254_740_993)),
+            "9007199254740993"
+        );
+        assert_eq!(encode(&JsonValue::from_i64(42)), "42");
+    }
+
+    #[test]
+    fn strings_keep_multibyte_characters() {
+        assert_eq!(string("\"é€😀さん\""), "é€😀さん");
+        assert_eq!(string("\"a\\u00e9b\""), "aéb");
+        assert_eq!(string("\"\\u3055\\u3093\""), "さん");
+        assert_eq!(string("\"x\\n\\\"é\\\\\""), "x\n\"é\\");
+        let round_trip = encode(&JsonValue::String("Größe 😀".to_string()));
+        assert_eq!(string(&round_trip), "Größe 😀");
+    }
+
+    #[test]
+    fn surrogate_pairs_decode_and_lone_surrogates_fail() {
+        assert_eq!(string("\"\\ud83d\\ude00\""), "😀");
+        assert!(decode("\"\\ud83d\"").is_err());
+        assert!(decode("\"\\ud83dx\"").is_err());
+        assert!(decode("\"\\ud83d\\u0041\"").is_err());
+        assert!(decode("\"\\ude00\"").is_err());
+    }
+
+    #[test]
+    fn object_keys_keep_multibyte_characters() {
+        let JsonValue::Object(map) = decode("{\"größe\": \"ü\"}").unwrap() else {
+            panic!("object");
+        };
+        assert_eq!(map["größe"], JsonValue::String("ü".to_string()));
+    }
 }

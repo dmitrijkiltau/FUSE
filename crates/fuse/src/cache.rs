@@ -147,7 +147,17 @@ pub(crate) fn build_ir_meta(
             hash: file_hash_hex(&unit.path)?,
         });
     }
+    // `i18n:` catalog files are inputs of generated modules (RFC 0020).
+    for path in &registry.i18n_inputs {
+        if let Some(hash) = optional_file_hash_hex(path)? {
+            files.push(super::IrFileMeta {
+                path: path.to_string_lossy().to_string(),
+                hash,
+            });
+        }
+    }
     files.sort_by(|a, b| a.path.cmp(&b.path));
+    files.dedup_by(|a, b| a.path == b.path);
     let manifest_hash = manifest_dir
         .map(|dir| dir.join("fuse.toml"))
         .and_then(|path| optional_file_hash_hex(&path).transpose())
@@ -345,6 +355,25 @@ pub(crate) fn changed_modules_since_meta(
         if current.is_none() || cached.is_none() || current != cached {
             changed.insert(*id);
         }
+    }
+
+    // A changed catalog changes the generated module that importers are checked against.
+    let module_paths: HashSet<String> = registry
+        .modules
+        .values()
+        .map(|unit| unit.path.to_string_lossy().to_string())
+        .collect();
+    let catalog_changed = registry.i18n_inputs.iter().any(|path| {
+        let path = path.to_string_lossy();
+        !module_paths.contains(path.as_ref())
+            && current_hashes.get(path.as_ref()) != cached_hashes.get(path.as_ref())
+    });
+    if catalog_changed {
+        return registry
+            .modules
+            .iter()
+            .filter_map(|(id, unit)| (!is_virtual_module_path(&unit.path)).then_some(*id))
+            .collect();
     }
 
     if changed.is_empty() && current_hashes.len() != cached_hashes.len() {

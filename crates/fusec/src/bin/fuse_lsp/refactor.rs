@@ -13,8 +13,9 @@ use fusec::span::Span;
 use super::super::{
     LspState, SymbolKind, WorkspaceDef, WorkspaceIndex, build_workspace_index_cached,
     extract_position, extract_text_doc_uri, is_exported_def_kind, is_keyword_or_literal,
-    is_renamable_symbol_kind, is_valid_ident, line_col_to_offset, line_offsets, lsp_range_to_span,
-    offset_to_line_col, range_json, span_contains, span_range_json, symbol_info_json, uri_to_path,
+    is_renamable_symbol_kind, is_valid_ident, is_virtual_uri, line_col_to_offset, line_offsets,
+    lsp_range_to_span, offset_to_line_col, range_json, span_contains, span_range_json,
+    symbol_info_json, uri_to_path,
 };
 use super::interface_support::{
     ResolvedInterfaceDecl, collect_workspace_impl_pairs, render_impl_skeleton,
@@ -166,7 +167,9 @@ pub(crate) fn handle_workspace_symbol(
     };
     let mut candidates = Vec::new();
     for def in &index.defs {
-        if matches!(def.def.kind, SymbolKind::Param | SymbolKind::Variable) {
+        if matches!(def.def.kind, SymbolKind::Param | SymbolKind::Variable)
+            || is_virtual_uri(&def.uri)
+        {
             continue;
         }
         if let Some(filter) = kind_filter {
@@ -373,7 +376,10 @@ pub(crate) fn handle_rename(state: &mut LspState, obj: &BTreeMap<String, JsonVal
     let Some(def) = index.definition_at(&uri, line, character) else {
         return JsonValue::Null;
     };
-    if !is_renamable_symbol_kind(def.def.kind) {
+    // A catalog key lives in one JSON file per locale; renaming it in one would break the others.
+    if !is_renamable_symbol_kind(def.def.kind)
+        || (def.uri.ends_with(".json") || is_virtual_uri(&def.uri))
+    {
         return JsonValue::Null;
     }
     let edits = index.rename_edits(def.id, &new_name);
@@ -403,7 +409,9 @@ pub(crate) fn handle_prepare_rename(
     let Some(def) = index.definition_at(&uri, line, character) else {
         return JsonValue::Null;
     };
-    if !is_renamable_symbol_kind(def.def.kind) {
+    if !is_renamable_symbol_kind(def.def.kind)
+        || (def.uri.ends_with(".json") || is_virtual_uri(&def.uri))
+    {
         return JsonValue::Null;
     }
     let Some(text) = index.file_text(&uri) else {
@@ -1802,7 +1810,7 @@ fn path_display_for_uri(uri: &str) -> String {
 fn import_candidates_for_symbol(index: &WorkspaceIndex, uri: &str, symbol: &str) -> Vec<String> {
     let mut out = Vec::new();
     for def in &index.defs {
-        if def.uri == uri {
+        if def.uri == uri || is_virtual_uri(&def.uri) {
             continue;
         }
         if def.def.name != symbol {

@@ -14,6 +14,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::i18n::RawI18nConfig;
+
 /// Parsed contents of a single `fuse.toml` manifest.
 #[derive(Debug, Clone, Default)]
 pub struct Manifest {
@@ -24,6 +26,8 @@ pub struct Manifest {
     pub entry: Option<PathBuf>,
     /// Dependency name → resolved absolute (or canonicalized) root path.
     pub deps: HashMap<String, PathBuf>,
+    /// Raw `[i18n]` section (RFC 0020); validated when `std:i18n` is imported.
+    pub i18n: Option<RawI18nConfig>,
 }
 
 /// Parse the `fuse.toml` manifest located in `manifest_dir`.
@@ -37,7 +41,10 @@ pub fn parse_manifest(manifest_dir: &Path) -> Option<Manifest> {
 
 /// Parse manifest content from a string (useful for testing).
 pub fn parse_manifest_contents(manifest_dir: &Path, contents: &str) -> Manifest {
-    let mut manifest = Manifest::default();
+    let mut manifest = Manifest {
+        i18n: parse_i18n_section(contents),
+        ..Manifest::default()
+    };
     let mut in_package = false;
     let mut in_dependencies = false;
     let mut current_dep_table: Option<String> = None;
@@ -290,6 +297,40 @@ fn resolve_dep_path(manifest_dir: &Path, raw: &str) -> PathBuf {
 
 pub(crate) fn canonicalize_or_keep(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The `[i18n]` table, read with a real TOML parser because its values include arrays. A file the
+/// parser rejects, or a missing table, gives `None`; wrong value types are left unset so
+/// validation reports them as missing.
+fn parse_i18n_section(contents: &str) -> Option<RawI18nConfig> {
+    let value: toml::Value = toml::from_str(contents).ok()?;
+    let table = value.get("i18n")?.as_table()?;
+    let string = |key: &str| table.get(key).and_then(|v| v.as_str()).map(str::to_string);
+    let locales = table
+        .get("locales")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| item.as_str().unwrap_or("").to_string())
+                .collect()
+        });
+    let catalogs = table
+        .get("catalogs")
+        .and_then(|v| v.as_table())
+        .map(|catalogs| {
+            catalogs
+                .iter()
+                .map(|(name, dir)| (name.clone(), dir.as_str().unwrap_or("").to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(RawI18nConfig {
+        default: string("default"),
+        locales,
+        cookie: string("cookie"),
+        catalogs,
+    })
 }
 
 fn split_toml_assignment(line: &str) -> Option<(&str, &str)> {

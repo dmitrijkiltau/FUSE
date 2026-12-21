@@ -2,6 +2,119 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- Language server: go-to-definition on `std:i18n` / `std:htmx` members and on their import path now
+  opens the generated module source, written to `.fuse-cache/std/`; before, it returned nothing.
+- `fusec --check` no longer answers `ok (cached, no changes)` from a cache written by a different
+  compiler build; the cache header now records the version and the executable's size and mtime.
+- Using a function or builtin as a value (`let g = add`, `let f = text.slice`) passed the checker and
+  ran on the AST backend, but failed on the native backend with `unknown identifier`. It is now a
+  check error on both, `FUSE_FUNCTION_AS_VALUE`; functions can only be called.
+- `html()` responses: a route that returns a document (`<html>` root) now sends
+  `<!DOCTYPE html>`, so pages no longer render in quirks mode. Fragments are unchanged.
+- `[assets] hash = true` copies the CSS to its hashed name instead of renaming it, so the source
+  file stays and a second `fuse build` no longer fails with `assets.css path does not exist`.
+- Static files: `.svg`, `.mjs`, `.map`, `.webmanifest` and `.xml` get their own content types
+  instead of `text/plain`. (Binary files are still not served: responses are built as strings.)
+- `/_assets/...` is reserved only when the program imports a web asset; before, any request under
+  it answered `404` even when a route served it.
+- `fuse dev` now reloads when an imported asset (`.md`, `.json`, `.css`, `.js`, `.mjs`, `.svg`)
+  changes; before, only module files and `[assets] css` were watched.
+- Static files: path segments starting with `.` (`/.env`, `.git/...`) are no longer served from
+  `FUSE_STATIC_DIR` (`.well-known` stays). `examples/reference-service` now serves only
+  `public/` instead of the whole package directory.
+- `form T`: percent-encoded UTF-8 (`J%C3%BCrgen`) decodes as UTF-8 instead of one char per byte
+  (native). The AST interpreter now binds `form T` routes (it answered `500` before).
+- HTTP client: `Transfer-Encoding: chunked` responses are decoded (and no longer wait for the
+  connection to close); the `transfer-encoding` header is dropped and `content-length` set.
+- JSON: integers above 2^53 (`9007199254740993`) keep their value through `json.decode`,
+  `json.encode` and `body T` instead of rounding to a float.
+
+### Changed
+
+- `std:i18n` (RFC 0022): `Locale` is a built-in scalar like `Id` and `Email`, not a record. On the
+  wire it is a plain string (`"de"`, not `{"tag": "de"}`), and `body`, `form` and route parameters
+  validate it against the configured `[i18n] locales`, strictly and with a `400` otherwise.
+  `{lang: Locale}` and `{lang: I18n.Locale}` are valid route parameters, a rejected value reports
+  `value must be one of: en, de` (also for any `regex("^(a|b)$")` refinement), and OpenAPI documents the tags as
+  an `enum`. **Breaking against 1.5.0 development:** `l.tag` and `Locale(tag = ...)` no longer
+  compile (use `I18n.tag(l)`), and `"${l}"` is an error. `FUSE_I18N_LOCALE_LITERAL` is retired:
+  building a `Locale` is now an ordinary error.
+
+### Added
+
+- Named arguments for builtins (RFC 0023): `text.slice("hello", count = 2, start = 1)`,
+  `time.format(epoch = 0, fmt = "%Y")`, `http.get(url, timeout_ms = 5000)`. Calls bind like calls to
+  functions written in FUSE, with the same diagnostics, and a call with names only reaches the
+  checker as a call. Skipping an optional parameter before a later one passes `null` for it, and
+  the HTTP client treats `null` as absent. The parameter names are listed in `spec/runtime.md`
+  (`builtin_sigs.rs` is the one table the checker, both backends and the language server read) and
+  are part of the language contract. `svg.inline`'s parameter is `path` (the checker had `name`).
+  `print`, `log`, `assert`, `serve`, `env*`, `json.*`, `db.*`, `task.*` stay positional. In the
+  editor, signature help follows the name under the cursor and completion offers `timeout_ms = `.
+
+- Web asset imports (RFC 0024): `import Style from "./style.css"` (also `.js`, `.mjs`, `.svg`)
+  binds an `Asset` with `url`, `integrity` (`sha384-...`) and `text`. A missing file is a compile
+  error. The bytes are compiled into the program, including AOT binaries, and the runtime serves
+  them at `/_assets/<stem>.<hash>.<ext>` (`GET` and `HEAD`, `Cache-Control: immutable`) on both
+  backends. `html.raw(Logo.text)` inlines an SVG. Editors: hover on a web asset import shows its
+  URL, integrity digest and size; `Name.` completes `url`, `integrity` and `text`; the language
+  server now completes relative paths in `import X from "./..."` (module files, directories, and
+  `.md`/`.json`/`.css`/`.js`/`.mjs`/`.svg` files; `/` is now a completion trigger character).
+
+- `std:i18n` (RFC 0020, stage 1): `import I18n from "std:i18n"` gives `Locale`, `I18n.default`,
+  `I18n.locales`, `I18n.parse`, `I18n.tag`, `I18n.negotiate` (`Accept-Language` with q-values and
+  language-subtag fallback) and `I18n.from_request` (cookie, then header, then default). The
+  languages come from the new `[i18n]` section of `fuse.toml` and are compiled into the program, so
+  AOT binaries need no files. A `Locale` cannot be built by hand. Only `from_request` needs
+  `requires network`. Diagnostics: `FUSE_I18N_CONFIG`, `FUSE_I18N_LOCALE_UNSUPPORTED`,
+  `FUSE_I18N_WRONG_CONTEXT`, `FUSE_I18N_INTERNAL`. The cardinal plural
+  table (CLDR 49: `en`, `de`, `nl`, `es`, `it`, `ja`, `ko`, `zh`) is in place for typed catalogs
+  (see below). `fusec` now depends on `toml` to read `[i18n]`.
+- Typed message catalogs (RFC 0020, stage 2): `[i18n.catalogs]` in `fuse.toml` and
+  `import T from "i18n:ui"` give one typed function per message key, from `<locale>.json` files.
+  The default locale defines the signature; a missing key, a missing locale file, a placeholder
+  mismatch, or a bad plural form is a check error that points at the catalog key
+  (`FUSE_I18N_CATALOG_UNKNOWN`, `_CATALOG_MISSING`, `_KEY_MISSING`, `_PLACEHOLDER_MISMATCH`,
+  `_PLURAL_FORM`, `_SYNTAX`). Plurals use the CLDR table; substitution is literal; catalogs are
+  compiled into the program (AOT reads no files). Parameters are positional (locale, `count`, then
+  the other placeholders sorted by name). `fuse` caches treat catalog files as inputs, and the
+  language server completes `T.` members, shows a message's signature and every locale's text
+  on hover, and jumps from a call to its key in the default-locale JSON file.
+  `examples/notes-htmx/` is now English and German with a language switch.
+
+- Named arguments on function calls (RFC 0021): `add(1, b = 5)`, `rect(h = 5, w = 6)`,
+  `Lib.rect(w = 4)`, `p.scale(k = 2)`. Positional arguments come first; named ones fill the rest
+  in any order and defaults can be skipped. New diagnostics `FUSE_CALL_UNKNOWN_ARGUMENT`,
+  `FUSE_CALL_DUPLICATE_ARGUMENT`, `FUSE_CALL_POSITIONAL_AFTER_NAMED`; missing or extra arguments
+  are `FUSE_WRONG_ARITY`. Catalog functions take placeholders by name. Builtins stay positional.
+  In the editor, signature help follows the argument name, completion offers `name = ` for the
+  parameters not yet given, and renaming a parameter renames the names at call sites.
+- Hover on `std:i18n` and `std:htmx` members shows their signature and a short description.
+
+### Changed
+
+- `T(1, x = 2)` (a positional argument mixed with names on a type) is now an error instead of
+  silently dropping the positional argument.
+
+### Fixed
+
+- A named argument to a builtin with a declared signature (`text.slice("hello", count = 2, start = 1)`)
+  passed `fusec --check`, then failed at run time on the AST backend and was bound by position on
+  native (`l` instead of `el`). Such builtins now bind names on both backends (see Added, RFC
+  0023); builtins without a parameter list still report `FUSE_CALL_UNKNOWN_ARGUMENT`.
+- `db.exec`, `db.query` and `db.one` silently dropped a named argument (`db.exec(sql, params = [])`);
+  it is now `FUSE_CALL_UNKNOWN_ARGUMENT`.
+- Renaming a variable in the editor also renamed a named argument of the same name
+  (`rect(width = width)`).
+- JSON decoding (`json.decode`, JSON asset imports, request bodies) turned every non-ASCII byte of a
+  string into a Latin-1 character (`"さん"` became `"ã\u0081\u0095ã\u0082\u0093"`), and rejected `\u`
+  escapes of characters outside the BMP written as surrogate pairs. Strings now decode as UTF-8 and
+  surrogate pairs combine.
+
 ## [1.4.0] - 2026-12-20
 
 ### Added

@@ -47,6 +47,7 @@ fn canonicalizer_for(program: &Program, components: ComponentParams) -> Canonica
         config_names,
         component_params: components,
         import_item_names: HashSet::new(),
+        import_fn_names: HashSet::new(),
     }
 }
 
@@ -57,6 +58,22 @@ pub fn canonicalize_registry(registry: &mut ModuleRegistry) {
         .modules
         .iter()
         .map(|(id, unit)| (*id, component_params(&unit.program)))
+        .collect();
+    let exported_fns: HashMap<_, HashSet<String>> = registry
+        .modules
+        .iter()
+        .map(|(id, unit)| {
+            let fns = unit
+                .program
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Fn(decl) => Some(decl.name.name.clone()),
+                    _ => None,
+                })
+                .collect();
+            (*id, fns)
+        })
         .collect();
     for id in ids {
         let Some(unit) = registry.modules.get_mut(&id) else {
@@ -74,6 +91,21 @@ pub fn canonicalize_registry(registry: &mut ModuleRegistry) {
             }
         }
         let mut canonicalizer = canonicalizer_for(&unit.program, components);
+        for (name, link) in &unit.import_items {
+            if exported_fns
+                .get(&link.id)
+                .is_some_and(|fns| fns.contains(name))
+            {
+                canonicalizer.import_fn_names.insert(name.clone());
+            }
+        }
+        for (alias, link) in &unit.modules.modules {
+            for name in exported_fns.get(&link.id).into_iter().flatten() {
+                canonicalizer
+                    .import_fn_names
+                    .insert(format!("{alias}.{name}"));
+            }
+        }
         canonicalizer
             .import_item_names
             .extend(unit.import_items.keys().cloned());
@@ -94,6 +126,8 @@ struct Canonicalizer {
     config_names: HashSet<String>,
     component_params: ComponentParams,
     import_item_names: HashSet<String>,
+    /// Imported functions, by the name they are called by (`name` or `alias.name`).
+    import_fn_names: HashSet<String>,
 }
 
 impl Canonicalizer {
@@ -300,7 +334,9 @@ impl Canonicalizer {
 
     fn canonicalize_expr(&mut self, expr: &mut Expr, scope: &mut ScopeStack) {
         if let ExprKind::StructLit { name, fields } = &expr.kind {
-            if self.component_params.contains_key(&name.name) {
+            if self.component_params.contains_key(&name.name)
+                || self.names_function_call(&name.name, scope)
+            {
                 expr.kind = component_call_from_struct_lit(name, fields);
             }
         }
@@ -425,6 +461,29 @@ impl Canonicalizer {
                 self.canonicalize_expr(expr, scope);
             }
         }
+    }
+
+    /// The parser reads `name(a = 1)` as a struct literal. It is a call when `name` is a
+    /// function, or a member of a local value (a method call).
+    fn names_function_call(&self, name: &str, scope: &ScopeStack) -> bool {
+        if scope.contains(name) {
+            return false;
+        }
+        if self.fn_names.contains(name) || self.import_fn_names.contains(name) {
+            return true;
+        }
+        let Some((root, _)) = name.split_once('.') else {
+            return false;
+        };
+        if scope.contains(root) {
+            return true;
+        }
+        // `time.format(epoch = 0, fmt = "%Y")` names a builtin, not a type (RFC 0023), unless the
+        // program declares something called `time`.
+        crate::builtin_sigs::builtin_params(name).is_some()
+            && !self.fn_names.contains(root)
+            && !self.config_names.contains(root)
+            && !self.import_item_names.contains(root)
     }
 
     fn should_use_html_tag_builtin(&self, name: &str, scope: &ScopeStack) -> bool {

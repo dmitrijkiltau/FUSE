@@ -256,7 +256,22 @@ PatternField   := Ident "=" Pattern
 
 Notes:
 
-- `StructLit` is chosen when an identifier call contains named arguments.
+- `StructLit` is chosen when an identifier (or dotted-path) call has only named arguments and the
+  name is not a function. Canonicalization turns it into a call when the name is a function
+  declared in the module, imported by name, reached through a module alias, or a member of a local
+  value (a method call). A call with any positional argument is always a call.
+- Named arguments on function calls (RFC 0021): positional arguments fill parameters in order,
+  then each named argument fills the parameter of that name. A positional argument after a named
+  one is `FUSE_CALL_POSITIONAL_AFTER_NAMED`; an unknown name (or any name on an unlisted builtin) is
+  `FUSE_CALL_UNKNOWN_ARGUMENT`; a parameter filled twice is `FUSE_CALL_DUPLICATE_ARGUMENT`; too
+  many arguments or an unfilled parameter without a default is `FUSE_WRONG_ARITY`. Each argument is
+  checked against the parameter it fills, and generic inference pairs types the same way.
+  Arguments are evaluated once, in source order, then bound; omitted defaults are evaluated after,
+  in parameter order. Enum constructors and `Ok`/`Err` take no named arguments. Builtins take
+  them only when listed with parameter names in `spec/runtime.md` (RFC 0023); the others
+  (`print`, `log`, `db.*`, ...) are positional only, and a name there is `FUSE_CALL_UNKNOWN_ARGUMENT`.
+  A call to a listed builtin with names only (`time.format(epoch = 0, fmt = "%Y")`) is
+  canonicalized to a call like any function call.
 - `spawn` is an expression whose block provides its own newline.
 - `HtmlBlockSuffix` is enabled only in statement value positions (`let`/`var` RHS, `return` expr,
   assignment RHS, expression statements). It is parsed only for call expressions and lowered to a call
@@ -437,6 +452,12 @@ See also: [Grammar (EBNF approximation)](#grammar-ebnf-approximation), [Type sys
 
 - `Int`, `Float`, `Bool`, `String`, `Bytes`, `Html`
 - `Id`, `Email`
+- `Locale`: exported by `std:i18n` only (RFC 0022). A nominal scalar whose values are the
+  configured `[i18n] locales`; `String` and `Locale` do not unify. It has no literal and no
+  constructor (`Locale(...)` is an error), no fields (`l.tag` is an error), and cannot be
+  interpolated (`"${l}"` is an error; use `I18n.tag(l)`). `==` and `!=` compare two `Locale`s.
+  `Locale?`, `List<Locale>` and `Map<String, Locale>` work like any element type. As a route
+  parameter it is written by its imported name: `{lang: Locale}`.
 - `Error`
 - `List<T>`, `Map<K,V>`, `Option<T>`, `Result<T,E>`
 - user-defined `type` and `enum` are nominal
@@ -482,6 +503,9 @@ Reserved namespace:
 
 ### Function values
 
+- A function is not a value: naming a function, a method or a builtin without calling it (`let f =
+  add`, `let g = text.slice`, `print(add)`) is `FUSE_FUNCTION_AS_VALUE`. Functions can only be
+  called, so both backends agree (the native backend has no function values).
 - A function returns the value of its last statement when its body does not `return`: the value of
   an expression statement, `()` for `let`, `var`, assignments and loops, and for an `if` without
   `else` whose condition is false. Both backends behave this way.
@@ -611,6 +635,7 @@ Import path classification:
 - explicit `.fuse` paths are module imports
 - explicit `.md` paths are Markdown asset imports
 - explicit `.json` paths are JSON asset imports
+- explicit `.css`, `.js`, `.mjs` and `.svg` paths are web asset imports (RFC 0024)
 - any other explicit extension in import position is rejected as unsupported
 
 Module imports register an alias for qualified access (`Foo.bar`, `Foo.Config.field`, `Foo.Enum.Variant`).
@@ -622,16 +647,29 @@ Module import resolution rules:
 - `import X from "path"` loads `path` relative to current file; `.fuse` is added if missing.
 - `import {A, B} from "path"` loads module and imports listed names into local scope.
 - `import X as Y from "path"` loads `path` and registers the module under alias `Y` for qualified access.
+- `import X from "std:htmx"` and `import X from "std:i18n"` load built-in stdlib modules (`std.Error` is the
+  error-type module). `std:i18n` is generated from the `[i18n]` section of `fuse.toml`; it exports the
+  `Locale` type, a built-in scalar like `Id` and `Email` that is not assignable from or to `String`
+  and has no literal, field or interpolation form (RFC 0022; see `runtime.md`).
+- `import X from "i18n:<name>"` loads the module generated from the message catalog `<name>` declared
+  in `[i18n.catalogs]`: one function per message key, typed from the default locale's file (see
+  `runtime.md`). `i18n:` and `std:` are the reserved import prefixes.
 - `import X from "root:path/to/module"` loads from package root (`fuse.toml` directory); if no manifest is found, root falls back to the entry module directory.
 
 Asset import rules:
 
-- asset imports are supported only as `import Name from "path.ext"` where `ext` is `.md` or `.json`
+- asset imports are supported only as `import Name from "path.ext"` where `ext` is `.md`, `.json`, `.css`, `.js`, `.mjs` or `.svg`
 - `root:` and `dep:` path resolution apply to asset imports using the same repository/package rules
   as module imports
 - `.md` imports bind a local immutable `String` containing the exact UTF-8 file contents
 - `.json` imports bind a local immutable runtime value equivalent to `json.decode(text)`; static
   typing remains intentionally conservative
+- `.css`, `.js`, `.mjs` and `.svg` imports (RFC 0024) bind an immutable `Asset` with the `String`
+  fields `url`, `integrity` and `text`; any other field is a type error. `Asset` has no literal and
+  no constructor and cannot be named in a type annotation. `url` is the content-addressed public
+  URL `/_assets/<stem>.<hash>.<ext>` (see `spec/runtime.md`); `integrity` is the `sha384-...`
+  Subresource Integrity digest; `text` is the exact UTF-8 contents, so an SVG imports inline with
+  `html.raw(Logo.text)`. A missing or unreadable file is a load-time error
 - asset imports are values, not modules: they do not create a namespace and do not expose named exports
 - `import {A, B} from "./data.json"` and `import X as Y from "./data.json"` are load-time errors
 - JSON/LSP diagnostics for asset import form and extension failures use stable codes
@@ -663,8 +701,8 @@ Package dependency resolution (`dep:` imports):
   `Auth = "./deps/auth"` (bare path), `Auth = { path = "./deps/auth" }` (inline table),
   `[dependencies.Auth] path = "./deps/auth"` (section table).
 - `dep:<Name>/<path>` resolves against `<dep-root>` using ordinary import classification:
-  module targets default to `.fuse` when no extension is present, while explicit `.md` / `.json`
-  targets remain asset imports.
+  module targets default to `.fuse` when no extension is present, while explicit `.md` / `.json` /
+  `.css` / `.js` / `.mjs` / `.svg` targets remain asset imports.
 - dependency resolution is transitive: each dependency's own `fuse.toml` is read and its
   named sub-dependencies are merged into the consumer's dep map; the direct consumer's deps
   always shadow any same-named sub-dependencies.
@@ -695,7 +733,8 @@ Package dependency resolution (`dep:` imports):
 - in `--workspace` mode, a lightweight file-timestamp cache (`.fuse-cache/check-<hash>.tsv`) is
   maintained per entry point; a workspace check that hits a valid cache prints
   `check: ok (cached, no changes)` and exits immediately; the cache is invalidated after any
-  diagnostic error; these caches are not automatically swept outside command-specific invalidation,
+  diagnostic error and when the compiler build changes (the header line records the version and the
+  executable's size and mtime); these caches are not automatically swept outside command-specific invalidation,
   so `fuse clean --cache` is the supported manual prune path.
 
 Module capabilities:

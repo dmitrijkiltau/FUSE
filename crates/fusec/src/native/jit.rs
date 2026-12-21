@@ -1805,7 +1805,7 @@ fn check_refined(value: &Value, base: &str, args: &[Expr], path: &str) -> Valida
                     return ValidateResult::Error(validation_error_value(
                         path,
                         "invalid_value",
-                        format!("value does not match regex {pattern}"),
+                        crate::runtime_types::regex_mismatch_message(&pattern),
                     ));
                 }
             }
@@ -3020,7 +3020,7 @@ macro_rules! tooling_hostcalls {
                 tooling_hostcall($builtin, heap, args, len, out)
             }
         )*
-        const TOOLING_HOSTCALLS: [(&str, &str, ToolingHostcall); 14] = [
+        const TOOLING_HOSTCALLS: [(&str, &str, ToolingHostcall); 17] = [
             $(($builtin, stringify!($symbol), $symbol)),*
         ];
     };
@@ -3037,6 +3037,9 @@ tooling_hostcalls! {
     "fs.read" => fuse_native_fs_read,
     "fs.write" => fuse_native_fs_write,
     "process.exit" => fuse_native_process_exit,
+    "i18n.parse" => fuse_native_i18n_parse,
+    "i18n.negotiate" => fuse_native_i18n_negotiate,
+    "i18n.plural" => fuse_native_i18n_plural,
     "index.optional" => fuse_native_index_optional,
     "list.append_one" => fuse_native_list_append_one,
     "result.ok" => fuse_native_result_ok,

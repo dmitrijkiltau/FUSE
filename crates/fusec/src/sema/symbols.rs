@@ -178,6 +178,8 @@ pub enum ImportKind {
     Item,
     AssetMarkdown,
     AssetJson,
+    /// `.css`, `.js`, `.mjs`, `.svg` imports (RFC 0024).
+    AssetWeb,
 }
 
 pub fn collect(program: &Program, diags: &mut Diagnostics) -> ModuleSymbols {
@@ -265,6 +267,9 @@ fn collect_import(
                 }
                 ImportPathKind::Asset(crate::loader::ImportedAssetKind::Json) => {
                     ImportKind::AssetJson
+                }
+                ImportPathKind::Asset(crate::loader::ImportedAssetKind::Web) => {
+                    ImportKind::AssetWeb
                 }
                 _ => ImportKind::Module,
             };

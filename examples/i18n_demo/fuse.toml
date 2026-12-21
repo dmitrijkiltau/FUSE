@@ -1,0 +1,8 @@
+[package]
+name = "i18n_demo"
+entry = "cli.fuse"
+
+[i18n]
+default = "en"
+locales = ["en", "de-AT", "de", "es"]
+cookie = "lang"

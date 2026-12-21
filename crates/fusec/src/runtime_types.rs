@@ -37,6 +37,46 @@ pub(crate) trait RuntimeTypeHost {
     ) -> Result<(), Self::Error>;
 }
 
+/// The type of a route parameter written `{name: <ty_name>}`. `Locale(en|de)` is how the
+/// compiler spells `std:i18n`'s `Locale` in a path (see `frontend::locale_desugar`).
+pub fn route_param_type_ref(ty_name: &str) -> TypeRef {
+    if let Some(tags) = ty_name
+        .strip_prefix("Locale(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        let tags: Vec<String> = tags.split('|').map(str::to_string).collect();
+        return crate::i18n::locale_type_ref(&tags);
+    }
+    TypeRef {
+        kind: TypeRefKind::Simple(crate::ast::Ident {
+            name: ty_name.to_string(),
+            span: crate::span::Span::default(),
+        }),
+        span: crate::span::Span::default(),
+    }
+}
+
+/// The validation message for a value rejected by `regex(pattern)`. A pattern that is only a list
+/// of literal alternatives, `^(en|de)$` (what `Locale` becomes, RFC 0022), names them instead.
+pub fn regex_mismatch_message(pattern: &str) -> String {
+    let alternatives = pattern
+        .strip_prefix("^(")
+        .and_then(|rest| rest.strip_suffix(")$"))
+        .filter(|inner| {
+            !inner.is_empty()
+                && inner.split('|').all(|alt| {
+                    !alt.is_empty()
+                        && alt
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                })
+        });
+    match alternatives {
+        Some(inner) => format!("value must be one of: {}", inner.replace('|', ", ")),
+        None => format!("value does not match regex {pattern}"),
+    }
+}
+
 pub fn split_type_name(name: &str) -> (Option<&str>, &str) {
     if name.starts_with("std.") {
         return (None, name);
@@ -601,6 +641,7 @@ fn decode_simple_json<H: RuntimeTypeHost>(
     let value = match name {
         "Int" => match json {
             rt_json::JsonValue::Number(n) if n.fract() == 0.0 => Value::Int(*n as i64),
+            rt_json::JsonValue::Int(n) => Value::Int(*n),
             _ => {
                 return Err(host.validation_error(
                     path,
@@ -611,6 +652,7 @@ fn decode_simple_json<H: RuntimeTypeHost>(
         },
         "Float" => match json {
             rt_json::JsonValue::Number(n) => Value::Float(*n),
+            rt_json::JsonValue::Int(n) => Value::Float(*n as f64),
             _ => {
                 return Err(host.validation_error(
                     path,
@@ -717,7 +759,7 @@ fn decode_json_result_value<H: RuntimeTypeHost>(
 pub fn value_to_json(value: &Value) -> rt_json::JsonValue {
     match value.unboxed() {
         Value::Unit => rt_json::JsonValue::Null,
-        Value::Int(v) => rt_json::JsonValue::Number(v as f64),
+        Value::Int(v) => rt_json::JsonValue::from_i64(v),
         Value::Float(v) => rt_json::JsonValue::Number(v),
         Value::Bool(v) => rt_json::JsonValue::Bool(v),
         Value::String(v) => rt_json::JsonValue::String(v.clone()),
@@ -780,6 +822,7 @@ pub fn json_to_value(json: &rt_json::JsonValue) -> Value {
     match json {
         rt_json::JsonValue::Null => Value::Null,
         rt_json::JsonValue::Bool(v) => Value::Bool(*v),
+        rt_json::JsonValue::Int(n) => Value::Int(*n),
         rt_json::JsonValue::Number(n) => {
             if n.fract() == 0.0 {
                 Value::Int(*n as i64)
@@ -823,5 +866,94 @@ pub fn validation_error_value(path: &str, code: &str, message: impl Into<String>
     Value::Struct {
         name: "std.Error.Validation".to_string(),
         fields,
+    }
+}
+
+/// Coerce a raw form string into the expected scalar type, returning a
+/// validation-error `Value` (not a runtime error) on failure so that
+/// coercion failures produce HTTP 400, not HTTP 500.
+pub fn coerce_form_field(field_path: &str, ty: &TypeRef, raw: &str) -> Result<Value, Value> {
+    fn coerce_inner(field_path: &str, ty: &TypeRef, raw: &str) -> Result<Value, Value> {
+        match &ty.kind {
+            TypeRefKind::Optional(inner) => {
+                if raw.trim().is_empty() || raw.eq_ignore_ascii_case("null") {
+                    Ok(Value::Null)
+                } else {
+                    coerce_inner(field_path, inner, raw)
+                }
+            }
+            TypeRefKind::Refined { base, .. } => {
+                let (_, simple_name) = split_type_name(&base.name);
+                parse_simple_env(simple_name, raw)
+                    .map_err(|msg| validation_error_value(field_path, "coercion_failed", msg))
+            }
+            TypeRefKind::Simple(ident) => {
+                let (_, simple_name) = split_type_name(&ident.name);
+                parse_simple_env(simple_name, raw)
+                    .map_err(|msg| validation_error_value(field_path, "coercion_failed", msg))
+            }
+            _ => Err(validation_error_value(
+                field_path,
+                "type_mismatch",
+                "unsupported form field type",
+            )),
+        }
+    }
+
+    coerce_inner(field_path, ty, raw)
+}
+
+/// Parse an `application/x-www-form-urlencoded` body into (key, value) pairs.
+/// Both keys and values are percent-decoded and `+` is mapped to space.
+pub fn parse_urlencoded(body: &str) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    if body.trim().is_empty() {
+        return pairs;
+    }
+    for part in body.split('&') {
+        let (raw_key, raw_val) = match part.find('=') {
+            Some(pos) => (&part[..pos], &part[pos + 1..]),
+            None => (part, ""),
+        };
+        let key = percent_decode(raw_key);
+        let val = percent_decode(raw_val);
+        if !key.is_empty() {
+            pairs.push((key, val));
+        }
+    }
+    pairs
+}
+
+/// Percent-decode a URL component, mapping `+` to space. Decoded bytes are read as UTF-8.
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push(hi << 4 | lo);
+                i += 3;
+            } else {
+                out.push(b'%');
+                i += 1;
+            }
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
 }

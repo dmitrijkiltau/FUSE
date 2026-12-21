@@ -998,6 +998,10 @@ fn load_import_asset_for_relink(
     };
     let value = match kind {
         ImportedAssetKind::Markdown => ImportedAssetValue::Markdown(text),
+        ImportedAssetKind::Web => match fusec::loader::imported_web_asset_value(&key, text) {
+            Some(value) => value,
+            None => return None,
+        },
         ImportedAssetKind::Json => match fuse_rt::json::decode(&text) {
             Ok(json) => ImportedAssetValue::Json(json),
             Err(err) => {
@@ -1374,6 +1378,29 @@ pub(crate) struct WorkspaceIndex {
     /// Depth 0 = directly imported, depth 1 = imported by a direct import, etc.
     /// Clamped at 7. Derived from `imported_module_uris`; not persisted.
     pub(crate) transitive_import_depth: HashMap<String, HashMap<String, u8>>,
+    /// `name = value` arguments whose callee resolved to a definition (RFC 0021).
+    pub(crate) named_args: Vec<WorkspaceNamedArg>,
+    /// Function parameter (global def id) to what declares it.
+    pub(crate) param_owners: HashMap<usize, ParamOwner>,
+}
+
+/// What declares a parameter. Methods are not definitions in the index, so they are known by
+/// name; `unique` says that no other method in the workspace has that name and a parameter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ParamOwner {
+    Function(usize),
+    Method { name: String, unique: bool },
+}
+
+/// A named argument at a call site. `callee` is the definition of the function it calls, when
+/// that resolves (a method call does not).
+pub(crate) struct WorkspaceNamedArg {
+    pub(crate) uri: String,
+    pub(crate) name: String,
+    pub(crate) span: Span,
+    pub(crate) callee: Option<usize>,
+    pub(crate) callee_name: String,
+    pub(crate) member: bool,
 }
 
 pub(crate) struct WorkspaceFile {
@@ -1499,6 +1526,41 @@ impl WorkspaceIndex {
                     .entry(reference.uri.clone())
                     .or_default()
                     .push(reference.span);
+            }
+        }
+        // A parameter is also written as `name = value` at call sites.
+        if let (Some(def), Some(owner)) =
+            (self.def_for_target(def_id), self.param_owners.get(&def_id))
+        {
+            if def.def.kind == SymbolKind::Param {
+                let callees = match owner {
+                    ParamOwner::Function(function) => self.related_targets_for_def(*function),
+                    ParamOwner::Method { .. } => HashSet::new(),
+                };
+                for site in &self.named_args {
+                    if site.name != def.def.name {
+                        continue;
+                    }
+                    let calls_owner = match owner {
+                        ParamOwner::Function(_) => {
+                            site.callee.is_some_and(|callee| callees.contains(&callee))
+                        }
+                        // A method call is not resolved to a definition, so go by its name,
+                        // when that is unambiguous.
+                        ParamOwner::Method { name, unique } => {
+                            *unique
+                                && site.member
+                                && site.callee.is_none()
+                                && site.callee_name == *name
+                        }
+                    };
+                    if calls_owner {
+                        spans_by_uri
+                            .entry(site.uri.clone())
+                            .or_default()
+                            .push(site.span);
+                    }
+                }
             }
         }
         let mut edits_by_uri = HashMap::new();
@@ -2040,9 +2102,16 @@ fn find_first_fuse_file(root: &Path) -> Option<PathBuf> {
 /// Coarse fingerprint of all source files in the snapshot.
 /// Each entry is "<canonical_path>:<mtime_nanos>" sorted lexicographically.
 fn workspace_fingerprint(snapshot: &WorkspaceSnapshot) -> String {
+    // Imported assets are inputs too: hover shows their URL and digest (RFC 0024).
+    let asset_paths = snapshot
+        .registry
+        .modules
+        .values()
+        .flat_map(|unit| unit.import_assets.values().map(|asset| &asset.path));
     let mut parts: Vec<String> = snapshot
         .module_ids_by_path
         .keys()
+        .chain(asset_paths)
         .map(|path| {
             let mtime = std::fs::metadata(path)
                 .ok()
@@ -2053,7 +2122,9 @@ fn workspace_fingerprint(snapshot: &WorkspaceSnapshot) -> String {
             format!("{}:{}", path.to_string_lossy(), mtime)
         })
         .collect();
+    parts.push("schema:4".to_string());
     parts.sort();
+    parts.dedup();
     parts.join(";")
 }
 
@@ -2353,7 +2424,46 @@ fn serialize_workspace_index(index: &WorkspaceIndex) -> Option<String> {
     }
 
     let mut root = BTreeMap::new();
-    root.insert("v".to_string(), JsonValue::Number(2.0));
+    root.insert("v".to_string(), JsonValue::Number(3.0));
+    root.insert(
+        "named_args".to_string(),
+        JsonValue::Array(
+            index
+                .named_args
+                .iter()
+                .map(|site| {
+                    let mut m = BTreeMap::new();
+                    m.insert("uri".to_string(), JsonValue::String(site.uri.clone()));
+                    m.insert("name".to_string(), JsonValue::String(site.name.clone()));
+                    m.insert("s".to_string(), JsonValue::Number(site.span.start as f64));
+                    m.insert("e".to_string(), JsonValue::Number(site.span.end as f64));
+                    if let Some(callee) = site.callee {
+                        m.insert("callee".to_string(), JsonValue::Number(callee as f64));
+                    }
+                    m.insert(
+                        "callee_name".to_string(),
+                        JsonValue::String(site.callee_name.clone()),
+                    );
+                    m.insert("member".to_string(), JsonValue::Bool(site.member));
+                    JsonValue::Object(m)
+                })
+                .collect(),
+        ),
+    );
+    let mut owners_obj = BTreeMap::new();
+    for (param, owner) in &index.param_owners {
+        let value = match owner {
+            ParamOwner::Function(function) => JsonValue::Number(*function as f64),
+            ParamOwner::Method { name, unique } => {
+                let mut m = BTreeMap::new();
+                m.insert("method".to_string(), JsonValue::String(name.clone()));
+                m.insert("unique".to_string(), JsonValue::Bool(*unique));
+                JsonValue::Object(m)
+            }
+        };
+        owners_obj.insert(format!("{param}"), value);
+    }
+    root.insert("param_owners".to_string(), JsonValue::Object(owners_obj));
     root.insert("files".to_string(), JsonValue::Array(files_json));
     root.insert("defs".to_string(), JsonValue::Array(global_defs_json));
     root.insert("refs".to_string(), JsonValue::Array(global_refs_json));
@@ -2379,7 +2489,7 @@ fn deserialize_workspace_index(json: &str) -> Option<WorkspaceIndex> {
         return None;
     };
     match root.get("v") {
-        Some(JsonValue::Number(v)) if *v as u32 == 2 => {}
+        Some(JsonValue::Number(v)) if *v as u32 == 3 => {}
         _ => return None,
     }
 
@@ -2549,6 +2659,7 @@ fn deserialize_workspace_index(json: &str) -> Option<WorkspaceIndex> {
                 refs,
                 calls,
                 qualified_calls: qcalls,
+                ..Index::default()
             },
             def_map,
             qualified_refs,
@@ -2788,6 +2899,59 @@ fn deserialize_workspace_index(json: &str) -> Option<WorkspaceIndex> {
         _ => HashMap::new(),
     };
 
+    let named_args: Vec<WorkspaceNamedArg> = match root.get("named_args") {
+        Some(JsonValue::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| {
+                let JsonValue::Object(m) = v else {
+                    return None;
+                };
+                let number = |key: &str| match m.get(key) {
+                    Some(JsonValue::Number(n)) => Some(*n as usize),
+                    _ => None,
+                };
+                let text = |key: &str| match m.get(key) {
+                    Some(JsonValue::String(s)) => Some(s.clone()),
+                    _ => None,
+                };
+                Some(WorkspaceNamedArg {
+                    uri: text("uri")?,
+                    name: text("name")?,
+                    span: fusec::span::Span::new(number("s")?, number("e")?),
+                    callee: number("callee"),
+                    callee_name: text("callee_name")?,
+                    member: matches!(m.get("member"), Some(JsonValue::Bool(true))),
+                })
+            })
+            .collect(),
+        _ => return None,
+    };
+    let param_owners: HashMap<usize, ParamOwner> = match root.get("param_owners") {
+        Some(JsonValue::Object(obj)) => obj
+            .iter()
+            .filter_map(|(param, owner)| {
+                let param = param.parse().ok()?;
+                match owner {
+                    JsonValue::Number(function) => {
+                        Some((param, ParamOwner::Function(*function as usize)))
+                    }
+                    JsonValue::Object(m) => match (m.get("method"), m.get("unique")) {
+                        (Some(JsonValue::String(name)), Some(JsonValue::Bool(unique))) => Some((
+                            param,
+                            ParamOwner::Method {
+                                name: name.clone(),
+                                unique: *unique,
+                            },
+                        )),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            })
+            .collect(),
+        _ => return None,
+    };
+
     Some(WorkspaceIndex {
         files,
         file_by_uri,
@@ -2800,7 +2964,132 @@ fn deserialize_workspace_index(json: &str) -> Option<WorkspaceIndex> {
         import_path_targets,
         transitive_import_depth: compute_transitive_import_depth(&imported_module_uris),
         imported_module_uris,
+        named_args,
+        param_owners,
     })
+}
+
+/// URI scheme of indexed text that has no file on disk (generated `std:` modules).
+pub(crate) const VIRTUAL_URI_SCHEME: &str = "fuse-std";
+
+/// URI of a generated `std:` module, from its registry path (`<std:i18n>`).
+fn std_module_uri(path: &Path) -> String {
+    let name = path.to_string_lossy();
+    let name = name.trim_start_matches('<').trim_end_matches('>');
+    format!("{VIRTUAL_URI_SCHEME}:///{}", name.replace(':', "/"))
+}
+
+/// The URI an import path jumps to: a file, or a generated `std:` module's virtual URI.
+fn import_target_uri(registry: &ModuleRegistry, target_path: &Path) -> Option<String> {
+    if !target_path.to_string_lossy().starts_with('<') {
+        return Some(path_to_uri(target_path));
+    }
+    registry
+        .virtual_sources
+        .contains_key(target_path)
+        .then(|| std_module_uri(target_path))
+}
+
+pub(crate) fn is_virtual_uri(uri: &str) -> bool {
+    uri.starts_with("fuse-std:")
+}
+
+/// Writes the source of a generated `std:` module to `.fuse-cache/std/<name>.fuse` and returns
+/// that file's URI, so go-to-definition has something to open. The file is regenerated whenever
+/// its text differs; editing it has no effect on the build.
+pub(crate) fn materialize_std_module(
+    state: &mut LspState,
+    focus_uri: &str,
+    virtual_uri: &str,
+    text: &str,
+) -> Option<String> {
+    let root = build_workspace_snapshot_cached(state, focus_uri)?
+        .workspace_root
+        .clone();
+    let name = virtual_uri
+        .strip_prefix(VIRTUAL_URI_SCHEME)?
+        .trim_start_matches(':');
+    let name = name.trim_matches('/').replace('/', "-");
+    if name.is_empty() || name.contains("..") {
+        return None;
+    }
+    let dir = lsp_cache_dir(&root).join("std");
+    let path = dir.join(format!("{name}.fuse"));
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
+        std::fs::create_dir_all(&dir).ok()?;
+        std::fs::write(&path, text).ok()?;
+    }
+    Some(path_to_uri(&path))
+}
+
+/// Resolves each file's named-argument sites and parameter owners to global definition ids.
+fn collect_named_arg_data(
+    files: &[WorkspaceFile],
+    refs: &[WorkspaceRef],
+) -> (Vec<WorkspaceNamedArg>, HashMap<usize, ParamOwner>) {
+    let mut targets: HashMap<(&str, usize, usize), usize> = HashMap::new();
+    for reference in refs {
+        targets
+            .entry((
+                reference.uri.as_str(),
+                reference.span.start,
+                reference.span.end,
+            ))
+            .or_insert(reference.target);
+    }
+    // Methods that take parameters, by name: how many distinct declarations there are.
+    let mut methods: HashMap<&str, HashSet<(&str, usize)>> = HashMap::new();
+    for file in files {
+        for owner in file.index.param_owners.iter().filter(|owner| owner.method) {
+            methods
+                .entry(owner.fn_name.as_str())
+                .or_default()
+                .insert((file.uri.as_str(), owner.fn_span.start));
+        }
+    }
+    let mut named_args = Vec::new();
+    let mut param_owners = HashMap::new();
+    for file in files {
+        for site in &file.index.named_args {
+            let key = (file.uri.as_str(), site.callee.start, site.callee.end);
+            named_args.push(WorkspaceNamedArg {
+                uri: file.uri.clone(),
+                name: site.name.clone(),
+                span: site.span,
+                callee: targets.get(&key).copied(),
+                callee_name: site.callee_name.clone(),
+                member: site.member,
+            });
+        }
+        for owner in &file.index.param_owners {
+            let Some(param) = file.def_map.get(owner.param) else {
+                continue;
+            };
+            if owner.method {
+                let unique = methods
+                    .get(owner.fn_name.as_str())
+                    .is_some_and(|decls| decls.len() == 1);
+                param_owners.insert(
+                    *param,
+                    ParamOwner::Method {
+                        name: owner.fn_name.clone(),
+                        unique,
+                    },
+                );
+                continue;
+            }
+            let function = file
+                .index
+                .defs
+                .iter()
+                .position(|def| def.kind == SymbolKind::Function && def.span == owner.fn_span)
+                .and_then(|local| file.def_map.get(local));
+            if let Some(function) = function {
+                param_owners.insert(*param, ParamOwner::Function(*function));
+            }
+        }
+    }
+    (named_args, param_owners)
 }
 
 fn build_workspace_from_registry(
@@ -2831,7 +3120,8 @@ fn build_workspace_from_registry(
             .cloned()
             .or_else(|| std::fs::read_to_string(&unit.path).ok())
             .unwrap_or_default();
-        let index = build_index_with_program(&text, &unit.program);
+        let mut index = build_index_with_program(&text, &unit.program);
+        describe_web_asset_imports(&mut index, unit);
         let def_map = vec![0; index.defs.len()];
         let file_idx = files.len();
         files.push(WorkspaceFile {
@@ -2842,6 +3132,94 @@ fn build_workspace_from_registry(
             qualified_refs: Vec::new(),
         });
         file_by_uri.insert(uri.clone(), file_idx);
+        module_to_file.insert(id, file_idx);
+    }
+
+    // An `i18n:` module has no source file; its functions are the keys of the default-locale
+    // catalog, so that file stands in for it.
+    let mut catalog_modules: Vec<(usize, &fusec::loader::ModuleUnit)> = registry
+        .modules
+        .iter()
+        .filter(|(_, unit)| fusec::loader::is_i18n_catalog_virtual_path(&unit.path))
+        .map(|(id, unit)| (*id, unit))
+        .collect();
+    catalog_modules.sort_by_key(|(id, _)| *id);
+    for (id, unit) in catalog_modules {
+        let Some(docs) = registry.i18n_catalog_docs.get(&unit.path) else {
+            continue;
+        };
+        let uri = path_to_uri(&docs.file);
+        if file_by_uri.contains_key(&uri) {
+            continue;
+        }
+        let defs: Vec<SymbolDef> = docs
+            .keys
+            .iter()
+            .map(|key| {
+                let mut doc = String::new();
+                for (locale, message) in &key.messages {
+                    doc.push_str(&format!("- `{locale}`: {message}\n"));
+                }
+                SymbolDef {
+                    name: key.name.clone(),
+                    span: key.span,
+                    kind: SymbolKind::Function,
+                    detail: key.signature.clone(),
+                    doc: Some(doc),
+                    container: None,
+                    deprecated: false,
+                }
+            })
+            .collect();
+        let def_map = vec![0; defs.len()];
+        let file_idx = files.len();
+        files.push(WorkspaceFile {
+            uri: uri.clone(),
+            text: docs.text.clone(),
+            index: Index {
+                defs,
+                refs: Vec::new(),
+                calls: Vec::new(),
+                qualified_calls: Vec::new(),
+                ..Index::default()
+            },
+            def_map,
+            qualified_refs: Vec::new(),
+        });
+        file_by_uri.insert(uri, file_idx);
+        module_to_file.insert(id, file_idx);
+    }
+
+    // `std:htmx` and `std:i18n` are generated from source held in the registry. Indexing that
+    // source lets hover and completion see their members; the URI has no file behind it, so
+    // navigation features skip it (`is_virtual_uri`).
+    let mut std_modules: Vec<(usize, &fusec::loader::ModuleUnit, &String)> = registry
+        .modules
+        .iter()
+        .filter_map(|(id, unit)| {
+            registry
+                .virtual_sources
+                .get(&unit.path)
+                .map(|text| (*id, unit, text))
+        })
+        .collect();
+    std_modules.sort_by_key(|(id, _, _)| *id);
+    for (id, unit, text) in std_modules {
+        let uri = std_module_uri(&unit.path);
+        if file_by_uri.contains_key(&uri) {
+            continue;
+        }
+        let index = build_index_with_program(text, &unit.program);
+        let def_map = vec![0; index.defs.len()];
+        let file_idx = files.len();
+        files.push(WorkspaceFile {
+            uri: uri.clone(),
+            text: text.clone(),
+            index,
+            def_map,
+            qualified_refs: Vec::new(),
+        });
+        file_by_uri.insert(uri, file_idx);
         module_to_file.insert(id, file_idx);
     }
 
@@ -2936,6 +3314,15 @@ fn build_workspace_from_registry(
         for (alias, module_id) in &module_aliases {
             if let Some(exports) = exports_by_module.get(module_id) {
                 alias_exports.insert(alias.clone(), exports.keys().cloned().collect());
+            } else if let Some(target) = registry.get(*module_id) {
+                // Modules generated from `i18n:` catalogs have no file; their functions come
+                // straight from the registry.
+                if fusec::loader::is_i18n_catalog_virtual_path(&target.path) {
+                    alias_exports.insert(
+                        alias.clone(),
+                        target.exports.functions.iter().cloned().collect(),
+                    );
+                }
             }
         }
         if !alias_exports.is_empty() {
@@ -3106,6 +3493,8 @@ fn build_workspace_from_registry(
         is_callable_def_kind(from.def.kind) && is_callable_def_kind(to.def.kind)
     });
 
+    let (named_args, param_owners) = collect_named_arg_data(&files, &refs);
+
     Some(WorkspaceIndex {
         files,
         file_by_uri,
@@ -3118,6 +3507,8 @@ fn build_workspace_from_registry(
         import_path_targets,
         transitive_import_depth: compute_transitive_import_depth(&imported_module_uris),
         imported_module_uris,
+        named_args,
+        param_owners,
     })
 }
 
@@ -3155,6 +3546,35 @@ pub(crate) fn compute_transitive_import_depth(
     result
 }
 
+/// The detail every web asset import binding carries (RFC 0024); member completion keys on it.
+pub(crate) fn web_asset_import_detail(name: &str) -> String {
+    format!("import {name}: Asset")
+}
+
+/// Shows what a `.css`/`.js`/`.mjs`/`.svg` import evaluates to: its type, public URL, integrity
+/// digest and size. Plain imports only know that they are imports.
+fn describe_web_asset_imports(index: &mut Index, unit: &fusec::loader::ModuleUnit) {
+    for def in &mut index.defs {
+        if def.kind != SymbolKind::Variable || def.detail != format!("import {}", def.name) {
+            continue;
+        }
+        let Some(asset) = unit.import_assets.get(&def.name) else {
+            continue;
+        };
+        let ImportedAssetValue::Web(web) = &asset.value else {
+            continue;
+        };
+        def.detail = web_asset_import_detail(&def.name);
+        def.doc = Some(format!(
+            "`url` `{}`\n\n`integrity` `{}`\n\n{} bytes, `{}`",
+            web.url,
+            web.integrity,
+            web.text.len(),
+            web.content_type
+        ));
+    }
+}
+
 fn import_path_target_for_decl(
     registry: &ModuleRegistry,
     unit: &fusec::loader::ModuleUnit,
@@ -3168,27 +3588,18 @@ fn import_path_target_for_decl(
             }
             let link = unit.modules.get(&name.name)?;
             let target = registry.get(link.id)?;
-            if target.path.to_string_lossy().starts_with('<') {
-                return None;
-            }
-            Some((path.span, path_to_uri(&target.path)))
+            Some((path.span, import_target_uri(registry, &target.path)?))
         }
         ImportSpec::NamedFrom { names, path } => {
             let first = names.first()?;
             let link = unit.import_items.get(&first.name)?;
             let target = registry.get(link.id)?;
-            if target.path.to_string_lossy().starts_with('<') {
-                return None;
-            }
-            Some((path.span, path_to_uri(&target.path)))
+            Some((path.span, import_target_uri(registry, &target.path)?))
         }
         ImportSpec::AliasFrom { alias, path, .. } => {
             let link = unit.modules.get(&alias.name)?;
             let target = registry.get(link.id)?;
-            if target.path.to_string_lossy().starts_with('<') {
-                return None;
-            }
-            Some((path.span, path_to_uri(&target.path)))
+            Some((path.span, import_target_uri(registry, &target.path)?))
         }
     }
 }

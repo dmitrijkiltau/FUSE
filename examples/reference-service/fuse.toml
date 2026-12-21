@@ -7,7 +7,7 @@ backend = "native"
 openapi = "build/openapi.json"
 
 [serve]
-static_dir = "."
+static_dir = "public"
 
 [assets]
 css = "assets/css/style.css"

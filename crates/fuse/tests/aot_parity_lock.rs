@@ -467,3 +467,344 @@ app "lexer_sketch":
     );
     let _ = fs::remove_dir_all(dir);
 }
+
+/// `std:i18n` (RFC 0020): the `[i18n]` configuration is compiled in, so the AOT binary agrees with
+/// both backends and needs neither `fuse.toml` nor any file at run time.
+#[test]
+fn aot_parity_lock_i18n_is_embedded() {
+    let dir = temp_project_dir();
+    fs::create_dir_all(&dir).expect("create temp dir");
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/i18n_demo");
+    fs::copy(examples.join("cli.fuse"), dir.join("main.fuse")).expect("copy program");
+    fs::write(
+        dir.join("fuse.toml"),
+        r#"
+[package]
+entry = "main.fuse"
+app = "i18n_demo"
+
+[i18n]
+default = "en"
+locales = ["en", "de-AT", "de", "es"]
+"#,
+    )
+    .expect("write fuse.toml");
+    build_release_aot(&dir);
+
+    let mut outputs: Vec<(RuntimeKind, String)> = Vec::new();
+    for kind in [RuntimeKind::Ast, RuntimeKind::Native] {
+        let output = run_mode(&dir, kind, "i18n", None);
+        outputs.push((kind, assert_success("i18n", kind, &output).0));
+    }
+    // An empty working directory: the binary cannot read fuse.toml or the program.
+    let empty = temp_project_dir();
+    fs::create_dir_all(&empty).expect("create empty dir");
+    let output = Command::new(default_aot_binary_path(&dir))
+        .current_dir(&empty)
+        .env("FUSE_COLOR", "never")
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("run aot binary");
+    outputs.push((
+        RuntimeKind::Aot,
+        assert_success("i18n", RuntimeKind::Aot, &output).0,
+    ));
+
+    assert_all_equal("i18n", &outputs);
+    assert!(
+        outputs[0]
+            .1
+            .starts_with("default en\nnegotiate de\nnegotiate es\n"),
+        "{}",
+        outputs[0].1
+    );
+    let _ = fs::remove_dir_all(dir);
+    let _ = fs::remove_dir_all(empty);
+}
+
+/// `Locale` is a scalar (RFC 0022): records that hold one encode it as a plain string on every
+/// runtime, and the AOT binary carries the configured set with no file at run time.
+#[test]
+fn aot_parity_lock_locale_scalar_is_embedded() {
+    let dir = temp_project_dir();
+    fs::create_dir_all(&dir).expect("create temp dir");
+    fs::write(
+        dir.join("main.fuse"),
+        r#"import I18n from "std:i18n"
+import { Locale } from "std:i18n"
+
+type Prefs:
+  lang: Locale
+  alt: Locale?
+  all: List<Locale>
+
+fn pick(tag: String) -> Locale:
+  return I18n.parse(tag) ?? I18n.default()
+
+app "locale_scalar":
+  let p = Prefs(lang = pick("DE-at"), alt = null, all = I18n.locales())
+  print(json.encode(p))
+  print(p.lang == I18n.parse("de-AT"))
+  print(I18n.tag(pick("fr")))
+"#,
+    )
+    .expect("write program");
+    fs::write(
+        dir.join("fuse.toml"),
+        r#"
+[package]
+entry = "main.fuse"
+app = "locale_scalar"
+
+[i18n]
+default = "en"
+locales = ["en", "de-AT", "de"]
+"#,
+    )
+    .expect("write fuse.toml");
+    build_release_aot(&dir);
+
+    let mut outputs: Vec<(RuntimeKind, String)> = Vec::new();
+    for kind in [RuntimeKind::Ast, RuntimeKind::Native] {
+        let output = run_mode(&dir, kind, "locale", None);
+        outputs.push((kind, assert_success("locale", kind, &output).0));
+    }
+    let empty = temp_project_dir();
+    fs::create_dir_all(&empty).expect("create empty dir");
+    let output = Command::new(default_aot_binary_path(&dir))
+        .current_dir(&empty)
+        .env("FUSE_COLOR", "never")
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("run aot binary");
+    outputs.push((
+        RuntimeKind::Aot,
+        assert_success("locale", RuntimeKind::Aot, &output).0,
+    ));
+
+    assert_all_equal("locale", &outputs);
+    assert_eq!(
+        outputs[0].1,
+        "{\"all\":[\"en\",\"de-AT\",\"de\"],\"alt\":null,\"lang\":\"de-AT\"}\ntrue\nen\n"
+    );
+    let _ = fs::remove_dir_all(dir);
+    let _ = fs::remove_dir_all(empty);
+}
+
+/// `i18n:` catalogs (RFC 0020, stage 2) are compiled into the program: the AOT binary agrees with
+/// both backends and reads no catalog file at run time.
+#[test]
+fn aot_parity_lock_i18n_catalogs_are_embedded() {
+    let dir = temp_project_dir();
+    fs::create_dir_all(dir.join("i18n/app")).expect("create catalog dir");
+    fs::write(
+        dir.join("fuse.toml"),
+        r#"
+[package]
+entry = "main.fuse"
+app = "catalogs"
+
+[i18n]
+default = "en"
+locales = ["en", "de", "ja"]
+
+[i18n.catalogs]
+app = "i18n/app"
+"#,
+    )
+    .expect("write fuse.toml");
+    let catalogs = [
+        (
+            "en",
+            r#"{"hi": "Hi ${name}! $$5", "n": {"one": "${count} item", "other": "${count} items"}}"#,
+        ),
+        (
+            "de",
+            r#"{"hi": "Grüße ${name}! $$5", "n": {"one": "${count} Ding", "other": "${count} Dinge"}}"#,
+        ),
+        (
+            "ja",
+            r#"{"hi": "${name}さん $$5", "n": {"other": "${count}個"}}"#,
+        ),
+    ];
+    for (locale, text) in catalogs {
+        fs::write(dir.join(format!("i18n/app/{locale}.json")), text).expect("write catalog");
+    }
+    fs::write(
+        dir.join("main.fuse"),
+        r#"
+import I18n from "std:i18n"
+import App from "i18n:app"
+
+app "catalogs":
+  for l in I18n.locales():
+    print("${I18n.tag(l)} ${App.hi(l, "Ann")} ${App.n(l, 1)} ${App.n(l, 7)}")
+"#,
+    )
+    .expect("write main.fuse");
+    build_release_aot(&dir);
+
+    let mut outputs: Vec<(RuntimeKind, String)> = Vec::new();
+    for kind in [RuntimeKind::Ast, RuntimeKind::Native] {
+        let output = run_mode(&dir, kind, "catalogs", None);
+        outputs.push((kind, assert_success("catalogs", kind, &output).0));
+    }
+    let aot = default_aot_binary_path(&dir);
+    // Move the project away and run from an empty directory: nothing may be read from disk.
+    let empty = temp_project_dir();
+    fs::create_dir_all(&empty).expect("create empty dir");
+    let moved = empty.join("program.aot");
+    fs::copy(&aot, &moved).expect("copy binary");
+    fs::remove_dir_all(dir.join("i18n")).expect("remove catalogs");
+    let output = Command::new(&moved)
+        .current_dir(&empty)
+        .env("FUSE_COLOR", "never")
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("run aot binary");
+    outputs.push((
+        RuntimeKind::Aot,
+        assert_success("catalogs", RuntimeKind::Aot, &output).0,
+    ));
+
+    assert_all_equal("catalogs", &outputs);
+    assert_eq!(
+        outputs[0].1,
+        "en Hi Ann! $5 1 item 7 items\nde Grüße Ann! $5 1 Ding 7 Dinge\nja Annさん $5 1個 7個\n"
+    );
+    let _ = fs::remove_dir_all(dir);
+    let _ = fs::remove_dir_all(empty);
+}
+
+/// Web asset imports (RFC 0024) are compiled into the program: the AOT binary serves them from
+/// an empty directory, at the same URL the AST backend prints.
+#[test]
+fn aot_parity_lock_web_assets_are_embedded() {
+    use std::io::{Read, Write};
+
+    fn fetch(port: u16, path: &str) -> String {
+        for _ in 0..100 {
+            if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                    .expect("timeout");
+                let request =
+                    format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+                stream.write_all(request.as_bytes()).expect("write");
+                let mut out = String::new();
+                let _ = stream.read_to_string(&mut out);
+                return out;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("server did not start on port {port}");
+    }
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind")
+        .local_addr()
+        .expect("addr")
+        .port();
+    let dir = temp_project_dir();
+    fs::create_dir_all(&dir).expect("create temp dir");
+    fs::write(dir.join("style.css"), "body { color: red; }\n").expect("write css");
+    fs::write(
+        dir.join("main.fuse"),
+        format!(
+            r#"requires network
+
+import Style from "./style.css"
+
+service Site at "/":
+  get "/" -> Html:
+    return html():
+      head():
+        link(rel="stylesheet" href=Style.url integrity=Style.integrity)
+
+app "web_assets":
+  print(Style.url)
+  serve({port})
+"#
+        ),
+    )
+    .expect("write program");
+    fs::write(
+        dir.join("fuse.toml"),
+        "[package]\nentry = \"main.fuse\"\napp = \"web_assets\"\n",
+    )
+    .expect("write fuse.toml");
+    build_release_aot(&dir);
+    let aot = default_aot_binary_path(&dir);
+    let empty = temp_project_dir();
+    fs::create_dir_all(&empty).expect("create empty dir");
+    let child = Command::new(&aot)
+        .current_dir(&empty)
+        .env("FUSE_MAX_REQUESTS", "2")
+        .env("FUSE_COLOR", "never")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn aot binary");
+    let page = fetch(port, "/");
+    let url = page
+        .split("href=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("stylesheet url")
+        .to_string();
+    let css = fetch(port, &url);
+    let output = child.wait_with_output().expect("wait");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(css.starts_with("HTTP/1.1 200"), "css: {css}");
+    assert!(css.contains("Cache-Control: public, max-age=31536000, immutable"));
+    assert!(css.ends_with("body { color: red; }\n"));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        url,
+        "AOT printed URL differs from the served one"
+    );
+    let _ = fs::remove_dir_all(dir);
+    let _ = fs::remove_dir_all(empty);
+}
+
+/// Named arguments to builtins (RFC 0023) are bound at compile time, so the AOT binary agrees with
+/// both backends. `text.slice(count = 2, start = 1)` is `el`; binding by position would give `l`.
+#[test]
+fn aot_parity_lock_builtin_named_arguments() {
+    let dir = temp_project_dir();
+    fs::create_dir_all(&dir).expect("create temp dir");
+    fs::write(
+        dir.join("main.fuse"),
+        r#"requires time
+
+fn tick(n: Int) -> Int:
+  print("tick ${n}")
+  return n
+
+app "builtin_names":
+  print(text.slice("hello", count = 2, start = 1))
+  print(text.slice(count = tick(1), s = "hello", start = tick(2)))
+  print(time.format(fmt = "%Y", epoch = 0))
+  print(text.len(s = "abc"))
+"#,
+    )
+    .expect("write program");
+    fs::write(
+        dir.join("fuse.toml"),
+        "[package]\nentry = \"main.fuse\"\napp = \"builtin_names\"\n",
+    )
+    .expect("write fuse.toml");
+    build_release_aot(&dir);
+    let mut outputs: Vec<(RuntimeKind, String)> = Vec::new();
+    for kind in [RuntimeKind::Ast, RuntimeKind::Native, RuntimeKind::Aot] {
+        let output = run_mode(&dir, kind, "unused", None);
+        outputs.push((kind, assert_success("builtin_names", kind, &output).0));
+    }
+    assert_all_equal("builtin_names", &outputs);
+    assert_eq!(outputs[0].1, "el\ntick 1\ntick 2\nl\n1970\n3\n");
+    let _ = fs::remove_dir_all(dir);
+}

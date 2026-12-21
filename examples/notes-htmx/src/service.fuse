@@ -2,6 +2,9 @@ requires network
 requires db
 
 import Htmx from "std:htmx"
+import I18n from "std:i18n"
+import { Locale } from "std:i18n"
+import T from "i18n:ui"
 import { BadRequest } from "std.Error"
 import { new_note_id, insert_note, delete_note_by_id, all_notes } from "./db"
 import Layout from "./ui/layout"
@@ -21,16 +24,17 @@ service Notes at "/":
   # fragment — the surrounding <html>/<head>/<body> is omitted.
 
   get "/" -> Html:
+    let locale = I18n.from_request()
     let username = request.cookie("username") ?? ""
     let notes = all_notes()
     if Htmx.is_request():
-      return Layout.shell(username, notes)
-    return Layout.page(username, notes)
+      return Layout.shell(locale, username, notes)
+    return Layout.page(locale, username, notes)
 
   # ── Login: full page and form handler ────────────────────────────────────
 
   get "/login" -> Html:
-    return Layout.login_page("")
+    return Layout.login_page(I18n.from_request(), "")
 
   # Pattern 2: validate username field manually; re-render login_form with an
   # inline error on failure (same fragment-swap technique as create_form).
@@ -40,7 +44,8 @@ service Notes at "/":
   post "/login" form UsernameForm -> Html:
     let username = form.username
     if username == "":
-      return Layout.login_page("Display name cannot be empty.")
+      let locale = I18n.from_request()
+      return Layout.login_page(locale, T.err_name_empty(locale))
     response.cookie("username", username)
     Htmx.redirect("/")
     return html.raw("")
@@ -50,7 +55,17 @@ service Notes at "/":
   delete "/session" -> Html:
     response.delete_cookie("username")
     let notes = all_notes()
-    return Layout.shell("", notes)
+    return Layout.shell(I18n.from_request(), "", notes)
+
+  # ── Language switch ────────────────────────────────────────────────────────
+  # `{locale: Locale}` is validated against `[i18n] locales`; any other tag is a 400.
+  # The cookie is written here, so the shell is rendered with the chosen locale directly
+  # (`from_request` would still see the old cookie).
+
+  post "/lang/{locale: Locale}" -> Html:
+    response.cookie("lang", I18n.tag(locale))
+    let username = request.cookie("username") ?? ""
+    return Layout.shell(locale, username, all_notes())
 
   # ── Pattern 2: typed form submission with validation errors ───────────────
   # `form NoteForm` binds the URL-encoded request body to NoteForm.
@@ -65,18 +80,19 @@ service Notes at "/":
   # the notes list (listening for note:created from:body) re-fetches its content.
 
   post "/notes" form NoteForm -> Html!BadRequest:
+    let locale = I18n.from_request()
     let author = request.cookie("username") ?? ""
     if author == "":
       Htmx.redirect("/login")
       return html.raw("")
     if form.title == "":
-      return Layout.create_form("Title cannot be empty.")
+      return Layout.create_form(locale, T.err_title_empty(locale))
     if form.content == "":
-      return Layout.create_form("Content cannot be empty.")
+      return Layout.create_form(locale, T.err_content_empty(locale))
     let id = new_note_id() ?!
     insert_note(id, form.title, form.content, author)
     Htmx.trigger("note:created")
-    return Layout.create_form("")
+    return Layout.create_form(locale, "")
 
   # ── Pattern 3: event-driven UI update ────────────────────────────────────
   # The delete button uses hx_swap="none" so no direct DOM swap occurs.
@@ -96,4 +112,4 @@ service Notes at "/":
   @no_openapi
   get "/fragments/notes" -> Html:
     let notes = all_notes()
-    return Layout.notes_list(notes)
+    return Layout.notes_list(I18n.from_request(), notes)

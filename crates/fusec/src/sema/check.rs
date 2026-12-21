@@ -1,3 +1,4 @@
+use crate::i18n::{FUSE_I18N_INTERNAL, FUSE_I18N_WRONG_CONTEXT};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -5,10 +6,14 @@ use crate::ast::{
     Block, CallArg, Capability, Expr, ExprKind, Item, Literal, Pattern, PatternKind, Program,
     RouteDecl, Stmt, StmtKind,
 };
+use crate::callbind::{CallArgSpec, CallBindError, ParamSpec, bind_call_args};
 use crate::diag::Diagnostics;
 use crate::frontend::html_shorthand::{CanonicalizationPhase, validate_named_args_for_phase};
 use crate::frontend::html_tag_builtin::should_use_html_tag_builtin;
 use crate::html_tags::{self, HtmlTagKind};
+/// Type of the value a `.css`/`.js`/`.mjs`/`.svg` import evaluates to (RFC 0024).
+pub(crate) const WEB_ASSET_TYPE: &str = crate::runtime_assets::WEB_ASSET_TYPE;
+
 use crate::loader::{ImportedAsset, ImportedAssetKind, ModuleId, ModuleLink, ModuleMap};
 use crate::refinement::{
     NumberLiteral, RefinementConstraint, base_is_string_like, parse_constraints,
@@ -43,6 +48,10 @@ const FUSE_INTERFACE_DYNAMIC_USE: &str = "FUSE_INTERFACE_DYNAMIC_USE";
 const FUSE_GENERIC_DUPLICATE_TYPE_PARAM: &str = "FUSE_GENERIC_DUPLICATE_TYPE_PARAM";
 const FUSE_GENERIC_CALL_TYPE_ARG: &str = "FUSE_GENERIC_CALL_TYPE_ARG";
 const FUSE_GENERIC_INFERENCE: &str = "FUSE_GENERIC_INFERENCE";
+const FUSE_CALL_UNKNOWN_ARGUMENT: &str = "FUSE_CALL_UNKNOWN_ARGUMENT";
+const FUSE_FUNCTION_AS_VALUE: &str = "FUSE_FUNCTION_AS_VALUE";
+const FUSE_CALL_DUPLICATE_ARGUMENT: &str = "FUSE_CALL_DUPLICATE_ARGUMENT";
+const FUSE_CALL_POSITIONAL_AFTER_NAMED: &str = "FUSE_CALL_POSITIONAL_AFTER_NAMED";
 const FUSE_WHERE_UNKNOWN_INTERFACE: &str = "FUSE_WHERE_UNKNOWN_INTERFACE";
 const FUSE_WHERE_MULTI_CONSTRAINT: &str = "FUSE_WHERE_MULTI_CONSTRAINT";
 const FUSE_FORM_BODY_CONFLICT: &str = "FUSE_FORM_BODY_CONFLICT";
@@ -137,6 +146,11 @@ pub struct Checker<'a> {
     inferred_calls: Vec<InferredCall>,
     /// Generic `impl` methods resolved by member access, keyed by member name.
     method_targets: HashMap<Span, MethodTarget>,
+    /// Names of builtin members (`time.format`, `text.slice`, ...) the checker typed as functions,
+    /// by span. A call through one of them takes positional arguments only (RFC 0023).
+    builtin_member_calls: HashSet<Span>,
+    /// Span of the callee being checked: the one place a function-typed expression is allowed.
+    callee_span: Option<Span>,
     /// Type arguments bound by the most recent generic call.
     call_bindings: HashMap<String, Ty>,
     current_self_type: Option<Ty>,
@@ -267,6 +281,8 @@ impl<'a> Checker<'a> {
             inference_scope: String::new(),
             inferred_calls: Vec::new(),
             method_targets: HashMap::new(),
+            builtin_member_calls: HashSet::new(),
+            callee_span: None,
             call_bindings: HashMap::new(),
             current_self_type: None,
             type_param_scopes: vec![HashMap::new()],
@@ -1329,6 +1345,18 @@ impl<'a> Checker<'a> {
                         .get(&module_id)
                         .map(|p| crate::loader::is_std_htmx_virtual_path(p))
                         .unwrap_or(false);
+                    if self.in_std_i18n_module(module_id)
+                        && name.name == "from_request"
+                        && !self
+                            .declared_capabilities
+                            .contains(&crate::ast::Capability::Network)
+                    {
+                        self.diags.error_with_code(
+                            span,
+                            FUSE_I18N_WRONG_CONTEXT,
+                            "I18n.from_request requires `requires network`; it reads the HTTP request and is only valid in route handler scope",
+                        );
+                    }
                     if is_htmx {
                         if !self
                             .declared_capabilities
@@ -1748,6 +1776,29 @@ impl<'a> Checker<'a> {
     }
 
     fn check_expr(&mut self, expr: &Expr) -> Ty {
+        // Read before checking: checking a callee that contains calls sets it again.
+        let is_callee = self.callee_span == Some(expr.span);
+        let ty = self.check_expr_unrestricted(expr);
+        // Functions are not values: only the native backend lacks them, so the checker is where
+        // the two backends are made to agree.
+        if matches!(ty, Ty::Fn(_))
+            && matches!(
+                expr.kind,
+                ExprKind::Ident(_) | ExprKind::Member { .. } | ExprKind::OptionalMember { .. }
+            )
+            && !is_callee
+        {
+            self.diags.error_with_code(
+                expr.span,
+                FUSE_FUNCTION_AS_VALUE,
+                "a function is not a value: call it, or wrap the call in a function of your own",
+            );
+            return Ty::Unknown;
+        }
+        ty
+    }
+
+    fn check_expr_unrestricted(&mut self, expr: &Expr) -> Ty {
         let hint = self.expected_hint.take();
         if let Some(ty) = self.check_expr_ctor_or(expr, hint.clone()) {
             return ty;
@@ -1865,16 +1916,21 @@ impl<'a> Checker<'a> {
                                     "html block form requires a function that returns Html",
                                 );
                             }
+                            let named = args.iter().any(|arg| arg.name.is_some());
+                            if named {
+                                self.reject_builtin_named_args(args);
+                            }
                             if args.len() < 1 || args.len() > 2 {
                                 self.diags.error(expr.span, "db.* expects 1 or 2 arguments");
                             }
-                            if let Some(first) = args.get(0) {
+                            // With names rejected above, the values were already checked.
+                            if let (false, Some(first)) = (named, args.get(0)) {
                                 let arg_ty = self.check_expr(&first.value);
                                 if !self.is_assignable(&arg_ty, &Ty::String) {
                                     self.type_mismatch(first.span, &Ty::String, &arg_ty);
                                 }
                             }
-                            if let Some(second) = args.get(1) {
+                            if let (false, Some(second)) = (named, args.get(1)) {
                                 let arg_ty = self.check_expr(&second.value);
                                 match arg_ty {
                                     Ty::List(_) | Ty::Unknown => {}
@@ -1905,13 +1961,27 @@ impl<'a> Checker<'a> {
                 if let Some(ty) = self.check_query_schema_call(callee, args, expr.span) {
                     return ty;
                 }
+                let outer_callee = self.callee_span.replace(callee.span);
                 let callee_ty = self.check_expr(callee);
+                self.callee_span = outer_callee;
                 match callee_ty {
                     Ty::Fn(raw_sig) => {
                         let method = match &callee.kind {
                             ExprKind::Member { name, .. } => self.method_targets.remove(&name.span),
                             _ => None,
                         };
+                        let builtin_member = match &callee.kind {
+                            ExprKind::Member { name, .. }
+                            | ExprKind::OptionalMember { name, .. } => {
+                                self.builtin_member_calls.remove(&name.span)
+                            }
+                            _ => false,
+                        };
+                        if builtin_member && args.iter().any(|arg| arg.name.is_some()) {
+                            // Builtins that are not in `builtin_sigs.rs` take positional arguments.
+                            self.reject_builtin_named_args(args);
+                            return *raw_sig.ret;
+                        }
                         let sig = self.instantiate_function_call_sig(
                             expr.span, &raw_sig, args, type_args, method,
                         );
@@ -1927,13 +1997,9 @@ impl<'a> Checker<'a> {
                                 "html block form requires a function that returns Html",
                             );
                         }
-                        for arg in args {
-                            if arg.name.is_some() {
-                                self.diags.error(
-                                    arg.span,
-                                    "named arguments are not supported for function calls",
-                                );
-                            }
+                        if args.iter().any(|arg| arg.name.is_some()) {
+                            self.check_named_call_args(expr.span, &sig, args);
+                            return *sig.ret;
                         }
                         let provided = args.len();
                         let total = sig.params.len();
@@ -1976,9 +2042,7 @@ impl<'a> Checker<'a> {
                     Ty::Unknown => {
                         // Builtins have no signature, but their arguments still
                         // need checking.
-                        for arg in args {
-                            self.check_dynamic_value(&arg.value);
-                        }
+                        self.reject_builtin_named_args(args);
                         Ty::Unknown
                     }
                     _ => {
@@ -2014,7 +2078,14 @@ impl<'a> Checker<'a> {
             ExprKind::InterpString(parts) => {
                 for part in parts {
                     if let crate::ast::InterpPart::Expr(expr) = part {
-                        let _ = self.check_expr(expr);
+                        let ty = self.check_expr(expr);
+                        let inner = ty.unwrap_optional().unwrap_or(&ty);
+                        if matches!(inner, Ty::Locale) {
+                            self.diags.error(
+                                expr.span,
+                                "a Locale cannot be interpolated; use `I18n.tag(l)` for its text",
+                            );
+                        }
                     }
                 }
                 Ty::String
@@ -2166,6 +2237,19 @@ impl<'a> Checker<'a> {
             );
             return Ty::Unknown;
         }
+        if matches!(
+            self.lookup_nominal_type_in_scope_silent(self.module_id, &name.name),
+            Some((Ty::Locale, _))
+        ) {
+            for field in fields {
+                let _ = self.check_expr(&field.value);
+            }
+            self.diags.error(
+                span,
+                "Locale is a built-in scalar and cannot be constructed; get one from `I18n.parse`, `I18n.negotiate`, `I18n.from_request`, `I18n.default` or `I18n.locales`, or from a route parameter, `body` or `form` field",
+            );
+            return Ty::Unknown;
+        }
         // `alias.Type(...)` names a type of the aliased module; its field types
         // resolve there.
         let aliased = split_qualified_type_name(&name.name).and_then(|(alias, item)| {
@@ -2299,6 +2383,20 @@ impl<'a> Checker<'a> {
             }
         }
         let field_ty = match inner {
+            Ty::Struct(ref name_ty) if name_ty == WEB_ASSET_TYPE => {
+                if matches!(name.name.as_str(), "url" | "integrity" | "text") {
+                    Ty::String
+                } else {
+                    self.diags.error(
+                        name.span,
+                        format!(
+                            "unknown field {} on Asset (fields: url, integrity, text)",
+                            name.name
+                        ),
+                    );
+                    Ty::Unknown
+                }
+            }
             Ty::Struct(ref name_ty) => {
                 if associated_receiver {
                     if let Some(resolved) =
@@ -2398,6 +2496,100 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Checks a call that names at least one argument against the callee's parameters:
+    /// positional arguments fill parameters in order, then named arguments fill the rest,
+    /// and every parameter without a default must end up filled exactly once.
+    /// Reports every named argument of a builtin call and checks the values.
+    fn reject_builtin_named_args(&mut self, args: &[CallArg]) {
+        for arg in args {
+            if let Some(name) = &arg.name {
+                self.diags.error_with_code(
+                    arg.span,
+                    FUSE_CALL_UNKNOWN_ARGUMENT,
+                    format!(
+                        "unknown argument `{}`: builtins do not take named arguments",
+                        name.name
+                    ),
+                );
+            }
+            self.check_dynamic_value(&arg.value);
+        }
+    }
+
+    fn check_named_call_args(&mut self, span: Span, sig: &FnSig, args: &[CallArg]) {
+        let (arg_to_param, errors) = bind_args_to_params(&sig.params, args);
+        let mut seen_named = false;
+        for arg in args {
+            if arg.name.is_some() {
+                seen_named = true;
+            } else if seen_named && !arg.is_block_sugar {
+                self.diags.error_with_code(
+                    arg.span,
+                    FUSE_CALL_POSITIONAL_AFTER_NAMED,
+                    "positional argument cannot follow a named argument",
+                );
+            }
+        }
+        let arg_span = |name: &str| {
+            args.iter()
+                .rev()
+                .find(|arg| arg.name.as_ref().is_some_and(|n| n.name == name))
+                .map(|arg| arg.span)
+                .unwrap_or(span)
+        };
+        for err in &errors {
+            match err {
+                CallBindError::UnknownArgument(name) => self.diags.error_with_code(
+                    arg_span(name),
+                    FUSE_CALL_UNKNOWN_ARGUMENT,
+                    format!("unknown argument `{name}`"),
+                ),
+                CallBindError::DuplicateArgument(name) => self.diags.error_with_code(
+                    arg_span(name),
+                    FUSE_CALL_DUPLICATE_ARGUMENT,
+                    format!("argument `{name}` is given more than once"),
+                ),
+                CallBindError::TooManyArguments => self.diags.error_with_code(
+                    span,
+                    "FUSE_WRONG_ARITY",
+                    format!(
+                        "expected at most {} arguments, got {}",
+                        sig.params.len(),
+                        args.len()
+                    ),
+                ),
+            }
+        }
+        if errors.is_empty() {
+            let mut filled = vec![false; sig.params.len()];
+            for idx in arg_to_param.iter().flatten() {
+                filled[*idx] = true;
+            }
+            for (param, filled) in sig.params.iter().zip(filled) {
+                if !filled && !param.has_default {
+                    self.diags.error_with_code(
+                        span,
+                        "FUSE_WRONG_ARITY",
+                        format!("missing argument `{}`", param.name),
+                    );
+                }
+            }
+        }
+        for (arg, param_idx) in args.iter().zip(arg_to_param) {
+            match param_idx.map(|idx| &sig.params[idx]) {
+                Some(param) => {
+                    let arg_ty = self.check_expr_expecting(&arg.value, Some(&param.ty));
+                    if !self.is_assignable(&arg_ty, &param.ty) {
+                        self.type_mismatch(arg.span, &param.ty, &arg_ty);
+                    }
+                }
+                None => {
+                    self.check_expr(&arg.value);
+                }
+            }
+        }
+    }
+
     fn instantiate_function_call_sig(
         &mut self,
         span: Span,
@@ -2419,9 +2611,14 @@ impl<'a> Checker<'a> {
 
         // A component's slot map mixes value types, so it takes no part in inference.
         let is_component = sig.params.iter().any(|param| param.name == "children");
+        let (arg_to_param, _) = bind_args_to_params(&sig.params, args);
         let arg_tys: Vec<Ty> = args
             .iter()
-            .zip(sig.params.iter().map(Some).chain(std::iter::repeat(None)))
+            .zip(
+                arg_to_param
+                    .iter()
+                    .map(|idx| idx.map(|idx| &sig.params[idx])),
+            )
             .map(|(arg, param)| {
                 let is_slot_map = is_component
                     && param.is_some_and(|param| param.name == "slot")
@@ -2450,8 +2647,10 @@ impl<'a> Checker<'a> {
                 bindings.insert(param.name.clone(), self.resolve_type_ref(ty_arg));
             }
         } else {
-            for (param, arg_ty) in sig.params.iter().zip(arg_tys.iter()) {
-                self.collect_type_param_inference(&param.ty, arg_ty, &mut bindings);
+            for (param_idx, arg_ty) in arg_to_param.iter().zip(arg_tys.iter()) {
+                if let Some(idx) = param_idx {
+                    self.collect_type_param_inference(&sig.params[*idx].ty, arg_ty, &mut bindings);
+                }
             }
             let mut missing = Vec::new();
             for param in &sig.type_params {
@@ -3114,6 +3313,40 @@ impl<'a> Checker<'a> {
         name: &crate::ast::Ident,
         base: &Expr,
     ) -> Ty {
+        let ty = self.lookup_external_member_ty(external, name, base);
+        let Ty::Fn(mut sig) = ty else {
+            return ty;
+        };
+        // Parameter names and optional flags come from the shared table (RFC 0023); builtins
+        // that are not in it take positional arguments only.
+        match crate::builtin_sigs::builtin_params(&format!("{external}.{}", name.name)) {
+            Some(params) => {
+                debug_assert_eq!(
+                    params.len(),
+                    sig.params.len(),
+                    "builtin_sigs.rs and the checker disagree on {external}.{}",
+                    name.name
+                );
+                if params.len() == sig.params.len() {
+                    for (param, listed) in sig.params.iter_mut().zip(params) {
+                        param.name = listed.name.to_string();
+                        param.has_default = listed.optional;
+                    }
+                }
+            }
+            None => {
+                self.builtin_member_calls.insert(name.span);
+            }
+        }
+        Ty::Fn(sig)
+    }
+
+    fn lookup_external_member_ty(
+        &mut self,
+        external: &str,
+        name: &crate::ast::Ident,
+        base: &Expr,
+    ) -> Ty {
         match external {
             "db" => self.lookup_db_member(name),
             "query" => self.lookup_query_member(name, base),
@@ -3127,7 +3360,9 @@ impl<'a> Checker<'a> {
             "http.error" => self.lookup_http_error_member(name),
             "time" => self.lookup_time_member(name),
             "crypto" => self.lookup_crypto_member(name),
-            "text" | "list" | "fs" | "process" => self.lookup_tooling_member(external, name),
+            "text" | "list" | "fs" | "process" | "i18n" => {
+                self.lookup_tooling_member(external, name)
+            }
             FS_ERROR if matches!(name.name.as_str(), "code" | "message" | "path") => Ty::String,
             _ => {
                 self.diags.error(
@@ -3158,6 +3393,19 @@ impl<'a> Checker<'a> {
                 Self::fs_result(Ty::Unit),
             ),
             ("process", "exit") => (vec![("code", Ty::Int)], Ty::Unit),
+            ("i18n", "parse") => (
+                vec![("tag", Ty::String), ("locales", Ty::String)],
+                Ty::Option(Box::new(Ty::String)),
+            ),
+            ("i18n", "plural") => (vec![("tag", Ty::String), ("n", Ty::Int)], Ty::String),
+            ("i18n", "negotiate") => (
+                vec![
+                    ("header", Ty::Option(Box::new(Ty::String))),
+                    ("locales", Ty::String),
+                    ("default", Ty::String),
+                ],
+                Ty::String,
+            ),
             _ => {
                 self.diags.error(
                     name.span,
@@ -3177,6 +3425,16 @@ impl<'a> Checker<'a> {
                 self.require_capability(name.span, Capability::Fs, "fs call");
             }
             "process" => self.check_exit_context(name.span),
+            "i18n" if !self.in_generated_i18n_module(self.module_id) => {
+                self.diags.error_with_code(
+                    name.span,
+                    FUSE_I18N_INTERNAL,
+                    format!(
+                        "i18n.{} is internal to `std:i18n`; use `import I18n from \"std:i18n\"`",
+                        name.name
+                    ),
+                );
+            }
             _ => {}
         }
         Ty::Fn(FnSig {
@@ -3191,6 +3449,30 @@ impl<'a> Checker<'a> {
                 .collect(),
             ret: Box::new(ret),
         })
+    }
+
+    /// `std:i18n` and the modules generated from catalogs may use the internal `i18n.*` builtins.
+    fn in_generated_i18n_module(&self, module_id: ModuleId) -> bool {
+        self.module_paths.get(&module_id).is_some_and(|p| {
+            crate::loader::is_std_i18n_virtual_path(p)
+                || crate::loader::is_i18n_catalog_virtual_path(p)
+        })
+    }
+
+    /// The type named `name`, declared as a record in `module_id`. `std:i18n`'s `Locale` is the
+    /// one declaration that is a scalar (RFC 0022).
+    fn struct_ty(&self, module_id: ModuleId, name: &str) -> Ty {
+        if name == "Locale" && self.in_std_i18n_module(module_id) {
+            Ty::Locale
+        } else {
+            Ty::Struct(name.to_string())
+        }
+    }
+
+    fn in_std_i18n_module(&self, module_id: ModuleId) -> bool {
+        self.module_paths
+            .get(&module_id)
+            .is_some_and(|p| crate::loader::is_std_i18n_virtual_path(p))
     }
 
     fn fs_result(ok: Ty) -> Ty {
@@ -4255,7 +4537,7 @@ impl<'a> Checker<'a> {
                 return None;
             };
             if symbols.types.contains_key(item_name) {
-                return Some((Ty::Struct(item_name.to_string()), Some(link.id)));
+                return Some((self.struct_ty(link.id, item_name), Some(link.id)));
             }
             if symbols.enums.contains_key(item_name) {
                 return Some((Ty::Enum(item_name.to_string()), Some(link.id)));
@@ -4273,7 +4555,7 @@ impl<'a> Checker<'a> {
             return None;
         }
         if self.symbols.types.contains_key(name) {
-            return Some((Ty::Struct(name.to_string()), Some(self.module_id)));
+            return Some((self.struct_ty(self.module_id, name), Some(self.module_id)));
         }
         if self.symbols.enums.contains_key(name) {
             return Some((Ty::Enum(name.to_string()), Some(self.module_id)));
@@ -4289,7 +4571,7 @@ impl<'a> Checker<'a> {
         if let Some(link) = self.import_items.get(name) {
             if let Some(symbols) = self.module_symbols.get(&link.id) {
                 if symbols.types.contains_key(name) {
-                    return Some((Ty::Struct(name.to_string()), Some(link.id)));
+                    return Some((self.struct_ty(link.id, name), Some(link.id)));
                 }
                 if symbols.enums.contains_key(name) {
                     return Some((Ty::Enum(name.to_string()), Some(link.id)));
@@ -4407,7 +4689,7 @@ impl<'a> Checker<'a> {
             let link = module_map.get(module_name)?;
             let symbols = self.module_symbols.get(&link.id)?;
             if symbols.types.contains_key(item_name) {
-                return Some((Ty::Struct(item_name.to_string()), Some(link.id)));
+                return Some((self.struct_ty(link.id, item_name), Some(link.id)));
             }
             if symbols.enums.contains_key(item_name) {
                 return Some((Ty::Enum(item_name.to_string()), Some(link.id)));
@@ -4416,7 +4698,7 @@ impl<'a> Checker<'a> {
         }
         let symbols = self.module_symbols.get(&module_id).unwrap_or(self.symbols);
         if symbols.types.contains_key(name) {
-            return Some((Ty::Struct(name.to_string()), Some(module_id)));
+            return Some((self.struct_ty(module_id, name), Some(module_id)));
         }
         if symbols.enums.contains_key(name) {
             return Some((Ty::Enum(name.to_string()), Some(module_id)));
@@ -4428,7 +4710,7 @@ impl<'a> Checker<'a> {
         let link = import_items.get(name)?;
         let symbols = self.module_symbols.get(&link.id)?;
         if symbols.types.contains_key(name) {
-            return Some((Ty::Struct(name.to_string()), Some(link.id)));
+            return Some((self.struct_ty(link.id, name), Some(link.id)));
         }
         if symbols.enums.contains_key(name) {
             return Some((Ty::Enum(name.to_string()), Some(link.id)));
@@ -4644,6 +4926,7 @@ impl<'a> Checker<'a> {
         match asset.kind {
             ImportedAssetKind::Markdown => Ty::String,
             ImportedAssetKind::Json => Ty::Unknown,
+            ImportedAssetKind::Web => Ty::Struct(WEB_ASSET_TYPE.to_string()),
         }
     }
 
@@ -5217,7 +5500,7 @@ impl<'a> Checker<'a> {
                     return Ty::Unknown;
                 };
                 if symbols.types.contains_key(item_name) {
-                    return Ty::Struct(item_name.to_string());
+                    return self.struct_ty(link.id, item_name);
                 }
                 if symbols.enums.contains_key(item_name) {
                     return Ty::Enum(item_name.to_string());
@@ -5265,7 +5548,7 @@ impl<'a> Checker<'a> {
             _ => {
                 let symbols = self.module_symbols.get(&module_id).unwrap_or(self.symbols);
                 if symbols.types.contains_key(name) {
-                    return Ty::Struct(name.to_string());
+                    return self.struct_ty(module_id, name);
                 }
                 if symbols.enums.contains_key(name) {
                     return Ty::Enum(name.to_string());
@@ -5288,7 +5571,7 @@ impl<'a> Checker<'a> {
                 if let Some(link) = import_items.get(name) {
                     if let Some(symbols) = self.module_symbols.get(&link.id) {
                         if symbols.types.contains_key(name) {
-                            return Ty::Struct(name.to_string());
+                            return self.struct_ty(link.id, name);
                         }
                         if symbols.enums.contains_key(name) {
                             return Ty::Enum(name.to_string());
@@ -5481,6 +5764,12 @@ impl<'a> Checker<'a> {
         match (value, target) {
             (Ty::Boxed(value_inner), _) => self.is_assignable(value_inner, target),
             (_, Ty::Boxed(target_inner)) => self.is_assignable(value, target_inner),
+            // `std:i18n` builds its `Locale`s from the configured strings (RFC 0022).
+            (Ty::String, Ty::Locale) | (Ty::Locale, Ty::String)
+                if self.in_std_i18n_module(self.module_id) =>
+            {
+                true
+            }
             (Ty::Refined { base, .. }, _) => self.is_assignable(base, target),
             (Ty::Result(value_ok, value_err), Ty::Result(target_ok, target_err)) => {
                 self.is_assignable(value_ok, target_ok) && self.is_assignable(value_err, target_err)
@@ -5834,6 +6123,21 @@ impl<'a> Checker<'a> {
                 let ty_name = parts.next().unwrap_or("").trim();
                 if name.is_empty() || ty_name.is_empty() {
                     self.diags.error(route.path.span, "invalid route parameter");
+                } else if let Some((module, item)) = split_qualified_type_name(ty_name)
+                    .filter(|(module, item)| is_simple_ident(module) && is_simple_ident(item))
+                {
+                    // Only `I18n.Locale` (RFC 0022) is a qualified route param type.
+                    let ty = self.resolve_simple_type_name(ty_name, route.path.span);
+                    if matches!(ty, Ty::Locale) {
+                        out.push((name.to_string(), ty));
+                    } else {
+                        if !matches!(ty, Ty::Unknown) {
+                            self.diags.error(
+                                route.path.span,
+                                format!("unsupported route param type {module}.{item}"),
+                            );
+                        }
+                    }
                 } else if !is_simple_ident(ty_name) {
                     self.diags.error(
                         route.path.span,
@@ -6485,4 +6789,27 @@ fn block_can_end_without_value(block: &Block) -> bool {
             .iter()
             .any(|(_, block)| block_can_end_without_value(block)),
     }
+}
+
+/// Maps each call argument to the parameter it fills (`None` when it fits no parameter).
+/// Without named arguments this pairs arguments with parameters by position.
+fn bind_args_to_params(
+    params: &[ParamSig],
+    args: &[CallArg],
+) -> (Vec<Option<usize>>, Vec<CallBindError>) {
+    let params: Vec<ParamSpec<'_>> = params
+        .iter()
+        .map(|param| ParamSpec {
+            name: &param.name,
+            has_default: param.has_default,
+        })
+        .collect();
+    let args: Vec<CallArgSpec<'_>> = args
+        .iter()
+        .map(|arg| CallArgSpec {
+            name: arg.name.as_ref().map(|name| name.name.as_str()),
+        })
+        .collect();
+    let (plan, errors) = bind_call_args(&params, &args);
+    (plan.arg_to_param, errors)
 }

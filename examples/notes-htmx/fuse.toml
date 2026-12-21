@@ -5,3 +5,10 @@ backend = "native"
 
 [build]
 openapi = "build/openapi.json"
+
+[i18n]
+default = "en"
+locales = ["en", "de"]
+
+[i18n.catalogs]
+ui = "i18n/ui"

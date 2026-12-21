@@ -21,6 +21,7 @@ import Auth from "./auth"             # module import
 import {verify} from "./crypto_util"  # named import
 import Docs from "./README.md"        # asset import (String)
 import Seeds from "./seed.json"       # asset import (decoded value)
+import Style from "./style.css"       # web asset import (Asset: url, integrity, text)
 
 config App:                           # config block
   port: Int = env_int("PORT") ?? 3000
@@ -434,7 +435,19 @@ fn range_check(value: Int, min: Int = 0, max: Int = 100) -> Bool:
   return value >= min and value <= max
 
 range_check(value = 50, max = 80)
+range_check(50, max = 80)         # positional first, then named
+range_check(max = 80, value = 50) # named arguments in any order
 ```
+
+Positional arguments come first. A name must be a parameter of the function, each parameter can be
+given once, and a parameter without a default must be given. Arguments are evaluated in the order
+you write them. Named arguments work for functions, imported and module-qualified functions
+(`Lib.range_check(value = 1)`), and methods. Builtins with a fixed parameter list take them too
+(`text.slice("hello", count = 2, start = 1)`, `time.format(epoch = 0, fmt = "%Y")`,
+`http.get(url, timeout_ms = 5000)`); the table is in `spec/runtime.md`. Builtins without one
+(`print`, `log`, `db.*`) take positional arguments only. Skipping an optional parameter passes
+`null` for it. In the editor, signature help follows the name you are typing, completion offers `name = `
+for the parameters not yet given, and renaming a parameter renames the names at call sites.
 
 Functions are module-scoped. Unqualified calls resolve in the current module first,
 then named imports.
@@ -1105,9 +1118,43 @@ These helpers require `requires network` and are valid only inside route handler
 HTMX requests are still ordinary routes; returning `Html` sets
 `Content-Type: text/html; charset=utf-8`.
 
+### Locales (`std:i18n`)
+
+`std:i18n` gives server-rendered apps a closed set of configured languages (RFC 0020). Declare them
+in `fuse.toml`:
+
+```toml
+[i18n]
+default = "en"
+locales = ["en", "de"]
+```
+
+```fuse
+requires network
+import I18n from "std:i18n"
+
+service Site at "/":
+  get "/" -> Html:
+    let locale = I18n.from_request()   # `lang` cookie, then Accept-Language, then default
+    return html(lang=I18n.tag(locale)):
+      body(): "..."
+```
+
+- `I18n.default()`, `I18n.locales()`, `I18n.tag(l)`
+- `I18n.parse(tag)` returns `Locale?`; `I18n.negotiate(header)` and `I18n.from_request()` return `Locale`
+- only `from_request` needs `requires network`; the rest are pure
+- `Locale` is a built-in scalar: no literal, no constructor, no `.tag` field, not interpolatable, so
+  every value is a configured one; `"de"` on the wire; valid as a `body`/`form` field and as a
+  route parameter `{lang: Locale}` (imported by name), where any other tag is a `400`
+
+Typed message catalogs: declare `[i18n.catalogs]` and `import T from "i18n:ui"`; each message key
+becomes a function `T.key(locale, ...)` checked against the default locale's file.
+
+Full rules: [guides/i18n.md](i18n.md) and `spec/runtime.md`.
+
 ### HTML builtins
 
-`html.text(s)`, `html.raw(s)`, `html.node(tag, attrs, children)`, `html.render(h) -> String`
+`html.text(value)`, `html.raw(value)`, `html.node(name, attrs, children)`, `html.render(value) -> String`
 `svg.inline(path: String) -> Html` (requires `FUSE_SVG_DIR` or package-relative path)
 
 Bare string literals in HTML blocks lower to `html.text(...)` automatically.
@@ -1204,6 +1251,35 @@ fn seed_db():
 
 Asset imports are values, not modules. Only `import Name from "path.ext"` is
 supported for asset files (no named or aliased asset imports).
+
+### Web assets (CSS, JS, SVG)
+
+`.css`, `.js`, `.mjs` and `.svg` imports give an `Asset` with `url`, `integrity` and `text`. A
+misspelled or missing file is a compile error, and the file travels with the program, so AOT
+binaries need no files at run time.
+
+```fuse
+import Style from "./style.css"
+import App   from "./app.js"
+import Logo  from "./logo.svg"
+
+service Site at "/":
+  get "/" -> Html:
+    return html():
+      head():
+        link(rel="stylesheet" href=Style.url integrity=Style.integrity)
+      body():
+        div(): html.raw(Logo.text)       # inline SVG
+        script(src=App.url type="module")
+```
+
+- `url` is `/_assets/<stem>.<hash>.<ext>`, named by content, and the runtime serves it itself
+  (`GET`/`HEAD`) with `Cache-Control: public, max-age=31536000, immutable`. No `FUSE_STATIC_DIR`
+  or `FUSE_ASSET_MAP` is needed.
+- `integrity` is a `sha384-...` Subresource Integrity digest; `text` is the file's contents.
+- FUSE does not bundle or rewrite these files. `url(...)` inside a stylesheet and `import` between
+  scripts are not rewritten, so use absolute URLs there or a bundler step (`[assets.hooks]`).
+- `asset("path")` and `svg.inline("path")` still work for files FUSE does not import.
 
 ---
 
@@ -1345,9 +1421,9 @@ Not allowed in route bodies, `spawn` blocks, `transaction:` blocks, or `test` bl
 |---|---|
 | `asset(path: String) -> String` | Resolve hashed public URL (requires `FUSE_ASSET_MAP`) |
 | `svg.inline(path: String) -> Html` | Inline SVG as `Html` |
-| `html.text(s: String) -> Html` | Text node (escaped on render) |
-| `html.raw(s: String) -> Html` | Unescaped HTML node |
-| `html.render(h: Html) -> String` | Render `Html` to string |
+| `html.text(value: String) -> Html` | Text node (escaped on render) |
+| `html.raw(value: String) -> Html` | Unescaped HTML node |
+| `html.render(value: Html) -> String` | Render `Html` to string |
 
 ---
 

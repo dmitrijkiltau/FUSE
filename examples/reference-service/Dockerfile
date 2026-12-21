@@ -35,6 +35,7 @@ COPY .fuse/build/program.aot /app/app-aot
 COPY fuse.toml /app/fuse.toml
 COPY src /app/src
 COPY assets /app/assets
+COPY public /app/public
 
 RUN chmod +x /app/app-aot \
   && chmod +x /usr/local/bin/fuse \
@@ -47,7 +48,7 @@ USER appuser
 ENV FUSE_HOST=0.0.0.0
 ENV APP_PORT=3000
 ENV FUSE_DB_URL=sqlite:///app/data/reference-service.db
-ENV FUSE_STATIC_DIR=/app
+ENV FUSE_STATIC_DIR=/app/public
 
 EXPOSE 3000
 

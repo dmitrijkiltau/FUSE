@@ -9,6 +9,8 @@ use crate::manifest::build_transitive_deps;
 
 use crate::ast::{FieldDecl, ImportDecl, ImportSpec, Item, Program, TypeDecl, TypeDerive};
 use crate::diag::{Diag, Diagnostics};
+use crate::i18n::{self, I18nConfig};
+use crate::i18n_catalog;
 use crate::parse_source;
 use crate::span::Span;
 
@@ -38,48 +40,62 @@ const FUSE_SYMBOL_DUPLICATE: &str = "FUSE_SYMBOL_DUPLICATE";
 const STD_HTMX_MODULE: &str = r#"
 requires network
 
+## True when the request was made by htmx (`HX-Request`).
 fn is_request() -> Bool:
   return (request.header("hx-request") ?? "") == "true"
 
+## True when the request comes from an `hx-boost` element (`HX-Boosted`).
 fn is_boosted() -> Bool:
   return (request.header("hx-boosted") ?? "") == "true"
 
+## Id of the target element (`HX-Target`), if any.
 fn target() -> String?:
   return request.header("hx-target")
 
+## Id of the element that triggered the request (`HX-Trigger`), if any.
 fn trigger_id() -> String?:
   return request.header("hx-trigger")
 
+## Name of the element that triggered the request (`HX-Trigger-Name`), if any.
 fn trigger_name() -> String?:
   return request.header("hx-trigger-name")
 
+## Browser URL when the request was made (`HX-Current-URL`), if any.
 fn current_url() -> String?:
   return request.header("hx-current-url")
 
+## Ask the browser to fire `event` after the response (`HX-Trigger`).
 fn trigger(event: String):
   response.header("HX-Trigger", event)
 
+## Like `trigger`, with a JSON `payload` as the event detail. An invalid payload is logged and ignored.
 fn trigger_with(event: String, payload: String):
   if json.is_valid(payload):
     response.header("HX-Trigger", "{\"${event}\": ${payload}}")
   else:
     log("warn", "Htmx.trigger_with: payload is not valid JSON; call has no effect")
 
+## Redirect the browser client-side (`HX-Redirect`).
 fn redirect(url: String):
   response.header("HX-Redirect", url)
 
+## Push `url` onto the browser history (`HX-Push-Url`).
 fn push_url(url: String):
   response.header("HX-Push-Url", url)
 
+## Replace the current browser URL (`HX-Replace-Url`).
 fn replace_url(url: String):
   response.header("HX-Replace-Url", url)
 
+## Make the browser reload the page (`HX-Refresh`).
 fn refresh():
   response.header("HX-Refresh", "true")
 
+## Swap into the element matching `selector` instead (`HX-Retarget`).
 fn retarget(selector: String):
   response.header("HX-Retarget", selector)
 
+## Override the swap mode of the response (`HX-Reswap`).
 fn reswap(mode: String):
   response.header("HX-Reswap", mode)
 "#;
@@ -210,12 +226,22 @@ pub struct ModuleUnit {
 pub enum ImportedAssetKind {
     Markdown,
     Json,
+    /// `.css`, `.js`, `.mjs`, `.svg` (RFC 0024): served at a content-hashed URL.
+    Web,
 }
 
 #[derive(Clone, Debug)]
 pub enum ImportedAssetValue {
     Markdown(String),
     Json(rt_json::JsonValue),
+    Web(crate::runtime_assets::WebAsset),
+}
+
+/// The value of a web asset import, `None` when the extension is not a web asset kind.
+pub fn imported_web_asset_value(path: &Path, text: String) -> Option<ImportedAssetValue> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let stem = path.file_stem()?.to_str()?;
+    crate::runtime_assets::build_web_asset(stem, &ext, text).map(ImportedAssetValue::Web)
 }
 
 #[derive(Clone, Debug)]
@@ -239,6 +265,9 @@ pub fn classify_import_path(raw: &str) -> ImportPathKind {
     if raw == "std:htmx" || raw == "<std:htmx>" {
         return ImportPathKind::Module;
     }
+    if raw == "std:i18n" || raw == "<std:i18n>" || raw.starts_with("i18n:") {
+        return ImportPathKind::Module;
+    }
     classify_path_extension(Path::new(raw))
 }
 
@@ -250,6 +279,7 @@ fn classify_path_extension(path: &Path) -> ImportPathKind {
         "fuse" => ImportPathKind::Module,
         "md" => ImportPathKind::Asset(ImportedAssetKind::Markdown),
         "json" => ImportPathKind::Asset(ImportedAssetKind::Json),
+        "css" | "js" | "mjs" | "svg" => ImportPathKind::Asset(ImportedAssetKind::Web),
         _ => ImportPathKind::UnsupportedAssetExtension,
     }
 }
@@ -258,6 +288,34 @@ fn classify_path_extension(path: &Path) -> ImportPathKind {
 pub struct ModuleRegistry {
     pub root: ModuleId,
     pub modules: HashMap<ModuleId, ModuleUnit>,
+    /// Files read for `i18n:` catalogs. They are not modules, but a change to one changes the
+    /// generated module, so caches must treat them as inputs.
+    pub i18n_inputs: Vec<PathBuf>,
+    /// What editors need to show a catalog function: its default-locale file and one entry per
+    /// key. Keyed by the catalog module's virtual path.
+    pub i18n_catalog_docs: HashMap<PathBuf, CatalogDocs>,
+    /// Source text of the built-in `std:` modules that are generated rather than read from a
+    /// file, keyed by virtual path. Editors index it to hover on their members.
+    pub virtual_sources: HashMap<PathBuf, String>,
+}
+
+/// The default-locale catalog file behind one `i18n:` module.
+#[derive(Clone, Debug, Default)]
+pub struct CatalogDocs {
+    pub file: PathBuf,
+    pub text: String,
+    pub keys: Vec<CatalogKeyDoc>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CatalogKeyDoc {
+    pub name: String,
+    /// The quoted key in `file`.
+    pub span: Span,
+    /// `fn name(locale: I18n.Locale, ...) -> String`
+    pub signature: String,
+    /// `(locale, message)` for every locale that defines the key.
+    pub messages: Vec<(String, String)>,
 }
 
 impl ModuleRegistry {
@@ -291,6 +349,9 @@ pub fn load_program_with_modules_and_deps(
     let mut registry = ModuleRegistry {
         root,
         modules: loader.modules,
+        i18n_inputs: loader.i18n_inputs,
+        i18n_catalog_docs: loader.i18n_catalog_docs,
+        virtual_sources: loader.virtual_sources,
     };
     crate::frontend::canonicalize::canonicalize_registry(&mut registry);
     (registry, loader.diags.into_vec())
@@ -314,6 +375,9 @@ pub fn load_program_with_modules_and_deps_and_overrides(
     let mut registry = ModuleRegistry {
         root,
         modules: loader.modules,
+        i18n_inputs: loader.i18n_inputs,
+        i18n_catalog_docs: loader.i18n_catalog_docs,
+        virtual_sources: loader.virtual_sources,
     };
     crate::frontend::canonicalize::canonicalize_registry(&mut registry);
     (registry, loader.diags.into_vec())
@@ -335,6 +399,10 @@ struct ModuleLoader {
     source_overrides: HashMap<PathBuf, String>,
     diags: Diagnostics,
     global_names: HashMap<String, (ModuleId, Span)>,
+    i18n_inputs: Vec<PathBuf>,
+    i18n_catalog_docs: HashMap<PathBuf, CatalogDocs>,
+    virtual_sources: HashMap<PathBuf, String>,
+    i18n_config: Option<(I18nConfig, bool)>,
 }
 
 impl ModuleLoader {
@@ -350,6 +418,10 @@ impl ModuleLoader {
             source_overrides: HashMap::new(),
             diags: Diagnostics::default(),
             global_names: HashMap::new(),
+            i18n_inputs: Vec::new(),
+            i18n_catalog_docs: HashMap::new(),
+            virtual_sources: HashMap::new(),
+            i18n_config: None,
         }
     }
 
@@ -377,6 +449,10 @@ impl ModuleLoader {
             source_overrides,
             diags: Diagnostics::default(),
             global_names: HashMap::new(),
+            i18n_inputs: Vec::new(),
+            i18n_catalog_docs: HashMap::new(),
+            virtual_sources: HashMap::new(),
+            i18n_config: None,
         }
     }
 
@@ -437,6 +513,9 @@ impl ModuleLoader {
                 }
             }
         };
+        if is_std_htmx_virtual_path(&key) || is_std_i18n_virtual_path(&key) {
+            self.virtual_sources.insert(key.clone(), src.clone());
+        }
         let (program, mut diags) = parse_source(&src);
         for diag in &mut diags {
             diag.path = Some(key.clone());
@@ -512,10 +591,12 @@ impl ModuleLoader {
                 }
                 ImportSpec::ModuleFrom { name, path } => match classify_import_path(&path.value) {
                     ImportPathKind::Module => {
-                        let module_id = self.load_std_module(&path.value, span).or_else(|| {
-                            let path = self.resolve_path(&base_dir, &path.value, path.span);
-                            self.load_module(&path, None, span)
-                        });
+                        let module_id = self
+                            .load_std_module(&path.value, &importer_path, span)
+                            .or_else(|| {
+                                let path = self.resolve_path(&base_dir, &path.value, path.span);
+                                self.load_module(&path, None, span)
+                            });
                         if let Some(module_id) = module_id {
                             self.insert_module_alias(&mut module_map, &name.name, module_id);
                         }
@@ -540,10 +621,12 @@ impl ModuleLoader {
                 ImportSpec::AliasFrom { alias, path, .. } => {
                     match classify_import_path(&path.value) {
                         ImportPathKind::Module => {
-                            let module_id = self.load_std_module(&path.value, span).or_else(|| {
-                                let path = self.resolve_path(&base_dir, &path.value, path.span);
-                                self.load_module(&path, None, span)
-                            });
+                            let module_id = self
+                                .load_std_module(&path.value, &importer_path, span)
+                                .or_else(|| {
+                                    let path = self.resolve_path(&base_dir, &path.value, path.span);
+                                    self.load_module(&path, None, span)
+                                });
                             if let Some(module_id) = module_id {
                                 self.insert_module_alias(&mut module_map, &alias.name, module_id);
                             }
@@ -568,10 +651,12 @@ impl ModuleLoader {
                 }
                 ImportSpec::NamedFrom { names, path } => match classify_import_path(&path.value) {
                     ImportPathKind::Module => {
-                        let module_id = self.load_std_module(&path.value, span).or_else(|| {
-                            let path = self.resolve_path(&base_dir, &path.value, path.span);
-                            self.load_module(&path, None, span)
-                        });
+                        let module_id = self
+                            .load_std_module(&path.value, &importer_path, span)
+                            .or_else(|| {
+                                let path = self.resolve_path(&base_dir, &path.value, path.span);
+                                self.load_module(&path, None, span)
+                            });
                         let Some(module_id) = module_id else {
                             continue;
                         };
@@ -812,7 +897,10 @@ impl ModuleLoader {
         let Some(unit) = self.modules.get(&module_id) else {
             return;
         };
-        if is_std_error_virtual_path(&unit.path) {
+        if is_std_error_virtual_path(&unit.path)
+            || is_std_i18n_virtual_path(&unit.path)
+            || is_i18n_catalog_virtual_path(&unit.path)
+        {
             return;
         }
         for item in &unit.program.items {
@@ -949,7 +1037,12 @@ impl ModuleLoader {
         Some(self.workspace_root.join(normalized_rel))
     }
 
-    fn load_std_module(&mut self, name: &str, span: Span) -> Option<ModuleId> {
+    fn load_std_module(
+        &mut self,
+        name: &str,
+        importer_path: &Path,
+        span: Span,
+    ) -> Option<ModuleId> {
         if name == "std.Error" || name == "<std.Error>" {
             let path = std_error_virtual_path();
             if let Some(id) = self.by_path.get(&path) {
@@ -964,7 +1057,180 @@ impl ModuleLoader {
             }
             return self.load_module(&path, Some(STD_HTMX_MODULE), span);
         }
+        if name == "std:i18n" || name == "<std:i18n>" {
+            let path = std_i18n_virtual_path();
+            if let Some(id) = self.by_path.get(&path) {
+                return Some(*id);
+            }
+            let (config, _) = self.i18n_config(importer_path, span);
+            let source = i18n::module_source(&config);
+            return self.load_module(&path, Some(&source), span);
+        }
+        if let Some(catalog) = name.strip_prefix("i18n:") {
+            let path = i18n_catalog_virtual_path(catalog);
+            if let Some(id) = self.by_path.get(&path) {
+                return Some(*id);
+            }
+            let source = self.i18n_catalog_source(catalog, importer_path, span);
+            return self.load_module(&path, Some(&source), span);
+        }
         None
+    }
+
+    /// The validated `[i18n]` configuration of the workspace's `fuse.toml` (RFC 0020). Problems
+    /// are reported at the import; a one-locale fallback keeps the module loadable so they do not
+    /// cascade into unrelated errors.
+    fn i18n_config(&mut self, importer_path: &Path, span: Span) -> (I18nConfig, bool) {
+        if let Some(cached) = &self.i18n_config {
+            return cached.clone();
+        }
+        let result = self.read_i18n_config(importer_path, span);
+        self.i18n_config = Some(result.clone());
+        result
+    }
+
+    fn read_i18n_config(&mut self, importer_path: &Path, span: Span) -> (I18nConfig, bool) {
+        let manifest = crate::manifest::parse_manifest(&self.workspace_root);
+        match I18nConfig::validate(manifest.as_ref().and_then(|m| m.i18n.as_ref())) {
+            Ok(config) => (config, true),
+            Err(problems) => {
+                for (code, message) in problems {
+                    self.diags.error_at_path_with_code(
+                        importer_path.to_path_buf(),
+                        span,
+                        code,
+                        message,
+                    );
+                }
+                (
+                    I18nConfig {
+                        default: "en".to_string(),
+                        locales: vec!["en".to_string()],
+                        cookie: i18n::DEFAULT_COOKIE.to_string(),
+                        catalogs: Vec::new(),
+                    },
+                    false,
+                )
+            }
+        }
+    }
+
+    /// Source of the module for `import X from "i18n:<catalog>"` (RFC 0020, stage 2). Problems
+    /// are reported on the catalog files; when there are any, the module is built from the
+    /// default locale alone so the importer sees the signatures without a cascade of errors.
+    fn i18n_catalog_source(&mut self, catalog: &str, importer_path: &Path, span: Span) -> String {
+        let (config, valid) = self.i18n_config(importer_path, span);
+        let empty = "import I18n from \"std:i18n\"\n".to_string();
+        if !valid {
+            return empty;
+        }
+        let Some((_, dir)) = config.catalogs.iter().find(|(name, _)| name == catalog) else {
+            self.diags.error_at_path_with_code(
+                importer_path.to_path_buf(),
+                span,
+                i18n::FUSE_I18N_CATALOG_UNKNOWN,
+                format!("no catalog `{catalog}` in [i18n.catalogs] of fuse.toml"),
+            );
+            return empty;
+        };
+        let dir = self.workspace_root.join(dir);
+        let mut texts: Vec<(String, PathBuf, String)> = Vec::new();
+        let mut missing = false;
+        for locale in &config.locales {
+            let file = dir.join(format!("{locale}.json"));
+            let key = self.normalize_path(&file);
+            self.i18n_inputs.push(key.clone());
+            let text = match self.source_overrides.get(&key) {
+                Some(text) => Ok(text.clone()),
+                None => fs::read_to_string(&key),
+            };
+            match text {
+                Ok(text) => texts.push((locale.clone(), key, text)),
+                Err(err) => {
+                    missing = true;
+                    self.diags.error_at_path_with_code(
+                        importer_path.to_path_buf(),
+                        span,
+                        i18n::FUSE_I18N_CATALOG_MISSING,
+                        format!(
+                            "catalog `{catalog}` has no readable {}: {err}",
+                            key.display()
+                        ),
+                    );
+                }
+            }
+        }
+        let mut problems = Vec::new();
+        let mut parsed = Vec::new();
+        for (locale, _, text) in &texts {
+            let (messages, found) = i18n_catalog::parse_catalog(locale, text);
+            problems.extend(found);
+            parsed.push((locale.clone(), messages));
+        }
+        if !missing {
+            problems.extend(i18n_catalog::validate(&config, &parsed));
+        }
+        let failed = missing || !problems.is_empty();
+        for problem in problems {
+            let found = texts
+                .iter()
+                .find(|(locale, _, _)| *locale == problem.locale);
+            let (path, text) = match found {
+                Some((_, path, text)) => (path.clone(), text.as_str()),
+                None => (importer_path.to_path_buf(), ""),
+            };
+            let spans = i18n_catalog::key_spans(text);
+            let at = problem
+                .key
+                .as_deref()
+                .and_then(|key| spans.get(key))
+                .map(|(start, end)| Span::new(*start, *end))
+                .unwrap_or_default();
+            self.diags
+                .error_at_path_with_code(path, at, problem.code, problem.message);
+        }
+        if failed {
+            parsed.retain(|(locale, _)| *locale == config.default);
+        }
+        if let Some((_, file, text)) = texts
+            .iter()
+            .find(|(locale, _, _)| *locale == config.default)
+        {
+            let spans = i18n_catalog::key_spans(text);
+            let default = parsed
+                .iter()
+                .find(|(locale, _)| *locale == config.default)
+                .map(|(_, messages)| messages);
+            let keys = default
+                .into_iter()
+                .flatten()
+                .map(|(name, message)| CatalogKeyDoc {
+                    name: name.clone(),
+                    span: spans
+                        .get(name)
+                        .map(|(start, end)| Span::new(*start, *end))
+                        .unwrap_or_default(),
+                    signature: i18n_catalog::signature(name, message),
+                    messages: parsed
+                        .iter()
+                        .filter_map(|(locale, messages)| {
+                            messages
+                                .get(name)
+                                .map(|found| (locale.clone(), i18n_catalog::preview(found)))
+                        })
+                        .collect(),
+                })
+                .collect();
+            self.i18n_catalog_docs.insert(
+                i18n_catalog_virtual_path(catalog),
+                CatalogDocs {
+                    file: file.clone(),
+                    text: text.clone(),
+                    keys,
+                },
+            );
+        }
+        i18n_catalog::module_source(&config, &parsed)
     }
 
     fn load_asset(
@@ -1017,6 +1283,10 @@ impl ModuleLoader {
         };
         let value = match kind {
             ImportedAssetKind::Markdown => ImportedAssetValue::Markdown(text),
+            ImportedAssetKind::Web => match imported_web_asset_value(&key, text) {
+                Some(value) => value,
+                None => return None,
+            },
             ImportedAssetKind::Json => match rt_json::decode(&text) {
                 Ok(json) => ImportedAssetValue::Json(json),
                 Err(err) => {
@@ -1045,6 +1315,12 @@ impl ModuleLoader {
         }
         if is_std_htmx_virtual_path(path) {
             return std_htmx_virtual_path();
+        }
+        if is_std_i18n_virtual_path(path) {
+            return std_i18n_virtual_path();
+        }
+        if is_i18n_catalog_virtual_path(path) {
+            return path.to_path_buf();
         }
         if let Ok(canon) = path.canonicalize() {
             canon
@@ -1107,6 +1383,26 @@ pub fn is_std_htmx_virtual_path(path: &Path) -> bool {
     matches!(path.file_name(), Some(name) if name == OsStr::new("<std:htmx>"))
 }
 
+pub fn std_i18n_virtual_path() -> PathBuf {
+    PathBuf::from("<std:i18n>")
+}
+
+/// Virtual path of the module generated for the `i18n:<catalog>` import.
+pub fn i18n_catalog_virtual_path(catalog: &str) -> PathBuf {
+    PathBuf::from(format!("<i18n:{catalog}>"))
+}
+
+pub fn is_i18n_catalog_virtual_path(path: &Path) -> bool {
+    path.to_string_lossy().starts_with("<i18n:")
+}
+
+pub fn is_std_i18n_virtual_path(path: &Path) -> bool {
+    if path.to_string_lossy() == "<std:i18n>" {
+        return true;
+    }
+    matches!(path.file_name(), Some(name) if name == OsStr::new("<std:i18n>"))
+}
+
 fn asset_import_form_message() -> &'static str {
     "asset imports only support `import Name from \"path.ext\"`"
 }
@@ -1117,5 +1413,7 @@ fn unsupported_import_extension_message(raw: &str) -> String {
         .and_then(|ext| ext.to_str())
         .map(|ext| format!(".{ext}"))
         .unwrap_or_else(|| "unknown".to_string());
-    format!("unsupported import extension {ext}; only .fuse, .md, and .json are supported")
+    format!(
+        "unsupported import extension {ext}; only .fuse, .md, .json, .css, .js, .mjs, and .svg are supported"
+    )
 }

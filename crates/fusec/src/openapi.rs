@@ -98,6 +98,7 @@ impl<'a> OpenApiBuilder<'a> {
         for (id, unit) in &self.registry.modules {
             for item in &unit.program.items {
                 match item {
+                    Item::Type(decl) if self.locale_schema(unit.id, &decl.name.name).is_some() => {}
                     Item::Type(decl) => {
                         let key = (unit.id, decl.name.name.clone());
                         self.schema_names
@@ -342,6 +343,9 @@ impl<'a> OpenApiBuilder<'a> {
             return schema;
         }
         if let Some((module_id, item)) = self.resolve_named_type(unit, name) {
+            if let Some(schema) = self.locale_schema(module_id, &item) {
+                return schema;
+            }
             if let Some(key) = self.schema_key(module_id, &item) {
                 return JsonValue::Object(BTreeMap::from([(
                     "$ref".to_string(),
@@ -406,6 +410,9 @@ impl<'a> OpenApiBuilder<'a> {
             return schema;
         }
         if let Some((module_id, item)) = self.resolve_named_type(unit, name) {
+            if let Some(schema) = self.locale_schema(module_id, &item) {
+                return schema;
+            }
             if let Some(key) = self.schema_key(module_id, &item) {
                 return JsonValue::Object(BTreeMap::from([(
                     "$ref".to_string(),
@@ -589,6 +596,24 @@ impl<'a> OpenApiBuilder<'a> {
             return Some((link.id, name.to_string()));
         }
         Some((unit.id, name.to_string()))
+    }
+
+    /// `std:i18n`'s `Locale` is a string restricted to the configured tags (RFC 0022).
+    fn locale_schema(&self, module_id: ModuleId, name: &str) -> Option<JsonValue> {
+        if name != "Locale" {
+            return None;
+        }
+        let unit = self.registry.modules.get(&module_id)?;
+        if !crate::loader::is_std_i18n_virtual_path(&unit.path) {
+            return None;
+        }
+        let tags = crate::i18n::locale_tags(&unit.program)?;
+        let mut schema = string_schema();
+        schema.insert(
+            "enum".to_string(),
+            JsonValue::Array(tags.into_iter().map(JsonValue::String).collect()),
+        );
+        Some(JsonValue::Object(schema))
     }
 
     fn schema_key(&self, module_id: ModuleId, name: &str) -> Option<String> {

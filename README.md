@@ -102,6 +102,7 @@ for older projects.
 | `spawn` / `await` | [Concurrency](guides/reference.md#concurrency) |
 | Components and HTML | [HTML DSL](guides/reference.md#html-dsl) |
 | Forms, `std:htmx`, page/fragment patterns | [HTMX guide](guides/htmx.md), `examples/notes-htmx/` |
+| Locales, `Accept-Language` negotiation | [i18n guide](guides/i18n.md), `examples/i18n_demo/` |
 | Runtime environment variables | [Environment Variables](guides/reference.md#environment-variables) |
 
 The exact rules are in `spec/fls.md` (syntax, types, static checks) and `spec/runtime.md`
@@ -306,6 +307,7 @@ If two documents disagree, defer to the owning document listed for that tier.
 | `guides/boundary-contracts.md` | Boundary contracts guide |
 | `guides/reference.md` | Developer reference |
 | `guides/htmx.md` | HTMX patterns and `std:htmx` usage |
+| `guides/i18n.md` | `std:i18n` locales and `Accept-Language` negotiation |
 | `guides/migrations/0.8-to-0.9.md` | Migration guide for `0.8.x -> 0.9.0` |
 | `guides/migrations/0.9-to-1.0.md` | Migration guide for `0.9.x -> 1.0.0` |
 | `guides/migrations/1.3-to-1.4.md` | Migration guide for `1.3.x -> 1.4.0` |

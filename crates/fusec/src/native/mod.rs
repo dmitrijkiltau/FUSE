@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Component, Path};
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use fuse_rt::{config as rt_config, error as rt_error, json as rt_json, validate as rt_validate};
 
-use crate::ast::{Expr, HttpVerb, Ident, TypeRef, TypeRefKind};
+use crate::ast::{Expr, HttpVerb, TypeRef, TypeRefKind};
 use crate::callbind::{ParamBinding, ParamSpec, bind_positional_args};
 use crate::interp::{Task, TaskResult, Value, format_error_value};
 use crate::ir::{
@@ -25,7 +25,7 @@ use crate::observability;
 use crate::refinement::{
     NumberLiteral, RefinementConstraint, base_is_string_like, parse_constraints,
 };
-use crate::span::Span;
+use crate::runtime_types::{coerce_form_field, parse_urlencoded};
 use jit::{JitCallError, JitRuntime, ObjectArtifactSet};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -364,6 +364,7 @@ impl<'a> crate::runtime_types::RuntimeTypeHost for NativeVm<'a> {
 
 impl<'a> NativeVm<'a> {
     pub fn new(program: &'a NativeProgram) -> Self {
+        crate::runtime_assets::register_web_assets(&program.ir.web_assets);
         Self::with_options(program, false)
     }
 
@@ -963,6 +964,16 @@ impl<'a> NativeVm<'a> {
         service: &Service,
         request: &HttpRequest,
     ) -> NativeResult<String> {
+        if request.method == "HEAD" {
+            // Only imported web assets answer `HEAD` (RFC 0024).
+            let head_path = request.path.split('?').next().unwrap_or(&request.path);
+            if let Some(response) = self.try_static_response("HEAD", head_path) {
+                return Ok(observability::inject_request_id_header(
+                    response,
+                    &request.request_id,
+                ));
+            }
+        }
         let verb = match request.method.as_str() {
             "GET" => HttpVerb::Get,
             "POST" => HttpVerb::Post,
@@ -1164,6 +1175,14 @@ impl<'a> NativeVm<'a> {
     }
 
     fn try_static_response(&self, method: &str, path: &str) -> Option<String> {
+        if let Some(asset) = crate::runtime_assets::serve_web_asset(method, path) {
+            let raw = self.http_response_with_type(asset.status, asset.body, &asset.content_type);
+            return Some(crate::runtime_assets::finish_web_asset_response(
+                raw,
+                asset.immutable,
+                asset.head_only,
+            ));
+        }
         if method != "GET" {
             return None;
         }
@@ -1177,12 +1196,7 @@ impl<'a> NativeVm<'a> {
             path.trim_start_matches('/').to_string()
         };
         let rel = Path::new(&rel_path);
-        if rel.components().any(|c| {
-            matches!(
-                c,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        }) {
+        if !crate::runtime_assets::static_path_allowed(rel) {
             return None;
         }
         let full = Path::new(&static_dir).join(rel);
@@ -1190,13 +1204,13 @@ impl<'a> NativeVm<'a> {
             return None;
         }
         let mut body = fs::read_to_string(&full).ok()?;
-        let content_type = match full.extension().and_then(|ext| ext.to_str()) {
-            Some("html") => "text/html; charset=utf-8",
-            Some("css") => "text/css; charset=utf-8",
-            Some("js") => "application/javascript; charset=utf-8",
-            Some("json") => "application/json; charset=utf-8",
-            _ => "text/plain; charset=utf-8",
-        };
+        let content_type = crate::runtime_assets::static_content_type(
+            &full
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase(),
+        );
         if content_type.starts_with("text/html") {
             body = self.maybe_inject_live_reload_html(body);
         }
@@ -1295,13 +1309,7 @@ impl<'a> NativeVm<'a> {
             let mut matched = true;
             for (seg, req) in route_segments.iter().zip(req_segments.iter()) {
                 if let Some((name, ty_name)) = parse_route_param(seg) {
-                    let ty = TypeRef {
-                        kind: TypeRefKind::Simple(Ident {
-                            name: ty_name.to_string(),
-                            span: Span::default(),
-                        }),
-                        span: Span::default(),
-                    };
+                    let ty = crate::runtime_types::route_param_type_ref(&ty_name);
                     let value = self
                         .parse_env_value(&ty, req)
                         .map_err(|err| self.map_parse_error(err, &name))?;
@@ -1552,7 +1560,7 @@ impl<'a> NativeVm<'a> {
 
     fn render_html_value(&self, value: &Value) -> NativeResult<String> {
         match value.unboxed() {
-            Value::Html(node) => Ok(node.render_to_string()),
+            Value::Html(node) => Ok(crate::runtime_assets::with_doctype(node.render_to_string())),
             other => Err(NativeError::Runtime(format!(
                 "expected Html response, got {}",
                 self.value_type_name(&other)
@@ -1619,7 +1627,7 @@ impl<'a> NativeVm<'a> {
                         return Err(NativeError::Error(self.validation_error_value(
                             path,
                             "invalid_value",
-                            format!("value does not match regex {pattern}"),
+                            crate::runtime_types::regex_mismatch_message(&pattern),
                         )));
                     }
                 }
@@ -2483,7 +2491,7 @@ where
                         return Err(NativeError::Error(self.validation_error_value(
                             path,
                             "invalid_value",
-                            format!("value does not match regex {pattern}"),
+                            crate::runtime_types::regex_mismatch_message(&pattern),
                         )));
                     }
                 }
@@ -2769,98 +2777,6 @@ fn extract_validation_fields(value: Option<&Value>) -> Vec<rt_error::ValidationF
         });
     }
     out
-}
-
-/// Coerce a raw form string into the expected scalar type, returning a
-/// validation-error `Value` (not a runtime error) on failure so that
-/// coercion failures produce HTTP 400, not HTTP 500.
-fn coerce_form_field(field_path: &str, ty: &TypeRef, raw: &str) -> Result<Value, Value> {
-    use crate::ast::TypeRefKind;
-    use crate::runtime_types::{parse_simple_env, split_type_name, validation_error_value};
-
-    fn coerce_inner(field_path: &str, ty: &TypeRef, raw: &str) -> Result<Value, Value> {
-        match &ty.kind {
-            TypeRefKind::Optional(inner) => {
-                if raw.trim().is_empty() || raw.eq_ignore_ascii_case("null") {
-                    Ok(Value::Null)
-                } else {
-                    coerce_inner(field_path, inner, raw)
-                }
-            }
-            TypeRefKind::Refined { base, .. } => {
-                let (_, simple_name) = split_type_name(&base.name);
-                parse_simple_env(simple_name, raw)
-                    .map_err(|msg| validation_error_value(field_path, "coercion_failed", msg))
-            }
-            TypeRefKind::Simple(ident) => {
-                let (_, simple_name) = split_type_name(&ident.name);
-                parse_simple_env(simple_name, raw)
-                    .map_err(|msg| validation_error_value(field_path, "coercion_failed", msg))
-            }
-            _ => Err(validation_error_value(
-                field_path,
-                "type_mismatch",
-                "unsupported form field type",
-            )),
-        }
-    }
-
-    coerce_inner(field_path, ty, raw)
-}
-
-/// Parse an `application/x-www-form-urlencoded` body into (key, value) pairs.
-/// Both keys and values are percent-decoded and `+` is mapped to space.
-fn parse_urlencoded(body: &str) -> Vec<(String, String)> {
-    let mut pairs = Vec::new();
-    if body.trim().is_empty() {
-        return pairs;
-    }
-    for part in body.split('&') {
-        let (raw_key, raw_val) = match part.find('=') {
-            Some(pos) => (&part[..pos], &part[pos + 1..]),
-            None => (part, ""),
-        };
-        let key = percent_decode(raw_key);
-        let val = percent_decode(raw_val);
-        if !key.is_empty() {
-            pairs.push((key, val));
-        }
-    }
-    pairs
-}
-
-/// Percent-decode a URL component, mapping `+` to space.
-fn percent_decode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'+' {
-            out.push(' ');
-            i += 1;
-        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
-                out.push(char::from(hi << 4 | lo));
-                i += 3;
-            } else {
-                out.push('%');
-                i += 1;
-            }
-        } else {
-            out.push(char::from(bytes[i]));
-            i += 1;
-        }
-    }
-    out
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
 }
 
 fn split_path(path: &str) -> Vec<String> {

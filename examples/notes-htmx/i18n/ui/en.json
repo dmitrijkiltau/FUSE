@@ -1,0 +1,31 @@
+{
+  "title": "Notes",
+  "subtitle": "HTMX reference app · v1.3",
+  "posting_as": "Posting as ${name}",
+  "clear_name": "Clear name",
+  "set_name": "Set name",
+  "new_note": "New note",
+  "need_name": "Set a display name to post notes.",
+  "all_notes": "All notes",
+  "notes_count": {
+    "one": "${count} note",
+    "other": "${count} notes"
+  },
+  "no_notes": "No notes yet — be the first to post one.",
+  "remove": "Delete",
+  "by": "by ${author}",
+  "label_title": "Title",
+  "label_content": "Content",
+  "ph_title": "Note title",
+  "ph_content": "Write something...",
+  "submit": "Post",
+  "login_heading": "Set your display name",
+  "login_hint": "Choose a name to post notes.",
+  "label_name": "Display name",
+  "ph_name": "Choose a name",
+  "page_title": "Notes · HTMX",
+  "login_page_title": "Set name · Notes",
+  "err_name_empty": "Display name cannot be empty.",
+  "err_title_empty": "Title cannot be empty.",
+  "err_content_empty": "Content cannot be empty."
+}

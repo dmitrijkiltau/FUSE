@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Component, Path};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -928,10 +928,19 @@ impl Interpreter {
             HashMap::new();
         let mut module_import_assets: HashMap<ModuleId, HashMap<String, ImportedAsset>> =
             HashMap::new();
+        let mut web_assets = Vec::new();
         for (id, unit) in &registry.modules {
             module_maps.insert(*id, unit.modules.clone());
             module_import_items.insert(*id, unit.import_items.clone());
             module_import_assets.insert(*id, unit.import_assets.clone());
+            web_assets.extend(
+                unit.import_assets
+                    .values()
+                    .filter_map(|asset| match &asset.value {
+                        ImportedAssetValue::Web(web) => Some(web.clone()),
+                        _ => None,
+                    }),
+            );
             for item in &unit.program.items {
                 match item {
                     Item::Fn(decl) => {
@@ -969,6 +978,7 @@ impl Interpreter {
                 }
             }
         }
+        crate::runtime_assets::register_web_assets(&web_assets);
         Self {
             env: Env::new(),
             configs: HashMap::new(),
@@ -1754,6 +1764,10 @@ impl Interpreter {
                 type_args,
                 ..
             } => {
+                let arg_names: Vec<Option<String>> = args
+                    .iter()
+                    .map(|arg| arg.name.as_ref().map(|name| name.name.clone()))
+                    .collect();
                 if let ExprKind::Ident(ident) = &callee.kind {
                     if self.should_use_html_tag_builtin(&ident.name)
                         || force_html_input_tag_call(&ident.name, args)
@@ -1774,12 +1788,12 @@ impl Interpreter {
                         arg_vals.push(self.eval_expr(&arg.value)?);
                     }
                     if let Some(value) = self.eval_module_member(base, &name.name)? {
-                        return self.eval_call(value, arg_vals);
+                        return self.eval_call_named(value, arg_vals, &arg_names);
                     }
                     if let ExprKind::Ident(ident) = &base.kind {
                         if self.enums.contains_key(&ident.name) {
                             let callee_val = self.eval_enum_member(&ident.name, &name.name)?;
-                            return self.eval_call(callee_val, arg_vals);
+                            return self.eval_call_named(callee_val, arg_vals, &arg_names);
                         }
                     }
                     let base_val = self.eval_expr(base)?.unboxed();
@@ -1812,14 +1826,14 @@ impl Interpreter {
                         return self.eval_builtin(&format!("query.{}", name.name), query_args);
                     }
                     let callee_val = self.eval_member(base_val, &name.name)?;
-                    return self.eval_call(callee_val, arg_vals);
+                    return self.eval_call_named(callee_val, arg_vals, &arg_names);
                 }
                 let callee_val = self.eval_expr(callee)?.unboxed();
                 let mut arg_vals = Vec::new();
                 for arg in args {
                     arg_vals.push(self.eval_expr(&arg.value)?);
                 }
-                self.eval_call(callee_val, arg_vals)
+                self.eval_call_named(callee_val, arg_vals, &arg_names)
             }
             ExprKind::Member { base, name } => {
                 if let Some(value) = self.eval_module_member(base, &name.name)? {
@@ -2092,6 +2106,46 @@ impl Interpreter {
 
     fn validate_html_tag_named_args(&self, args: &[crate::ast::CallArg]) -> Option<&'static str> {
         validate_named_args_for_phase(args, CanonicalizationPhase::Execution)
+    }
+
+    /// Calls `callee` with arguments evaluated in source order; `names[i]` is the parameter
+    /// that argument `i` is named for, if any.
+    fn eval_call_named(
+        &mut self,
+        callee: Value,
+        args: Vec<Value>,
+        names: &[Option<String>],
+    ) -> ExecResult<Value> {
+        if names.iter().all(Option::is_none) {
+            return self.eval_call(callee, args);
+        }
+        match callee.unboxed() {
+            Value::Function(func) => self.eval_function_named(&func, args, names),
+            Value::Builtin(ref builtin) => {
+                // Named arguments to a builtin are bound with `builtin_sigs.rs` (RFC 0023) and
+                // the builtin receives them in declared order, `null` for a skipped optional.
+                let written: Vec<Option<&str>> = names.iter().map(Option::as_deref).collect();
+                match crate::builtin_sigs::plan_builtin_call(builtin, &written) {
+                    Some(Ok(plan)) => {
+                        let ordered = plan
+                            .order
+                            .iter()
+                            .map(|slot| slot.map_or(Value::Null, |idx| args[idx].clone()))
+                            .collect();
+                        self.eval_call(callee, ordered)
+                    }
+                    Some(Err(errors)) => Err(ExecError::Runtime(format!(
+                        "invalid arguments for {builtin}: {errors:?}"
+                    ))),
+                    None => Err(ExecError::Runtime(format!(
+                        "{builtin} does not take named arguments"
+                    ))),
+                }
+            }
+            _ => Err(ExecError::Runtime(
+                "named arguments are only supported for function calls".to_string(),
+            )),
+        }
     }
 
     fn eval_call(&mut self, callee: Value, args: Vec<Value>) -> ExecResult<Value> {
@@ -3597,6 +3651,15 @@ impl Interpreter {
     }
 
     fn eval_function(&mut self, func: &FunctionRef, args: Vec<Value>) -> ExecResult<Value> {
+        self.eval_function_named(func, args, &[])
+    }
+
+    fn eval_function_named(
+        &mut self,
+        func: &FunctionRef,
+        args: Vec<Value>,
+        names: &[Option<String>],
+    ) -> ExecResult<Value> {
         let decl = match self.function_decl(func) {
             Some(decl) => decl.clone(),
             None => {
@@ -3614,14 +3677,31 @@ impl Interpreter {
                 has_default: param.default.is_some(),
             })
             .collect();
-        let (plan, bind_errors) = bind_positional_args(&param_specs, args.len());
-        if !bind_errors.is_empty() {
-            return Err(ExecError::Runtime(format!(
-                "invalid call to {}: expected at most {} args, got {}",
-                func.name,
-                decl.params.len(),
-                args.len()
-            )));
+        let (plan, bind_errors) = if names.is_empty() {
+            bind_positional_args(&param_specs, args.len())
+        } else {
+            let arg_specs: Vec<CallArgSpec<'_>> = names
+                .iter()
+                .map(|name| CallArgSpec {
+                    name: name.as_deref(),
+                })
+                .collect();
+            bind_call_args(&param_specs, &arg_specs)
+        };
+        if let Some(err) = bind_errors.first() {
+            return Err(ExecError::Runtime(match err {
+                CallBindError::TooManyArguments => format!(
+                    "invalid call to {}: expected at most {} args, got {}",
+                    func.name,
+                    decl.params.len(),
+                    args.len()
+                ),
+                other => format!(
+                    "invalid call to {}: {}",
+                    func.name,
+                    self.format_named_call_bind_error(other)
+                ),
+            }));
         }
 
         let prev_module = self.current_module;
@@ -3782,6 +3862,16 @@ impl Interpreter {
         service: &ServiceDecl,
         request: &HttpRequest,
     ) -> ExecResult<String> {
+        if request.method == "HEAD" {
+            // Only imported web assets answer `HEAD` (RFC 0024).
+            let head_path = request.path.split('?').next().unwrap_or(&request.path);
+            if let Some(response) = self.try_static_response("HEAD", head_path) {
+                return Ok(observability::inject_request_id_header(
+                    response,
+                    &request.request_id,
+                ));
+            }
+        }
         let verb = match request.method.as_str() {
             "GET" => HttpVerb::Get,
             "POST" => HttpVerb::Post,
@@ -3839,7 +3929,25 @@ impl Interpreter {
             let json = rt_json::decode(&body_text).map_err(|msg| {
                 ExecError::Error(self.validation_error_value("body", "invalid_json", msg))
             })?;
-            Some(self.decode_json_value(&json, body_ty, "body")?)
+            Some(("body", self.decode_json_value(&json, body_ty, "body")?))
+        } else if let Some(form_ty) = &route.form_type {
+            let content_type = request
+                .headers
+                .get("content-type")
+                .map(|v| v.as_str())
+                .unwrap_or("");
+            let ct_base = content_type.split(';').next().unwrap_or("").trim();
+            if !ct_base.eq_ignore_ascii_case("application/x-www-form-urlencoded") {
+                let body = self.error_json_from_code(
+                    "form_content_type_mismatch",
+                    "expected Content-Type: application/x-www-form-urlencoded",
+                );
+                return Ok(self.http_response_for_request(request, 400, body));
+            }
+            Some((
+                "form",
+                self.decode_form_value(&request.body, form_ty, "form")?,
+            ))
         } else {
             None
         };
@@ -3977,6 +4085,14 @@ impl Interpreter {
     }
 
     fn try_static_response(&self, method: &str, path: &str) -> Option<String> {
+        if let Some(asset) = crate::runtime_assets::serve_web_asset(method, path) {
+            let raw = self.http_response_with_type(asset.status, asset.body, &asset.content_type);
+            return Some(crate::runtime_assets::finish_web_asset_response(
+                raw,
+                asset.immutable,
+                asset.head_only,
+            ));
+        }
         if method != "GET" {
             return None;
         }
@@ -3990,12 +4106,7 @@ impl Interpreter {
             path.trim_start_matches('/').to_string()
         };
         let rel = Path::new(&rel_path);
-        if rel.components().any(|c| {
-            matches!(
-                c,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        }) {
+        if !crate::runtime_assets::static_path_allowed(rel) {
             return None;
         }
         let full = Path::new(&static_dir).join(rel);
@@ -4003,13 +4114,13 @@ impl Interpreter {
             return None;
         }
         let mut body = fs::read_to_string(&full).ok()?;
-        let content_type = match full.extension().and_then(|ext| ext.to_str()) {
-            Some("html") => "text/html; charset=utf-8",
-            Some("css") => "text/css; charset=utf-8",
-            Some("js") => "application/javascript; charset=utf-8",
-            Some("json") => "application/json; charset=utf-8",
-            _ => "text/plain; charset=utf-8",
-        };
+        let content_type = crate::runtime_assets::static_content_type(
+            &full
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase(),
+        );
         if content_type.starts_with("text/html") {
             body = self.maybe_inject_live_reload_html(body);
         }
@@ -4063,14 +4174,14 @@ impl Interpreter {
         &mut self,
         route: &RouteDecl,
         params: HashMap<String, Value>,
-        body_value: Option<Value>,
+        body_value: Option<(&str, Value)>,
     ) -> ExecResult<Value> {
         self.env.push();
         for (name, value) in params {
             self.env.insert(&name, value);
         }
-        if let Some(body) = body_value {
-            self.env.insert("body", body);
+        if let Some((name, body)) = body_value {
+            self.env.insert(name, body);
         }
         let result = self.eval_block(&route.body);
         self.env.pop();
@@ -4107,13 +4218,7 @@ impl Interpreter {
             let mut matched = true;
             for (seg, req) in route_segments.iter().zip(req_segments.iter()) {
                 if let Some((name, ty_name)) = parse_route_param(seg) {
-                    let ty = TypeRef {
-                        kind: TypeRefKind::Simple(Ident {
-                            name: ty_name.to_string(),
-                            span: crate::span::Span::default(),
-                        }),
-                        span: crate::span::Span::default(),
-                    };
+                    let ty = crate::runtime_types::route_param_type_ref(&ty_name);
                     let value = self
                         .parse_env_value(&ty, req)
                         .map_err(|err| self.map_parse_error(err, &name))?;
@@ -4388,7 +4493,7 @@ impl Interpreter {
 
     fn render_html_value(&self, value: &Value) -> ExecResult<String> {
         match value.unboxed() {
-            Value::Html(node) => Ok(node.render_to_string()),
+            Value::Html(node) => Ok(crate::runtime_assets::with_doctype(node.render_to_string())),
             other => Err(ExecError::Runtime(format!(
                 "expected Html response, got {}",
                 self.value_type_name(&other)
@@ -5349,6 +5454,74 @@ impl Interpreter {
         crate::runtime_types::decode_json_value(self, json, ty, path)
     }
 
+    /// Decode an `application/x-www-form-urlencoded` body into a typed struct value.
+    /// Mirrors the native backend: fields are coerced like query parameters.
+    fn decode_form_value(&mut self, body: &[u8], ty: &TypeRef, path: &str) -> ExecResult<Value> {
+        let text = String::from_utf8_lossy(body);
+        let pairs = crate::runtime_types::parse_urlencoded(&text);
+        let type_name = match &ty.kind {
+            TypeRefKind::Simple(ident) => ident.name.clone(),
+            _ => {
+                return Err(ExecError::Error(self.validation_error_value(
+                    path,
+                    "type_mismatch",
+                    "form type must be a struct",
+                )));
+            }
+        };
+        let fields = self
+            .types
+            .get(&type_name)
+            .ok_or_else(|| {
+                ExecError::Error(self.validation_error_value(
+                    path,
+                    "type_mismatch",
+                    format!("unknown type {type_name}"),
+                ))
+            })?
+            .fields
+            .clone();
+        let mut values = HashMap::new();
+        for (key, raw_val) in &pairs {
+            let Some(field_decl) = fields.iter().find(|f| f.name.name == *key) else {
+                return Err(ExecError::Error(self.validation_error_value(
+                    &format!("{path}.{key}"),
+                    "unknown_field",
+                    "unknown field",
+                )));
+            };
+            let field_path = format!("{path}.{key}");
+            let coerced =
+                crate::runtime_types::coerce_form_field(&field_path, &field_decl.ty, raw_val)
+                    .map_err(ExecError::Error)?;
+            self.validate_value(&coerced, &field_decl.ty, &field_path)?;
+            values.insert(key.clone(), coerced);
+        }
+        for field_decl in &fields {
+            if values.contains_key(&field_decl.name.name) {
+                continue;
+            }
+            let field_path = format!("{path}.{}", field_decl.name.name);
+            if let Some(default) = &field_decl.default {
+                let value = self.eval_field_default(&type_name, default)?;
+                self.validate_value(&value, &field_decl.ty, &field_path)?;
+                values.insert(field_decl.name.name.clone(), value);
+            } else if self.is_optional_type(&field_decl.ty) {
+                values.insert(field_decl.name.name.clone(), Value::Null);
+            } else {
+                return Err(ExecError::Error(self.validation_error_value(
+                    &field_path,
+                    "missing_field",
+                    "missing field",
+                )));
+            }
+        }
+        Ok(Value::Struct {
+            name: type_name,
+            fields: values,
+        })
+    }
+
     fn decode_struct_json(
         &mut self,
         json: &rt_json::JsonValue,
@@ -5518,7 +5691,7 @@ impl Interpreter {
                         return Err(ExecError::Error(self.validation_error_value(
                             path,
                             "invalid_value",
-                            format!("value does not match regex {pattern}"),
+                            crate::runtime_types::regex_mismatch_message(&pattern),
                         )));
                     }
                 }
@@ -5728,6 +5901,19 @@ fn runtime_value_for_imported_asset(asset: &ImportedAsset) -> Value {
     match &asset.value {
         ImportedAssetValue::Markdown(text) => Value::String(text.clone()),
         ImportedAssetValue::Json(json) => crate::runtime_types::json_to_value(json),
+        ImportedAssetValue::Web(asset) => {
+            let mut fields = HashMap::new();
+            fields.insert("url".to_string(), Value::String(asset.url.clone()));
+            fields.insert(
+                "integrity".to_string(),
+                Value::String(asset.integrity.clone()),
+            );
+            fields.insert("text".to_string(), Value::String(asset.text.clone()));
+            Value::Struct {
+                name: crate::runtime_assets::WEB_ASSET_TYPE.to_string(),
+                fields,
+            }
+        }
     }
 }
 

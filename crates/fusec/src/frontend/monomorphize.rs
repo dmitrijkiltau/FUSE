@@ -724,7 +724,7 @@ fn specialize_component(
 // Type substitution
 // ---------------------------------------------------------------------------
 
-fn subst_type_ref(ty: &mut TypeRef, bindings: &HashMap<String, TypeRef>) {
+pub(crate) fn subst_type_ref(ty: &mut TypeRef, bindings: &HashMap<String, TypeRef>) {
     match ty.kind.clone() {
         TypeRefKind::Simple(ident) => {
             if let Some(replacement) = bindings.get(&ident.name) {
@@ -767,7 +767,7 @@ fn subst_type_ref(ty: &mut TypeRef, bindings: &HashMap<String, TypeRef>) {
 // Expression substitution (type param names used as values, e.g. T.method())
 // ---------------------------------------------------------------------------
 
-fn subst_block(block: &mut Block, bindings: &HashMap<String, TypeRef>) {
+pub(crate) fn subst_block(block: &mut Block, bindings: &HashMap<String, TypeRef>) {
     for stmt in &mut block.stmts {
         subst_stmt(stmt, bindings);
     }
@@ -826,7 +826,7 @@ fn subst_stmt(stmt: &mut Stmt, bindings: &HashMap<String, TypeRef>) {
     }
 }
 
-fn subst_expr(expr: &mut Expr, bindings: &HashMap<String, TypeRef>) {
+pub(crate) fn subst_expr(expr: &mut Expr, bindings: &HashMap<String, TypeRef>) {
     match &mut expr.kind {
         ExprKind::Ident(ident) => {
             // Type param used as a value (e.g. `T.decode(…)` where T is the base

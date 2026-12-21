@@ -1,9 +1,11 @@
+import I18n from "std:i18n"
+import T from "i18n:ui"
 import { NoteRow } from "../domain"
 import { Button, NoteForm } from "./components"
 
 # ── fragments ────────────────────────────────────────────────────────────────
 
-fn note_card(note: NoteRow) -> Html:
+fn note_card(locale: I18n.Locale, note: NoteRow) -> Html:
   let id = note.id
   let delete_url = "/notes/${id}"
   return div(class="note-card" id="note-card-${id}"):
@@ -13,7 +15,7 @@ fn note_card(note: NoteRow) -> Html:
       html.text(note.content)
     div(class="note-card__meta"):
       span(class="note-card__author"):
-        html.text("by ${note.author}")
+        html.text(T.by(locale, note.author))
     # Pattern 5: hx_delete/hx_swap are expressed as normal HTML attrs.
     # Pattern 3: the DELETE response emits HX-Trigger: note:deleted; the notes
     # list listens for that event and re-fetches (hx_swap="none" here means the
@@ -24,19 +26,19 @@ fn note_card(note: NoteRow) -> Html:
       hx_delete=delete_url
       hx_swap="none"
     ):
-      "Delete"
+      html.text(T.remove(locale))
 
-fn notes_list(notes: List<NoteRow>) -> Html:
+fn notes_list(locale: I18n.Locale, notes: List<NoteRow>) -> Html:
   var items = html.raw("")
   var has_notes = false
   for note in notes:
     has_notes = true
     items = div(class="note-stack"):
       items
-      note_card(note)
+      note_card(locale, note)
   if has_notes == false:
     return p(class="state"):
-      "No notes yet — be the first to post one."
+      html.text(T.no_notes(locale))
   return items
 
 # Pattern 2: create_form is a self-contained fragment with id="create-form".
@@ -51,19 +53,23 @@ fn error_banner(error: String) -> Html:
     p(class="error-msg"):
       html.text(error)
 
-fn create_form(error: String) -> Html:
+fn create_form(locale: I18n.Locale, error: String) -> Html:
   return NoteForm(
     id="create-form"
     class="note-form"
     hx_post="/notes"
     hx_target="#create-form"
     hx_swap="outerHTML"
+    title_label=T.label_title(locale)
+    content_label=T.label_content(locale)
+    title_placeholder=T.ph_title(locale)
+    content_placeholder=T.ph_content(locale)
   ):
     errors: error_banner(error)
     Button(type="submit" class="btn btn--primary"):
-      "Post"
+      html.text(T.submit(locale))
 
-fn login_form(error: String) -> Html:
+fn login_form(locale: I18n.Locale, error: String) -> Html:
   return form(
     id="login-form"
     class="login-form"
@@ -77,34 +83,55 @@ fn login_form(error: String) -> Html:
           html.text(error)
     div(class="form-group"):
       label(class="form-label" for="login-username"):
-        "Display name"
+        html.text(T.label_name(locale))
       input(
         class="form-input"
         type="text"
         id="login-username"
         name="username"
-        placeholder="Choose a name"
+        placeholder=T.ph_name(locale)
         minlength="1"
         required="required"
       )
     div(class="form-footer"):
       button(type="submit" class="btn btn--primary"):
-        "Set name"
+        html.text(T.set_name(locale))
+
+# Language switch: each button posts to /lang/<tag>; the response is the whole shell in that
+# language, swapped in place. `I18n.locales()` is the configured list, so adding a locale to
+# fuse.toml adds a button.
+fn language_switch(locale: I18n.Locale) -> Html:
+  var buttons = ""
+  for other in I18n.locales():
+    let tag = I18n.tag(other)
+    let one = button(
+      type="button"
+      class="btn btn--ghost btn--sm"
+      hx_post="/lang/${tag}"
+      hx_target="#app-shell"
+      hx_swap="outerHTML"
+      lang=tag
+    ):
+      html.text(tag)
+    buttons = buttons + html.render(one)
+  return span(class="lang-switch"):
+    html.raw(buttons)
 
 # ── shells ────────────────────────────────────────────────────────────────────
 
-fn shell(username: String, notes: List<NoteRow>) -> Html:
+fn shell(locale: I18n.Locale, username: String, notes: List<NoteRow>) -> Html:
   return div(id="app-shell"):
     header(class="page__header"):
       div(class="page__brand"):
         h1(class="page__title"):
-          "Notes"
+          html.text(T.title(locale))
         p(class="page__subtitle"):
-          "HTMX reference app · v1.3"
+          html.text(T.subtitle(locale))
       div(class="page__session"):
+        language_switch(locale)
         if username != "":
           span(class="session-name"):
-            html.text("Posting as ${username}")
+            html.text(T.posting_as(locale, username))
           # Pattern 5: hx_delete/hx_target/hx_swap are expressed as normal HTML attrs.
           button(
             type="button"
@@ -113,22 +140,22 @@ fn shell(username: String, notes: List<NoteRow>) -> Html:
             hx_target="#app-shell"
             hx_swap="outerHTML"
           ):
-            "Clear name"
+            html.text(T.clear_name(locale))
         else:
           a(class="btn btn--ghost btn--sm" href="/login"):
-            "Set name"
+            html.text(T.set_name(locale))
     main(class="dashboard"):
       section(class="dashboard__create"):
         h2(class="section__title"):
-          "New note"
+          html.text(T.new_note(locale))
         if username != "":
-          create_form("")
+          create_form(locale, "")
         else:
           p(class="state"):
-            "Set a display name to post notes."
+            html.text(T.need_name(locale))
       section(class="dashboard__feed"):
         h2(class="section__title"):
-          "All notes"
+          html.text("${T.all_notes(locale)} (${T.notes_count(locale, list.len(notes))})")
         # Pattern 3: this div listens for note:created and note:deleted events
         # on body and re-fetches /fragments/notes when either fires.
         div(
@@ -137,31 +164,31 @@ fn shell(username: String, notes: List<NoteRow>) -> Html:
           hx_trigger="note:created from:body, note:deleted from:body"
           hx_swap="innerHTML"
         ):
-          notes_list(notes)
+          notes_list(locale, notes)
 
-fn page(username: String, notes: List<NoteRow>) -> Html:
-  return html():
+fn page(locale: I18n.Locale, username: String, notes: List<NoteRow>) -> Html:
+  return html(lang=I18n.tag(locale)):
     head():
       meta(charset="UTF-8")
       meta(name="viewport" content="width=device-width, initial-scale=1.0")
       title():
-        "Notes · HTMX"
+        html.text(T.page_title(locale))
       script(src="https://unpkg.com/htmx.org@1.9.10/dist/htmx.min.js")
     body():
-      shell(username, notes)
+      shell(locale, username, notes)
 
-fn login_page(error: String) -> Html:
-  return html():
+fn login_page(locale: I18n.Locale, error: String) -> Html:
+  return html(lang=I18n.tag(locale)):
     head():
       meta(charset="UTF-8")
       meta(name="viewport" content="width=device-width, initial-scale=1.0")
       title():
-        "Set name · Notes"
+        html.text(T.login_page_title(locale))
       script(src="https://unpkg.com/htmx.org@1.9.10/dist/htmx.min.js")
     body():
       main(class="login-page"):
         h1():
-          "Set your display name"
+          html.text(T.login_heading(locale))
         p():
-          "Choose a name to post notes."
-        login_form(error)
+          html.text(T.login_hint(locale))
+        login_form(locale, error)

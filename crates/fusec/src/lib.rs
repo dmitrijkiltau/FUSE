@@ -3,6 +3,7 @@
 use bincode as _;
 
 pub mod ast;
+pub mod builtin_sigs;
 pub mod callbind;
 pub mod cli;
 pub mod concurrency_metrics;
@@ -13,6 +14,8 @@ pub mod format;
 pub mod frontend;
 pub mod html_tags;
 mod http_client;
+pub mod i18n;
+pub mod i18n_catalog;
 pub mod interp;
 pub mod ir;
 pub mod lexer;
@@ -25,7 +28,7 @@ pub mod observability;
 pub mod openapi;
 pub mod parser;
 pub mod refinement;
-mod runtime_assets;
+pub mod runtime_assets;
 mod runtime_capabilities;
 mod runtime_io;
 mod runtime_svg;

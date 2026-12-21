@@ -1759,7 +1759,9 @@ impl<'a> Parser<'a> {
                 let end = self.expect_punct(Punct::RParen);
                 let span = expr.span.merge(end);
                 self.validate_html_attr_call_syntax(&expr, &args);
-                let has_named = args.iter().any(|arg| arg.name.is_some());
+                // Only a call with nothing but named arguments can be a struct literal;
+                // whether it is one or a call to a function is decided by name resolution.
+                let has_named = !args.is_empty() && args.iter().all(|arg| arg.name.is_some());
                 let struct_name = if has_named && type_args.is_empty() {
                     self.struct_literal_name(&expr).filter(|name| {
                         !html_tags::is_html_tag(&name.name)
@@ -2686,9 +2688,19 @@ impl<'a> Parser<'a> {
 
 /// Rebuilds the callee of `Name(...)` or `Module.Name(...)` from a struct literal name.
 pub(crate) fn dotted_callee(name: &Ident) -> Expr {
-    let mut parts = name.name.split('.').map(|part| Ident {
-        name: part.to_string(),
-        span: name.span,
+    // Each segment gets its own span (`Lib.rect` is written without spaces), so editors can tell
+    // the module from the function.
+    let mut offset = name.span.start;
+    let mut parts = name.name.split('.').map(|part| {
+        let start = offset;
+        offset += part.len() + 1;
+        Ident {
+            name: part.to_string(),
+            span: Span {
+                start,
+                end: (start + part.len()).min(name.span.end),
+            },
+        }
     });
     let first = parts.next().unwrap_or_else(|| name.clone());
     let mut callee = Expr {

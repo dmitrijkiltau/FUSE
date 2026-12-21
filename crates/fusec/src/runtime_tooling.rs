@@ -1,4 +1,4 @@
-//! `text`, `list`, `fs` and `process` builtins (RFC 0015), shared by the AST and native
+//! `text`, `list`, `fs` and `process` builtins (RFC 0015), plus the internal `i18n` builtins behind `std:i18n` (RFC 0020), shared by the AST and native
 //! backends so both have the same results and error messages.
 
 use std::collections::HashMap;
@@ -7,9 +7,9 @@ use std::io::{self, Write};
 use crate::interp::Value;
 
 /// Builtin namespaces that any user declaration of the same name shadows.
-pub const NAMESPACES: [&str; 4] = ["text", "list", "fs", "process"];
+pub const NAMESPACES: [&str; 5] = ["text", "list", "fs", "process", "i18n"];
 
-pub const BUILTINS: [&str; 10] = [
+pub const BUILTINS: [&str; 13] = [
     "text.len",
     "text.byte_len",
     "text.chars",
@@ -20,6 +20,9 @@ pub const BUILTINS: [&str; 10] = [
     "fs.read",
     "fs.write",
     "process.exit",
+    "i18n.parse",
+    "i18n.negotiate",
+    "i18n.plural",
 ];
 
 /// Internal name native code uses for `x?[i]`.
@@ -63,6 +66,32 @@ pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
         ("text.to_float", [Value::String(s)]) => {
             Ok(parse_float(s).map_or(Value::Null, Value::Float))
         }
+        ("i18n.parse", [Value::String(tag), Value::String(locales)]) => {
+            let locales: Vec<&str> = locales.split(',').collect();
+            Ok(crate::i18n::parse_tag(tag, &locales).map_or(Value::Null, Value::String))
+        }
+        (
+            "i18n.negotiate",
+            [
+                header @ (Value::String(_) | Value::Null),
+                Value::String(locales),
+                Value::String(default),
+            ],
+        ) => {
+            let locales: Vec<&str> = locales.split(',').collect();
+            let header = match header {
+                Value::String(header) => Some(header.as_str()),
+                _ => None,
+            };
+            Ok(Value::String(crate::i18n::negotiate(
+                header, &locales, default,
+            )))
+        }
+        ("i18n.plural", [Value::String(tag), Value::Int(n)]) => Ok(Value::String(
+            crate::i18n::plural_category(tag, *n)
+                .map_or("other", crate::i18n::PluralCategory::as_str)
+                .to_string(),
+        )),
         ("list.len", [Value::List(items)]) => Ok(int(items.len())),
         ("fs.read", [Value::String(path)]) => Ok(fs_result(path, read(path).map(Value::String))),
         ("fs.write", [Value::String(path), Value::String(contents)]) => {
