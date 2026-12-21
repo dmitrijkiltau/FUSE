@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- `fusec --check` no longer answers `ok (cached, no changes)` from a cache written by a different
+  compiler build; the cache header now records the version and the executable's size and mtime.
 - Using a function or builtin as a value (`let g = add`, `let f = text.slice`) passed the checker and
   ran on the AST backend, but failed on the native backend with `unknown identifier`. It is now a
   check error on both, `FUSE_FUNCTION_AS_VALUE`; functions can only be called.

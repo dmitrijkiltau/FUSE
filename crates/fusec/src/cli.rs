@@ -991,13 +991,36 @@ struct CheckCache {
     mtimes: HashMap<PathBuf, u64>,
 }
 
+/// Identity of the running compiler: version plus the executable's size and
+/// mtime, so a rebuild invalidates caches even when the version is unchanged.
+fn compiler_fingerprint() -> String {
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| fs::metadata(p).ok())
+        .map(|m| {
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            format!("{}-{mtime}", m.len())
+        })
+        .unwrap_or_default();
+    format!("fusec {} {exe}", env!("CARGO_PKG_VERSION"))
+}
+
 impl CheckCache {
     /// Try to load a saved fingerprint for `entry`.
     fn load(entry: &Path) -> Option<Self> {
         let cache_path = Self::cache_path(entry)?;
         let text = fs::read_to_string(&cache_path).ok()?;
+        let mut lines = text.lines();
+        if lines.next()? != compiler_fingerprint() {
+            return None; // written by a different compiler build
+        }
         let mut mtimes = HashMap::new();
-        for line in text.lines() {
+        for line in lines {
             let (mtime_str, path_str) = line.split_once('\t')?;
             let mtime: u64 = mtime_str.parse().ok()?;
             mtimes.insert(PathBuf::from(path_str), mtime);
@@ -1029,6 +1052,7 @@ impl CheckCache {
             }
         }
         lines.sort(); // deterministic output
+        lines.insert(0, compiler_fingerprint());
         let _ = fs::write(&cache_path, lines.join("\n"));
     }
 

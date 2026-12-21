@@ -733,7 +733,8 @@ Package dependency resolution (`dep:` imports):
 - in `--workspace` mode, a lightweight file-timestamp cache (`.fuse-cache/check-<hash>.tsv`) is
   maintained per entry point; a workspace check that hits a valid cache prints
   `check: ok (cached, no changes)` and exits immediately; the cache is invalidated after any
-  diagnostic error; these caches are not automatically swept outside command-specific invalidation,
+  diagnostic error and when the compiler build changes (the header line records the version and the
+  executable's size and mtime); these caches are not automatically swept outside command-specific invalidation,
   so `fuse clean --cache` is the supported manual prune path.
 
 Module capabilities:
