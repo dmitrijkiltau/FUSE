@@ -333,11 +333,7 @@ fn boundaries_accept_configured_tags_and_reject_the_rest() {
     }
     let dir = project("boundaries", SERVICE);
     for backend in ["ast", "native"] {
-        // The AST interpreter does not bind `form T` routes at all (independent of `Locale`).
-        let cases: Vec<&Case> = CASES
-            .iter()
-            .filter(|case| backend == "native" || case.1 != "/form")
-            .collect();
+        let cases: Vec<&Case> = CASES.iter().collect();
         let port = find_free_port();
         let mut child = Command::new(env!("CARGO_BIN_EXE_fusec"))
             .arg("--run")

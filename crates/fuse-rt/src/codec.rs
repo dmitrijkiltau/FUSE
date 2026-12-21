@@ -66,7 +66,7 @@ pub fn encode_value(value: &Value) -> JsonValue {
     match value {
         Value::Null => JsonValue::Null,
         Value::Bool(v) => JsonValue::Bool(*v),
-        Value::Int(v) => JsonValue::Number(*v as f64),
+        Value::Int(v) => JsonValue::from_i64(*v),
         Value::Float(v) => JsonValue::Number(*v),
         Value::String(v) => JsonValue::String(v.clone()),
         Value::List(items) => JsonValue::Array(items.iter().map(encode_value).collect()),
@@ -146,6 +146,7 @@ impl DecodeCtx {
             },
             Type::Int => match value {
                 JsonValue::Number(v) if v.fract() == 0.0 => Some(Value::Int(*v as i64)),
+                JsonValue::Int(v) => Some(Value::Int(*v)),
                 JsonValue::Number(_) => {
                     self.push_error(path, "invalid_type", "expected int");
                     None
@@ -157,6 +158,7 @@ impl DecodeCtx {
             },
             Type::Float => match value {
                 JsonValue::Number(v) => Some(Value::Float(*v)),
+                JsonValue::Int(v) => Some(Value::Float(*v as f64)),
                 _ => {
                     self.push_error(path, "invalid_type", "expected float");
                     None

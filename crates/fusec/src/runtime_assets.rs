@@ -86,6 +86,20 @@ pub struct WebAsset {
 }
 
 /// The content type served for an imported web asset extension, `None` for other extensions.
+/// Whether a request-relative path may be served from `static_dir`.
+/// Rejects traversal and hidden path segments (`.env`, `.git/...`); `.well-known` is allowed.
+pub fn static_path_allowed(rel: &std::path::Path) -> bool {
+    use std::path::Component;
+    rel.components().all(|c| match c {
+        Component::Normal(name) => {
+            let name = name.to_string_lossy();
+            !name.starts_with('.') || name == ".well-known"
+        }
+        Component::CurDir => true,
+        _ => false,
+    })
+}
+
 pub fn web_asset_content_type(ext: &str) -> Option<&'static str> {
     match ext {
         "css" => Some("text/css; charset=utf-8"),
@@ -230,6 +244,17 @@ pub fn finish_web_asset_response(raw: String, immutable: bool, head_only: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn static_path_allowed_hides_dotfiles_and_traversal() {
+        use std::path::Path;
+        assert!(static_path_allowed(Path::new("assets/app.css")));
+        assert!(static_path_allowed(Path::new(".well-known/security.txt")));
+        assert!(!static_path_allowed(Path::new(".env")));
+        assert!(!static_path_allowed(Path::new("sub/.git/config")));
+        assert!(!static_path_allowed(Path::new("../secret")));
+        assert!(!static_path_allowed(Path::new("/etc/passwd")));
+    }
 
     #[test]
     fn base64_matches_reference_vectors() {

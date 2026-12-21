@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Component, Path};
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,7 @@ use crate::observability;
 use crate::refinement::{
     NumberLiteral, RefinementConstraint, base_is_string_like, parse_constraints,
 };
+use crate::runtime_types::{coerce_form_field, parse_urlencoded};
 use jit::{JitCallError, JitRuntime, ObjectArtifactSet};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1195,12 +1196,7 @@ impl<'a> NativeVm<'a> {
             path.trim_start_matches('/').to_string()
         };
         let rel = Path::new(&rel_path);
-        if rel.components().any(|c| {
-            matches!(
-                c,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        }) {
+        if !crate::runtime_assets::static_path_allowed(rel) {
             return None;
         }
         let full = Path::new(&static_dir).join(rel);
@@ -2781,98 +2777,6 @@ fn extract_validation_fields(value: Option<&Value>) -> Vec<rt_error::ValidationF
         });
     }
     out
-}
-
-/// Coerce a raw form string into the expected scalar type, returning a
-/// validation-error `Value` (not a runtime error) on failure so that
-/// coercion failures produce HTTP 400, not HTTP 500.
-fn coerce_form_field(field_path: &str, ty: &TypeRef, raw: &str) -> Result<Value, Value> {
-    use crate::ast::TypeRefKind;
-    use crate::runtime_types::{parse_simple_env, split_type_name, validation_error_value};
-
-    fn coerce_inner(field_path: &str, ty: &TypeRef, raw: &str) -> Result<Value, Value> {
-        match &ty.kind {
-            TypeRefKind::Optional(inner) => {
-                if raw.trim().is_empty() || raw.eq_ignore_ascii_case("null") {
-                    Ok(Value::Null)
-                } else {
-                    coerce_inner(field_path, inner, raw)
-                }
-            }
-            TypeRefKind::Refined { base, .. } => {
-                let (_, simple_name) = split_type_name(&base.name);
-                parse_simple_env(simple_name, raw)
-                    .map_err(|msg| validation_error_value(field_path, "coercion_failed", msg))
-            }
-            TypeRefKind::Simple(ident) => {
-                let (_, simple_name) = split_type_name(&ident.name);
-                parse_simple_env(simple_name, raw)
-                    .map_err(|msg| validation_error_value(field_path, "coercion_failed", msg))
-            }
-            _ => Err(validation_error_value(
-                field_path,
-                "type_mismatch",
-                "unsupported form field type",
-            )),
-        }
-    }
-
-    coerce_inner(field_path, ty, raw)
-}
-
-/// Parse an `application/x-www-form-urlencoded` body into (key, value) pairs.
-/// Both keys and values are percent-decoded and `+` is mapped to space.
-fn parse_urlencoded(body: &str) -> Vec<(String, String)> {
-    let mut pairs = Vec::new();
-    if body.trim().is_empty() {
-        return pairs;
-    }
-    for part in body.split('&') {
-        let (raw_key, raw_val) = match part.find('=') {
-            Some(pos) => (&part[..pos], &part[pos + 1..]),
-            None => (part, ""),
-        };
-        let key = percent_decode(raw_key);
-        let val = percent_decode(raw_val);
-        if !key.is_empty() {
-            pairs.push((key, val));
-        }
-    }
-    pairs
-}
-
-/// Percent-decode a URL component, mapping `+` to space.
-fn percent_decode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'+' {
-            out.push(' ');
-            i += 1;
-        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
-                out.push(char::from(hi << 4 | lo));
-                i += 3;
-            } else {
-                out.push('%');
-                i += 1;
-            }
-        } else {
-            out.push(char::from(bytes[i]));
-            i += 1;
-        }
-    }
-    out
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
 }
 
 fn split_path(path: &str) -> Vec<String> {

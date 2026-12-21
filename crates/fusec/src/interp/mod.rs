@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Component, Path};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -3908,7 +3908,25 @@ impl Interpreter {
             let json = rt_json::decode(&body_text).map_err(|msg| {
                 ExecError::Error(self.validation_error_value("body", "invalid_json", msg))
             })?;
-            Some(self.decode_json_value(&json, body_ty, "body")?)
+            Some(("body", self.decode_json_value(&json, body_ty, "body")?))
+        } else if let Some(form_ty) = &route.form_type {
+            let content_type = request
+                .headers
+                .get("content-type")
+                .map(|v| v.as_str())
+                .unwrap_or("");
+            let ct_base = content_type.split(';').next().unwrap_or("").trim();
+            if !ct_base.eq_ignore_ascii_case("application/x-www-form-urlencoded") {
+                let body = self.error_json_from_code(
+                    "form_content_type_mismatch",
+                    "expected Content-Type: application/x-www-form-urlencoded",
+                );
+                return Ok(self.http_response_for_request(request, 400, body));
+            }
+            Some((
+                "form",
+                self.decode_form_value(&request.body, form_ty, "form")?,
+            ))
         } else {
             None
         };
@@ -4067,12 +4085,7 @@ impl Interpreter {
             path.trim_start_matches('/').to_string()
         };
         let rel = Path::new(&rel_path);
-        if rel.components().any(|c| {
-            matches!(
-                c,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        }) {
+        if !crate::runtime_assets::static_path_allowed(rel) {
             return None;
         }
         let full = Path::new(&static_dir).join(rel);
@@ -4140,14 +4153,14 @@ impl Interpreter {
         &mut self,
         route: &RouteDecl,
         params: HashMap<String, Value>,
-        body_value: Option<Value>,
+        body_value: Option<(&str, Value)>,
     ) -> ExecResult<Value> {
         self.env.push();
         for (name, value) in params {
             self.env.insert(&name, value);
         }
-        if let Some(body) = body_value {
-            self.env.insert("body", body);
+        if let Some((name, body)) = body_value {
+            self.env.insert(name, body);
         }
         let result = self.eval_block(&route.body);
         self.env.pop();
@@ -5418,6 +5431,74 @@ impl Interpreter {
         path: &str,
     ) -> ExecResult<Value> {
         crate::runtime_types::decode_json_value(self, json, ty, path)
+    }
+
+    /// Decode an `application/x-www-form-urlencoded` body into a typed struct value.
+    /// Mirrors the native backend: fields are coerced like query parameters.
+    fn decode_form_value(&mut self, body: &[u8], ty: &TypeRef, path: &str) -> ExecResult<Value> {
+        let text = String::from_utf8_lossy(body);
+        let pairs = crate::runtime_types::parse_urlencoded(&text);
+        let type_name = match &ty.kind {
+            TypeRefKind::Simple(ident) => ident.name.clone(),
+            _ => {
+                return Err(ExecError::Error(self.validation_error_value(
+                    path,
+                    "type_mismatch",
+                    "form type must be a struct",
+                )));
+            }
+        };
+        let fields = self
+            .types
+            .get(&type_name)
+            .ok_or_else(|| {
+                ExecError::Error(self.validation_error_value(
+                    path,
+                    "type_mismatch",
+                    format!("unknown type {type_name}"),
+                ))
+            })?
+            .fields
+            .clone();
+        let mut values = HashMap::new();
+        for (key, raw_val) in &pairs {
+            let Some(field_decl) = fields.iter().find(|f| f.name.name == *key) else {
+                return Err(ExecError::Error(self.validation_error_value(
+                    &format!("{path}.{key}"),
+                    "unknown_field",
+                    "unknown field",
+                )));
+            };
+            let field_path = format!("{path}.{key}");
+            let coerced =
+                crate::runtime_types::coerce_form_field(&field_path, &field_decl.ty, raw_val)
+                    .map_err(ExecError::Error)?;
+            self.validate_value(&coerced, &field_decl.ty, &field_path)?;
+            values.insert(key.clone(), coerced);
+        }
+        for field_decl in &fields {
+            if values.contains_key(&field_decl.name.name) {
+                continue;
+            }
+            let field_path = format!("{path}.{}", field_decl.name.name);
+            if let Some(default) = &field_decl.default {
+                let value = self.eval_field_default(&type_name, default)?;
+                self.validate_value(&value, &field_decl.ty, &field_path)?;
+                values.insert(field_decl.name.name.clone(), value);
+            } else if self.is_optional_type(&field_decl.ty) {
+                values.insert(field_decl.name.name.clone(), Value::Null);
+            } else {
+                return Err(ExecError::Error(self.validation_error_value(
+                    &field_path,
+                    "missing_field",
+                    "missing field",
+                )));
+            }
+        }
+        Ok(Value::Struct {
+            name: type_name,
+            fields: values,
+        })
     }
 
     fn decode_struct_json(

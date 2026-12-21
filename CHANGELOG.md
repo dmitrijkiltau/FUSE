@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Static files: path segments starting with `.` (`/.env`, `.git/...`) are no longer served from
+  `FUSE_STATIC_DIR` (`.well-known` stays). `examples/reference-service` now serves only
+  `public/` instead of the whole package directory.
+- `form T`: percent-encoded UTF-8 (`J%C3%BCrgen`) decodes as UTF-8 instead of one char per byte
+  (native). The AST interpreter now binds `form T` routes (it answered `500` before).
+- HTTP client: `Transfer-Encoding: chunked` responses are decoded (and no longer wait for the
+  connection to close); the `transfer-encoding` header is dropped and `content-length` set.
+- JSON: integers above 2^53 (`9007199254740993`) keep their value through `json.decode`,
+  `json.encode` and `body T` instead of rounding to a float.
+
 ### Changed
 
 - `std:i18n` (RFC 0022): `Locale` is a built-in scalar like `Id` and `Email`, not a record. On the

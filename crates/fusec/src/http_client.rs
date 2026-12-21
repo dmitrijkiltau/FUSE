@@ -884,7 +884,30 @@ fn parse_http_response(
             body: None,
         })?;
     let head = String::from_utf8_lossy(&response[..header_end]);
-    let body = String::from_utf8_lossy(&response[header_end + 4..]).into_owned();
+    let raw_body = &response[header_end + 4..];
+    let chunked = head_is_chunked(&head);
+    let body = if chunked {
+        match decode_chunked(raw_body) {
+            Some((decoded, _)) => String::from_utf8_lossy(&decoded).into_owned(),
+            None => {
+                return Err(HttpClientError {
+                    code: "invalid_response".to_string(),
+                    message: format!(
+                        "{} {} returned an invalid chunked body",
+                        method.to_ascii_lowercase(),
+                        url
+                    ),
+                    method: method.to_string(),
+                    url: url.to_string(),
+                    status: None,
+                    headers: HashMap::new(),
+                    body: None,
+                });
+            }
+        }
+    } else {
+        String::from_utf8_lossy(raw_body).into_owned()
+    };
     let mut lines = head.split("\r\n");
     let status_line = lines.next().unwrap_or("");
     let status = status_line
@@ -926,6 +949,11 @@ fn parse_http_response(
         };
         headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
     }
+    if chunked {
+        // The body is already decoded; the framing header no longer describes it.
+        headers.remove("transfer-encoding");
+        headers.insert("content-length".to_string(), body.len().to_string());
+    }
     Ok(HttpClientResponse {
         status,
         headers,
@@ -949,6 +977,8 @@ fn read_http_response_bytes<R: Read>(stream: &mut R) -> std::io::Result<Vec<u8>>
                     if response.len() >= expected_len {
                         break;
                     }
+                } else if chunked_response_complete(&response) {
+                    break;
                 }
             }
             Err(err)
@@ -980,6 +1010,63 @@ fn expected_http_response_len(response: &[u8]) -> Option<usize> {
     Some(header_end + 4 + content_length)
 }
 
+fn head_is_chunked(head: &str) -> bool {
+    head.lines().any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("transfer-encoding")
+                && value
+                    .split(',')
+                    .any(|coding| coding.trim().eq_ignore_ascii_case("chunked"))
+        })
+    })
+}
+
+/// True once `response` holds a chunked head and the terminating zero-size chunk.
+fn chunked_response_complete(response: &[u8]) -> bool {
+    let Some(header_end) = response.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return false;
+    };
+    let head = String::from_utf8_lossy(&response[..header_end]);
+    head_is_chunked(&head)
+        && decode_chunked(&response[header_end + 4..]).is_some_and(|(_, complete)| complete)
+}
+
+/// Decode a `Transfer-Encoding: chunked` body. Returns the decoded bytes and whether the
+/// terminating chunk (and trailers) were seen, or `None` if the framing is malformed.
+fn decode_chunked(data: &[u8]) -> Option<(Vec<u8>, bool)> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    loop {
+        let Some(line_len) = data[pos..].windows(2).position(|w| w == b"\r\n") else {
+            return Some((out, false));
+        };
+        let line = std::str::from_utf8(&data[pos..pos + line_len]).ok()?;
+        let size_text = line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_text, 16).ok()?;
+        pos += line_len + 2;
+        if size == 0 {
+            // Trailers end at an empty line.
+            loop {
+                let Some(len) = data[pos..].windows(2).position(|w| w == b"\r\n") else {
+                    return Some((out, false));
+                };
+                pos += len + 2;
+                if len == 0 {
+                    return Some((out, true));
+                }
+            }
+        }
+        if data.len() < pos + size + 2 {
+            return Some((out, false));
+        }
+        out.extend_from_slice(&data[pos..pos + size]);
+        if &data[pos + size..pos + size + 2] != b"\r\n" {
+            return None;
+        }
+        pos += size + 2;
+    }
+}
+
 fn string_map_to_value(items: HashMap<String, String>) -> Value {
     let mut out = HashMap::with_capacity(items.len());
     for (key, value) in items {
@@ -991,6 +1078,24 @@ fn string_map_to_value(items: HashMap<String, String>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::{HttpScheme, ParsedHttpUrlError, parse_http_response, parse_http_url};
+
+    #[test]
+    fn parse_http_response_decodes_chunked_body() {
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nJ\xc3\xbcrg\r\n7;ext=1\r\nen ok!\n\r\n0\r\n\r\n";
+        let resp = parse_http_response("GET", "http://x/", raw).expect("parse");
+        assert_eq!(resp.body, "Jürgen ok!\n");
+        assert!(!resp.headers.contains_key("transfer-encoding"));
+    }
+
+    #[test]
+    fn chunked_completion_waits_for_terminal_chunk() {
+        let head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let mut buf = head.to_vec();
+        buf.extend_from_slice(b"3\r\nabc\r\n");
+        assert!(!super::chunked_response_complete(&buf));
+        buf.extend_from_slice(b"0\r\n\r\n");
+        assert!(super::chunked_response_complete(&buf));
+    }
 
     #[test]
     fn parse_http_url_supports_default_path_and_query() {

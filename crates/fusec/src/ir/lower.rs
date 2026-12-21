@@ -2609,6 +2609,7 @@ impl FuncBuilder {
         match json {
             rt_json::JsonValue::Null => self.emit(Instr::Push(Const::Null)),
             rt_json::JsonValue::Bool(v) => self.emit(Instr::Push(Const::Bool(*v))),
+            rt_json::JsonValue::Int(v) => self.emit(Instr::Push(Const::Int(*v))),
             rt_json::JsonValue::Number(v) => {
                 if v.fract() == 0.0 {
                     self.emit(Instr::Push(Const::Int(*v as i64)));

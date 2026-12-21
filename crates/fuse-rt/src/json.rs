@@ -5,9 +5,25 @@ pub enum JsonValue {
     Null,
     Bool(bool),
     Number(f64),
+    /// An integer that `f64` cannot represent exactly (|n| > 2^53). The parser and
+    /// [`JsonValue::from_i64`] only produce this variant for such values, so every other
+    /// integer stays `Number`.
+    Int(i64),
     String(String),
     Array(Vec<JsonValue>),
     Object(BTreeMap<String, JsonValue>),
+}
+
+impl JsonValue {
+    /// Wrap an integer without losing precision: `Number` when `f64` holds it exactly.
+    pub fn from_i64(v: i64) -> JsonValue {
+        let f = v as f64;
+        if f as i64 == v && f != 9_223_372_036_854_775_808.0 {
+            JsonValue::Number(f)
+        } else {
+            JsonValue::Int(v)
+        }
+    }
 }
 
 pub fn encode(value: &JsonValue) -> String {
@@ -20,6 +36,7 @@ fn encode_value(value: &JsonValue, out: &mut String) {
     match value {
         JsonValue::Null => out.push_str("null"),
         JsonValue::Bool(v) => out.push_str(if *v { "true" } else { "false" }),
+        JsonValue::Int(v) => encode_i64(*v, out),
         JsonValue::Number(v) => {
             if v.is_finite() {
                 // Fast path: if the value is a whole number within i64 range,
@@ -216,6 +233,11 @@ impl<'a> Parser<'a> {
         }
         let slice = std::str::from_utf8(&self.bytes[start..self.pos])
             .map_err(|_| "invalid number".to_string())?;
+        if !slice.contains(['.', 'e', 'E']) {
+            if let Ok(int) = slice.parse::<i64>() {
+                return Ok(JsonValue::from_i64(int));
+            }
+        }
         let value = slice
             .parse::<f64>()
             .map_err(|_| "invalid number".to_string())?;
@@ -404,6 +426,32 @@ mod tests {
             Ok(JsonValue::String(s)) => s,
             other => panic!("{input}: {other:?}"),
         }
+    }
+
+    #[test]
+    fn integers_beyond_2_pow_53_keep_precision() {
+        assert_eq!(
+            decode("9007199254740993"),
+            Ok(JsonValue::Int(9_007_199_254_740_993))
+        );
+        assert_eq!(
+            decode("9007199254740992"),
+            Ok(JsonValue::Number(9007199254740992.0))
+        );
+        assert_eq!(
+            encode(&decode("-9223372036854775808").unwrap()),
+            "-9223372036854775808"
+        );
+        assert_eq!(decode("1e3"), Ok(JsonValue::Number(1000.0)));
+        assert_eq!(
+            encode(&JsonValue::from_i64(i64::MAX)),
+            "9223372036854775807"
+        );
+        assert_eq!(
+            encode(&JsonValue::from_i64(9_007_199_254_740_993)),
+            "9007199254740993"
+        );
+        assert_eq!(encode(&JsonValue::from_i64(42)), "42");
     }
 
     #[test]

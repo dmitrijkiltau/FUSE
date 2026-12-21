@@ -476,6 +476,8 @@ Validation errors are printed as JSON on stderr and usually exit with code 2.
 - route params use `{name: Type}` and must occupy the whole segment
 - params parse with env-like scalar/optional/refined rules
 - `body` introduces a JSON request body bound to `body` in the handler
+- JSON numbers without fraction or exponent decode as exact `Int` (64-bit), also beyond 2^53;
+  `Int` encodes back without rounding.
 - `form` introduces an `application/x-www-form-urlencoded` request body bound to `form` in the handler
 - `form` uses the same declared-`type` boundary validation path as `body`, but the inbound source is a
   URL-decoded form field map instead of JSON
@@ -526,7 +528,9 @@ Validation errors are printed as JSON on stderr and usually exit with code 2.
 - `FUSE_ASSET_MAP` provides logical-path -> public-URL mappings for `asset(path)`
 - `FUSE_VITE_PROXY_URL` enables fallback proxying of unknown routes to Vite dev server
 - `FUSE_SVG_DIR` overrides SVG base directory for `svg.inline`
-- `FUSE_STATIC_DIR` serves static files from the given directory at the service base path
+- `FUSE_STATIC_DIR` serves static files from the given directory at the service base path.
+  Any path segment starting with `.` (`/.env`, `/.git/config`) is never served and falls through
+  to routing (`404`), except `.well-known`
 - `FUSE_STATIC_INDEX` (default `index.html`) sets the fallback file served for directory requests
   when `FUSE_STATIC_DIR` is configured
 - `FUSE_AOT_REQUEST_LOG_DEFAULT` (AOT release only) enables structured request logging default
