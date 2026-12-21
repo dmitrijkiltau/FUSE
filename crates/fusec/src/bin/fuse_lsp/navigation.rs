@@ -5,7 +5,8 @@ use fuse_rt::json::JsonValue;
 use super::super::{
     LspState, SymbolKind, WorkspaceDef, WorkspaceIndex, build_workspace_index_cached,
     extract_include_declaration, extract_position, is_callable_def_kind, is_virtual_uri,
-    line_col_to_offset, line_offsets, location_json, range_json, span_range_json,
+    line_col_to_offset, line_offsets, location_json, materialize_std_module, range_json,
+    span_range_json,
 };
 use super::tokens::load_text_for_uri;
 
@@ -20,29 +21,58 @@ pub(crate) fn handle_definition(
         Some(index) => index,
         None => return JsonValue::Null,
     };
-    if let Some(target_uri) = index.module_ref_target_at(&uri, line, character) {
-        if is_virtual_uri(target_uri) {
-            return JsonValue::Null;
+    let module_target = index
+        .module_ref_target_at(&uri, line, character)
+        .or_else(|| index.import_path_target_at(&uri, line, character))
+        .map(str::to_string);
+    if let Some(target_uri) = module_target {
+        if is_virtual_uri(&target_uri) {
+            return std_module_location(state, &uri, &target_uri, None);
         }
-        return JsonValue::Array(vec![zero_location_json(target_uri)]);
-    }
-    if let Some(target_uri) = index.import_path_target_at(&uri, line, character) {
-        if is_virtual_uri(target_uri) {
-            return JsonValue::Null;
-        }
-        return JsonValue::Array(vec![zero_location_json(target_uri)]);
+        return JsonValue::Array(vec![zero_location_json(&target_uri)]);
     }
     let Some(def) = index.definition_at(&uri, line, character) else {
         return JsonValue::Null;
     };
-    if is_virtual_uri(&def.uri) {
-        return JsonValue::Null;
-    }
     let Some(def_text) = index.file_text(&def.uri) else {
         return JsonValue::Null;
     };
+    if is_virtual_uri(&def.uri) {
+        let (def_uri, def_text, span) = (def.uri.clone(), def_text.to_string(), def.def.span);
+        return std_module_location(state, &uri, &def_uri, Some((&def_text, span)));
+    }
     let location = location_json(&def.uri, def_text, def.def.span);
     JsonValue::Array(vec![location])
+}
+
+/// A generated `std:` module has no file; its source is written under `.fuse-cache/std/` so the
+/// editor can open it. `member` is the indexed text and span of the definition, or `None` for the
+/// module itself.
+fn std_module_location(
+    state: &mut LspState,
+    focus_uri: &str,
+    virtual_uri: &str,
+    member: Option<(&str, fusec::span::Span)>,
+) -> JsonValue {
+    let text = match member {
+        Some((text, _)) => text.to_string(),
+        None => {
+            let Some(index) = build_workspace_index_cached(state, focus_uri) else {
+                return JsonValue::Null;
+            };
+            match index.file_text(virtual_uri) {
+                Some(text) => text.to_string(),
+                None => return JsonValue::Null,
+            }
+        }
+    };
+    let Some(file_uri) = materialize_std_module(state, focus_uri, virtual_uri, &text) else {
+        return JsonValue::Null;
+    };
+    match member {
+        Some((text, span)) => JsonValue::Array(vec![location_json(&file_uri, text, span)]),
+        None => JsonValue::Array(vec![zero_location_json(&file_uri)]),
+    }
 }
 
 pub(crate) fn handle_hover(state: &mut LspState, obj: &BTreeMap<String, JsonValue>) -> JsonValue {

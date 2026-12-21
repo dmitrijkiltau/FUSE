@@ -711,7 +711,7 @@ fn lsp_catalog_function_definition_is_the_key_in_the_default_locale_file() {
 const STD_SRC: &str = "import I18n from \"std:i18n\"\nimport Htmx from \"std:htmx\"\n\nservice Web at \"/\":\n  get \"/\" -> String:\n    let l = I18n.parse(\"de\") ?? I18n.default()\n    Htmx.trigger(\"saved\")\n    return I18n.tag(l)\n";
 
 #[test]
-fn lsp_std_module_members_hover_but_have_nowhere_to_jump() {
+fn lsp_std_module_members_hover_and_jump_to_a_generated_file() {
     let (dir, path) = catalog_project("fuse_lsp_std_members", STD_SRC);
     let uri = path_to_uri(&path);
     let mut lsp = LspClient::spawn_with_root(&path_to_uri(&dir));
@@ -747,18 +747,32 @@ fn lsp_std_module_members_hover_but_have_nowhere_to_jump() {
                 "{needle}: missing {want:?} in {hover}"
             );
         }
-        // There is no file to open, so go-to-definition and references stay empty.
-        let found = lsp.request(
+        // The generated source is written under `.fuse-cache/std/`, so definition has a file.
+        let found = result_text(&lsp.request(
             "textDocument/definition",
             completion_params(&uri, line, col + offset),
-        );
-        assert!(matches!(found, JsonValue::Null), "{needle}: {found:?}");
+        ));
+        assert!(found.contains(".fuse-cache/std/std-"), "{needle}: {found}");
+        assert!(!found.contains("fuse-std"), "{needle}: {found}");
         let refs = result_text(&lsp.request(
             "textDocument/references",
             completion_params(&uri, line, col + offset),
         ));
         assert!(!refs.contains("fuse-std"), "{needle}: {refs}");
     }
+
+    let generated = fs::read_to_string(dir.join(".fuse-cache/std/std-i18n.fuse")).unwrap();
+    assert!(
+        generated.contains("fn parse(tag: String) -> Locale?"),
+        "{generated}"
+    );
+    // The import path itself opens the module file.
+    let (line, col) = line_col_of(STD_SRC, "\"std:i18n\"");
+    let found = result_text(&lsp.request(
+        "textDocument/definition",
+        completion_params(&uri, line, col + 3),
+    ));
+    assert!(found.contains(".fuse-cache/std/std-i18n.fuse"), "{found}");
 
     // Members of the generated modules do not show up as workspace symbols.
     let symbols = result_text(&lsp.request(

@@ -362,7 +362,7 @@ Made when stage 1 was accepted and implemented (2026-12-20):
    unconfigured value with `validation_error`. Open question 3 stays open: a `Locale` in a boundary
    type is accepted but has the wire shape `{"tag": "de"}`, not a plain string. Untyped
    `json.decode(text)` does not validate refinements for any type (checked 2026-12-20), `Locale`
-   included; that is existing behavior, not changed here.
+   included. Decided (item 20): that is by design, not a gap.
 4. **Added diagnostics:** `FUSE_I18N_CONFIG`, `FUSE_I18N_LOCALE_LITERAL`, `FUSE_I18N_INTERNAL`.
 5. **Negotiation details** the draft left open: `q=0` drops the entry; `q` follows the RFC 9110
    qvalue grammar; a configured tag equal to the entry's language is preferred over a regional one.
@@ -400,7 +400,7 @@ Made when stage 2 was implemented (2026-12-20):
     module in the workspace index. Rename of a catalog function is refused: a key is in one file
     per locale. Hover on `std:i18n` (and `std:htmx`) members shows the signature and a short
     description, taken from `##` doc comments in the generated module source; the module has no
-    file, so go-to-definition, references, rename and workspace symbols skip it.
+    file, so references, rename and workspace symbols skip it; go-to-definition is item 20.
 18. **Open question 3 is decided: no `Locale` route parameter, query or form field.** (Superseded by [RFC 0022](0022-locale-boundary-scalar.md), which makes `{lang: Locale}` valid.) Route
     parameters are scalar, and `Locale` is a record so that it cannot be forged; a
     `{loc: I18n.Locale}` route is the existing error `unsupported route param type I18n.Locale`.
@@ -412,9 +412,18 @@ Made when stage 2 was implemented (2026-12-20):
 19. **Remaining open questions** (4 cookie attributes, 5 number/date formatting, 6 fallback
     chains, 7 translator metadata) stay out of scope, as the non-goals say.
 
+20. **Two recorded gaps closed.** (a) Untyped `json.decode(text) -> Value` stays unvalidated: it
+    has no target type, so there is no refinement to check; a typed boundary (`body T`, `form T`,
+    config) is where refinements run. `spec/runtime.md` already says so; no code change. (b)
+    Go-to-definition on a `std:` member, or on the `"std:..."` import path, writes the generated
+    module source to `.fuse-cache/std/std-<name>.fuse` and returns that file (members at their
+    declaration, the import path at line 1). References, rename and workspace symbols still skip the
+    module. The file is regenerated when its text differs; editing it changes nothing.
+
 ## Decision log
 
 - 2026-12-16: Proposed (draft)
 - 2026-12-20: Accepted; stage 1 (`std:i18n` core) implemented.
 - 2026-12-20: Stage 2 (typed catalogs) implemented with positional parameters; Implemented.
 - 2026-12-20: Language-server hover and go-to-definition for catalog functions; open question 3 decided.
+- 2026-12-21: `json.decode` stays unvalidated by design; go-to-definition opens generated `std:` module source.

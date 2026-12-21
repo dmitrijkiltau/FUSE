@@ -2972,8 +2972,54 @@ fn deserialize_workspace_index(json: &str) -> Option<WorkspaceIndex> {
 /// URI scheme of indexed text that has no file on disk (generated `std:` modules).
 pub(crate) const VIRTUAL_URI_SCHEME: &str = "fuse-std";
 
+/// URI of a generated `std:` module, from its registry path (`<std:i18n>`).
+fn std_module_uri(path: &Path) -> String {
+    let name = path.to_string_lossy();
+    let name = name.trim_start_matches('<').trim_end_matches('>');
+    format!("{VIRTUAL_URI_SCHEME}:///{}", name.replace(':', "/"))
+}
+
+/// The URI an import path jumps to: a file, or a generated `std:` module's virtual URI.
+fn import_target_uri(registry: &ModuleRegistry, target_path: &Path) -> Option<String> {
+    if !target_path.to_string_lossy().starts_with('<') {
+        return Some(path_to_uri(target_path));
+    }
+    registry
+        .virtual_sources
+        .contains_key(target_path)
+        .then(|| std_module_uri(target_path))
+}
+
 pub(crate) fn is_virtual_uri(uri: &str) -> bool {
     uri.starts_with("fuse-std:")
+}
+
+/// Writes the source of a generated `std:` module to `.fuse-cache/std/<name>.fuse` and returns
+/// that file's URI, so go-to-definition has something to open. The file is regenerated whenever
+/// its text differs; editing it has no effect on the build.
+pub(crate) fn materialize_std_module(
+    state: &mut LspState,
+    focus_uri: &str,
+    virtual_uri: &str,
+    text: &str,
+) -> Option<String> {
+    let root = build_workspace_snapshot_cached(state, focus_uri)?
+        .workspace_root
+        .clone();
+    let name = virtual_uri
+        .strip_prefix(VIRTUAL_URI_SCHEME)?
+        .trim_start_matches(':');
+    let name = name.trim_matches('/').replace('/', "-");
+    if name.is_empty() || name.contains("..") {
+        return None;
+    }
+    let dir = lsp_cache_dir(&root).join("std");
+    let path = dir.join(format!("{name}.fuse"));
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
+        std::fs::create_dir_all(&dir).ok()?;
+        std::fs::write(&path, text).ok()?;
+    }
+    Some(path_to_uri(&path))
 }
 
 /// Resolves each file's named-argument sites and parameter owners to global definition ids.
@@ -3159,9 +3205,7 @@ fn build_workspace_from_registry(
         .collect();
     std_modules.sort_by_key(|(id, _, _)| *id);
     for (id, unit, text) in std_modules {
-        let name = unit.path.to_string_lossy();
-        let name = name.trim_start_matches('<').trim_end_matches('>');
-        let uri = format!("{VIRTUAL_URI_SCHEME}:///{}", name.replace(':', "/"));
+        let uri = std_module_uri(&unit.path);
         if file_by_uri.contains_key(&uri) {
             continue;
         }
@@ -3544,27 +3588,18 @@ fn import_path_target_for_decl(
             }
             let link = unit.modules.get(&name.name)?;
             let target = registry.get(link.id)?;
-            if target.path.to_string_lossy().starts_with('<') {
-                return None;
-            }
-            Some((path.span, path_to_uri(&target.path)))
+            Some((path.span, import_target_uri(registry, &target.path)?))
         }
         ImportSpec::NamedFrom { names, path } => {
             let first = names.first()?;
             let link = unit.import_items.get(&first.name)?;
             let target = registry.get(link.id)?;
-            if target.path.to_string_lossy().starts_with('<') {
-                return None;
-            }
-            Some((path.span, path_to_uri(&target.path)))
+            Some((path.span, import_target_uri(registry, &target.path)?))
         }
         ImportSpec::AliasFrom { alias, path, .. } => {
             let link = unit.modules.get(&alias.name)?;
             let target = registry.get(link.id)?;
-            if target.path.to_string_lossy().starts_with('<') {
-                return None;
-            }
-            Some((path.span, path_to_uri(&target.path)))
+            Some((path.span, import_target_uri(registry, &target.path)?))
         }
     }
 }

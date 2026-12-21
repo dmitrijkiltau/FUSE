@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Language server: go-to-definition on `std:i18n` / `std:htmx` members and on their import path now
+  opens the generated module source, written to `.fuse-cache/std/`; before, it returned nothing.
 - `fusec --check` no longer answers `ok (cached, no changes)` from a cache written by a different
   compiler build; the cache header now records the version and the executable's size and mtime.
 - Using a function or builtin as a value (`let g = add`, `let f = text.slice`) passed the checker and

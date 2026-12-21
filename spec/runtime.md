@@ -650,7 +650,7 @@ See also: [Builtins and runtime subsystems](#builtins-and-runtime-subsystems), [
 - `html.text`, `html.raw`, `html.node`, `html.render`
 - `svg.inline(path: String) -> Html`
 - `json.encode(value) -> String` serializes a value to a JSON string
-- `json.decode(text: String) -> Value` parses a JSON string into a runtime value
+- `json.decode(text: String) -> Value` parses a JSON string into a runtime value; the result is untyped, so no type refinement is checked (use `body T` or another typed boundary to validate)
 - `time.now() -> Int` returns Unix epoch milliseconds
 - `time.sleep(ms: Int)` blocks the current execution for `ms` milliseconds
 - `time.format(epoch: Int, fmt: String) -> String` formats epoch milliseconds (UTC)
