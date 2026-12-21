@@ -1204,13 +1204,13 @@ impl<'a> NativeVm<'a> {
             return None;
         }
         let mut body = fs::read_to_string(&full).ok()?;
-        let content_type = match full.extension().and_then(|ext| ext.to_str()) {
-            Some("html") => "text/html; charset=utf-8",
-            Some("css") => "text/css; charset=utf-8",
-            Some("js") => "application/javascript; charset=utf-8",
-            Some("json") => "application/json; charset=utf-8",
-            _ => "text/plain; charset=utf-8",
-        };
+        let content_type = crate::runtime_assets::static_content_type(
+            &full
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase(),
+        );
         if content_type.starts_with("text/html") {
             body = self.maybe_inject_live_reload_html(body);
         }
@@ -1560,7 +1560,7 @@ impl<'a> NativeVm<'a> {
 
     fn render_html_value(&self, value: &Value) -> NativeResult<String> {
         match value.unboxed() {
-            Value::Html(node) => Ok(node.render_to_string()),
+            Value::Html(node) => Ok(crate::runtime_assets::with_doctype(node.render_to_string())),
             other => Err(NativeError::Runtime(format!(
                 "expected Html response, got {}",
                 self.value_type_name(&other)

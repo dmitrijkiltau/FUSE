@@ -109,6 +109,35 @@ pub fn web_asset_content_type(ext: &str) -> Option<&'static str> {
     }
 }
 
+/// The `Content-Type` of a file served from `FUSE_STATIC_DIR`, by lowercase extension. Only text
+/// formats are listed: responses are built as strings, so a binary file is not served.
+pub fn static_content_type(ext: &str) -> &'static str {
+    match ext {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" => "application/javascript; charset=utf-8",
+        "mjs" => "text/javascript; charset=utf-8",
+        "json" | "map" => "application/json; charset=utf-8",
+        "webmanifest" => "application/manifest+json; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "xml" => "application/xml; charset=utf-8",
+        _ => "text/plain; charset=utf-8",
+    }
+}
+
+/// Puts `<!DOCTYPE html>` in front of an HTML response whose root element is `<html>`, so the
+/// browser does not fall back to quirks mode. Fragments (HTMX partials) are left alone.
+pub fn with_doctype(body: String) -> String {
+    let is_document = body
+        .strip_prefix("<html")
+        .is_some_and(|rest| rest.starts_with(['>', ' ']));
+    if is_document {
+        format!("<!DOCTYPE html>{body}")
+    } else {
+        body
+    }
+}
+
 /// Builds the value of an imported web asset from its file stem, lowercase extension and contents.
 pub fn build_web_asset(stem: &str, ext: &str, text: String) -> Option<WebAsset> {
     let content_type = web_asset_content_type(ext)?;
@@ -199,7 +228,13 @@ pub fn serve_web_asset(method: &str, path: &str) -> Option<WebAssetResponse> {
         return None;
     }
     let lock = WEB_ASSETS.get_or_init(|| RwLock::new(HashMap::new()));
-    let found = lock.read().ok().and_then(|guard| guard.get(path).cloned());
+    let guard = lock.read().ok()?;
+    if guard.is_empty() {
+        // Without web asset imports the prefix is an ordinary path (RFC 0024).
+        return None;
+    }
+    let found = guard.get(path).cloned();
+    drop(guard);
     Some(match found {
         Some(asset) => WebAssetResponse {
             status: 200,
@@ -276,6 +311,45 @@ mod tests {
         assert!(a.url.ends_with(".css"));
         assert!(a.integrity.starts_with("sha384-"));
         assert!(build_web_asset("x", "png", String::new()).is_none());
+    }
+
+    #[test]
+    fn prefix_is_not_reserved_without_web_assets() {
+        // Registry state is process-global, so use a path no other test registers.
+        register_web_assets(&[]);
+        assert!(serve_web_asset("GET", "/_assets/anything.css").is_none());
+        let asset = build_web_asset("a", "css", "a{}".to_string()).unwrap();
+        register_web_assets([&asset]);
+        assert_eq!(serve_web_asset("GET", &asset.url).unwrap().status, 200);
+        assert_eq!(
+            serve_web_asset("GET", "/_assets/other.css").unwrap().status,
+            404
+        );
+        register_web_assets(&[]);
+    }
+
+    #[test]
+    fn doctype_only_precedes_a_document_root() {
+        assert_eq!(
+            with_doctype("<html><body></body></html>".to_string()),
+            "<!DOCTYPE html><html><body></body></html>"
+        );
+        assert_eq!(
+            with_doctype("<html lang=\"en\"></html>".to_string()),
+            "<!DOCTYPE html><html lang=\"en\"></html>"
+        );
+        assert_eq!(with_doctype("<div></div>".to_string()), "<div></div>");
+        assert_eq!(
+            with_doctype("<htmlx></htmlx>".to_string()),
+            "<htmlx></htmlx>"
+        );
+    }
+
+    #[test]
+    fn static_content_types_cover_text_formats() {
+        assert_eq!(static_content_type("svg"), "image/svg+xml");
+        assert_eq!(static_content_type("mjs"), "text/javascript; charset=utf-8");
+        assert_eq!(static_content_type("bin"), "text/plain; charset=utf-8");
     }
 
     #[test]

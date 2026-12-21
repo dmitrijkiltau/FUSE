@@ -533,6 +533,9 @@ Validation errors are printed as JSON on stderr and usually exit with code 2.
   to routing (`404`), except `.well-known`
 - `FUSE_STATIC_INDEX` (default `index.html`) sets the fallback file served for directory requests
   when `FUSE_STATIC_DIR` is configured
+- static files are read as UTF-8 text: text formats are served (`html`, `css`, `js`, `mjs`,
+  `json`, `map`, `webmanifest`, `svg`, `xml` with their own `Content-Type`, anything else as
+  `text/plain`), binary files (images, fonts, `.wasm`) are not served
 - `FUSE_AOT_REQUEST_LOG_DEFAULT` (AOT release only) enables structured request logging default
   when `FUSE_REQUEST_LOG` is unset
 
@@ -641,6 +644,9 @@ See also: [Builtins and runtime subsystems](#builtins-and-runtime-subsystems), [
 - `http.get(url: String, headers?: Map<String, String>, timeout_ms?: Int) -> http.response!http.error`
 - `http.post(url: String, body: String, headers?: Map<String, String>, timeout_ms?: Int) -> http.response!http.error`
 - HTML tag builtins (`html`, `head`, `body`, `div`, `meta`, `button`, ...)
+- an `Html` route response whose root element is `<html>` is sent with `<!DOCTYPE html>` in front
+  (so browsers do not use quirks mode); other `Html` values (fragments) and `html.render(...)` are
+  unchanged
 - `html.text`, `html.raw`, `html.node`, `html.render`
 - `svg.inline(path: String) -> Html`
 - `json.encode(value) -> String` serializes a value to a JSON string

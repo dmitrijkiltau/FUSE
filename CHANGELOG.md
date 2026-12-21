@@ -6,6 +6,14 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- `html()` responses: a route that returns a document (`<html>` root) now sends
+  `<!DOCTYPE html>`, so pages no longer render in quirks mode. Fragments are unchanged.
+- `[assets] hash = true` copies the CSS to its hashed name instead of renaming it, so the source
+  file stays and a second `fuse build` no longer fails with `assets.css path does not exist`.
+- Static files: `.svg`, `.mjs`, `.map`, `.webmanifest` and `.xml` get their own content types
+  instead of `text/plain`. (Binary files are still not served: responses are built as strings.)
+- `/_assets/...` is reserved only when the program imports a web asset; before, any request under
+  it answered `404` even when a route served it.
 - `fuse dev` now reloads when an imported asset (`.md`, `.json`, `.css`, `.js`, `.mjs`, `.svg`)
   changes; before, only module files and `[assets] css` were watched.
 - Static files: path segments starting with `.` (`/.env`, `.git/...`) are no longer served from

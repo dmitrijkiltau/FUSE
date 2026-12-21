@@ -392,6 +392,10 @@ fn web_asset_imports_serve_identically_on_ast_and_native_backends() {
             .expect("stylesheet url in page")
             .to_string();
         assert!(css_url.starts_with("/_assets/style.") && css_url.ends_with(".css"));
+        assert!(
+            page.contains("\r\n\r\n<!DOCTYPE html><html>"),
+            "page: {page}"
+        );
         assert!(page.contains("integrity=\"sha384-"), "page: {page}");
         assert!(page.contains("<svg xmlns"), "inline svg missing: {page}");
 

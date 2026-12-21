@@ -382,15 +382,16 @@ app "Demo":
         panic!("stderr: {}", String::from_utf8_lossy(&output.stderr));
     }
 
+    // The source stays; the hashed file is a copy next to it.
     let unhashed = dir.join("public").join("css").join("app.css");
-    assert!(!unhashed.exists(), "did not expect {}", unhashed.display());
+    assert!(unhashed.exists(), "expected {}", unhashed.display());
 
     let css_dir = dir.join("public").join("css");
     let mut hashed = Vec::new();
     for entry in fs::read_dir(&css_dir).expect("read css dir").flatten() {
         let path = entry.path();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name.starts_with("app.") && name.ends_with(".css") {
+        if name.starts_with("app.") && name.ends_with(".css") && name != "app.css" {
             hashed.push(path);
         }
     }
@@ -414,6 +415,31 @@ app "Demo":
     assert!(
         asset_manifest.contains(&expected_hashed_href),
         "manifest: {asset_manifest}"
+    );
+
+    // A second build with an unchanged source succeeds and leaves one hashed copy.
+    let again = Command::new(exe)
+        .arg("build")
+        .arg("--manifest-path")
+        .arg(&dir)
+        .output()
+        .expect("run fuse build again");
+    assert!(
+        again.status.success(),
+        "second build stderr: {}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+    let hashed_after = fs::read_dir(&css_dir)
+        .expect("read css dir")
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            name.starts_with("app.") && name.ends_with(".css") && name != "app.css"
+        })
+        .count();
+    assert_eq!(
+        hashed_after, 1,
+        "second build must not duplicate the hashed copy"
     );
 
     let _ = fs::remove_dir_all(&dir);

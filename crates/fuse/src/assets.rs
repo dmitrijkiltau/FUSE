@@ -233,9 +233,10 @@ fn hash_css_file(path: &Path) -> Result<PathBuf, String> {
         fs::remove_file(&hashed_path)
             .map_err(|err| format!("failed to replace {}: {err}", hashed_path.display()))?;
     }
-    fs::rename(path, &hashed_path).map_err(|err| {
+    // Copy, don't rename: the source stays, so the next build finds it again.
+    fs::copy(path, &hashed_path).map_err(|err| {
         format!(
-            "failed to rename {} -> {}: {err}",
+            "failed to copy {} -> {}: {err}",
             path.display(),
             hashed_path.display()
         )

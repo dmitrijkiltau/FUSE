@@ -48,22 +48,21 @@ step that extends that knowledge to the files a page depends on, and they reuse 
 mechanism (the `.md`/`.json` imports, `FUSE_ASSET_MISSING` diagnostics, load-time reading,
 no runtime file I/O).
 
-### Baseline fixes (not part of this RFC)
+### Baseline fixes (shipped alongside, not part of the contract here)
 
-A review of 1.4.0 found problems in the existing static-file path. Re-checked against the 1.5.0
-branch by reading the code (not by running a sample project):
+A review of 1.4.0 found problems in the existing static-file path. Checked against the 1.5.0
+branch:
 
-| Problem | Evidence in 1.5.0 |
+| Problem | Status |
 |---|---|
-| Static files are read as UTF-8 text, so binary files (PNG, WOFF2, WASM) are corrupted or 404 | `fs::read_to_string` in the `FUSE_STATIC_DIR` handler, `interp/mod.rs` |
-| `.svg`, `.mjs`, `.wasm` and every other extension are served as `text/plain` | content-type table covers only `html`, `css`, `js`, `json` |
-| `hash = true` renames the source CSS | `hash_css_file` ends in `fs::rename(path, hashed_path)` |
+| `html()` responses have no `<!DOCTYPE html>` (quirks mode) | Fixed: a route response whose root is `<html>` gets it; fragments and `html.render` are unchanged |
+| `.svg`, `.mjs`, `.map`, `.webmanifest`, `.xml` served as `text/plain` | Fixed: one content-type table in `runtime_assets.rs` |
+| `hash = true` renames the source CSS, so a second build fails | Fixed: the hashed file is a copy; the source stays |
+| Binary static files (PNG, WOFF2, WASM) are not served | **Open.** Static files are read with `read_to_string` and every response is a `String` on both backends, so a binary file falls through to `404`. Serving bytes needs a byte-capable response type in both servers and the request-id/metrics wrappers |
+| AOT binaries carry no `FUSE_STATIC_DIR` files | Unchanged; imports (this RFC) are the way to embed files |
 
-Two more were reported in the review and **not** re-checked here: `html()` emits no
-`<!DOCTYPE html>`, and AOT binaries carry no static files. These are bug fixes that restore
-documented behavior, so they need no RFC and ship as patches to 1.4.x/1.5.0. This RFC does not
-depend on them, with one exception: the content-type table (below) is shared, so the static-dir fix
-and this RFC should use one module.
+The first three are bug fixes (the doctype also changes bytes on the wire, noted in the spec and
+changelog). The binary-file gap is why this RFC keeps imports to UTF-8 text formats.
 
 ## Non-goals
 
@@ -75,7 +74,7 @@ and this RFC should use one module.
   absolute URLs or a bundler (see Risks).
 - A CSS DSL or compile-time CSS checking. Native CSS covers nesting and layers.
 - Binary assets (`.png`, `.woff2`, `.wasm`, ...). The mechanism is identical, so they are
-  candidates for a follow-up (open question 1); this RFC fixes the extension set at `.css`, `.js`,
+  candidates for a follow-up (decision 1); this RFC fixes the extension set at `.css`, `.js`,
   `.mjs`, `.svg` (all UTF-8 text).
 - Route checking for `hx_*` attributes, safe data embedding in `script()`, Server-Sent Events, and
   WASM. Recorded under "Follow-ups"; each needs its own RFC.
@@ -126,11 +125,9 @@ For every web asset imported anywhere in the loaded program, the HTTP runtime se
 - the embedded bytes, with no file read at run time.
 
 Any other path under the prefix is `404`; other methods are not served. The prefix is the fixed
-`/_assets` in stage 1 (a configurable `[serve] assets_path` is open question 8). It is matched at
-the server root, before routes and before `FUSE_STATIC_DIR`, so a `service` route under
-`/_assets/` is shadowed. Rejecting such a route at compile time (`FUSE_ASSET_ROUTE_CONFLICT`)
-is not in stage 1, since route paths are known statically (open question 8). Asset URLs are not
-routes, so they do not appear in OpenAPI output.
+`/_assets` (decision 5). It is matched at the server root, before routes and before
+`FUSE_STATIC_DIR`, and only when the program imports a web asset; then a `service` route under
+`/_assets/` is shadowed. Asset URLs are not routes, so they do not appear in OpenAPI output.
 
 One shared module owns the table of assets, URL construction, content types and header values, and
 both backends and the AOT runtime call it (AGENTS.md invariant: no backend-specific semantics). The
@@ -143,10 +140,10 @@ existing static-dir content-type table moves into the same module.
 | File missing / unreadable | existing `FUSE_ASSET_MISSING` / `FUSE_ASSET_READ` |
 | Invalid UTF-8 | existing `FUSE_ASSET_UTF8` |
 | Two imports bind different files to the same URL | impossible by construction (hash); same file imported twice shares one entry |
-| Route overlaps the assets prefix | not checked in stage 1 (open question 8) |
+| Route overlaps the assets prefix | not checked (decision 5) |
 | Asset import in a function body, `Style` shadowed, wrong form | existing `asset imports only support ...` message |
 
-`asset("stlye.css")` stays unchecked in this RFC (open question 3).
+`asset("stlye.css")` stays unchecked in this RFC (decision 3).
 
 ### 5. Backends, AOT and tooling
 
@@ -216,11 +213,11 @@ existing static-dir content-type table moves into the same module.
   absolute URLs or a bundler step; an opt-in linter is out of scope.
 - **Generated files and `fuse check`.** If the CSS is a build-hook output, a clean checkout fails
   `fuse check` with `FUSE_ASSET_MISSING` until the hook runs. Mitigation: `fuse check` runs the
-  hook (to be confirmed; see open question 2).
+  hook (to be confirmed; see decision 2).
 - **Binary size and memory.** Bytes live in the binary and in memory. Mitigation: assets are
-  meant for stylesheets and scripts; a size warning above a threshold (open question 4).
+  meant for stylesheets and scripts; a size warning above a threshold (decision 4).
 - **Prefix collisions** with user routes: a route under `/_assets/` is silently shadowed until the
-  compile-time check (open question 8) lands.
+  compile-time check (decision 5).
 - **Load-time cost** of reading and hashing on every `fuse check`: files are read once per
   process and already cached by the loader's asset map; measure with the lexer start-up numbers
   in mind.
@@ -229,40 +226,44 @@ existing static-dir content-type table moves into the same module.
 
 1. **Core (implemented):** loader, sema, `Asset` value, shared serving module
    (`runtime_assets.rs`), both backends, AOT embedding (`web_assets` in the IR program), spec and
-   tests. Not in stage 1: `std:assets`, `[serve] assets_path`, `FUSE_ASSET_ROUTE_CONFLICT`
-   (open questions 7 and 8). Done when the parity and AOT tests pass and `semantic_suite.sh` and
-   `authority_parity.sh` are green.
+   tests. Not done: `std:assets` (open question 7). Done: the parity and AOT tests pass and
+   `semantic_suite.sh` and `authority_parity.sh` are green.
 2. **Tooling (implemented):** hover on the import binding and its uses (type, URL, integrity,
    size, content type), `url`/`integrity`/`text` completion after `Name.`, relative import-path
    completion (module files without extension, directories, and the asset kinds an import accepts),
    definition and rename (already worked), and the `fuse dev` watcher, which now watches every
    imported asset (`.md` and `.json` too). The language server's index fingerprint includes imported
    assets, so a changed file refreshes hover. Done: `lsp_suite.sh` is green.
-3. **Cleanup:** deprecate `[assets] hash` and the `FUSE_ASSET_MAP` pipeline for imported files;
-   decide binary extensions (open question 1).
+3. **Cleanup (decided: nothing to do now):** `[assets] hash` and `FUSE_ASSET_MAP` stay. They serve
+   files that are linked by `asset("...")` rather than imported, and the copy fix removed their
+   worst problem. Binary kinds wait for a byte-capable response type (decision 1). The RFC becomes
+   `Implemented` when open question 7 is settled either way.
 
-Baseline fixes ship first as patches and are tracked outside this RFC.
+## Decisions and open questions
 
-## Open questions
+Decided on 2026-12-21:
 
-1. **More extensions?** `.svg`, `.png`, `.jpg`, `.webp`, `.woff2`, `.wasm` use the same mechanism
-   with `text` omitted (bytes only). Include in stage 1, or keep stage 1 to `.css`/`.js`/`.mjs`?
-   Leaning: follow-up RFC once the core ships, because `.wasm` and fonts also need CORS and
-   `Content-Type` review.
-2. **`fuse check` and generated assets.** Run the `before_build` hook in `fuse check`, or add a
-   way to declare "may be missing" outputs?
-3. **`asset("literal")`.** Warn when a literal path names a file that does not exist under the
-   static root, or deprecate `asset()` for literals in favor of imports?
-4. **Size warning** for large embedded assets, and its threshold.
-5. **Services at a non-root base path** (`service X at "/app"`): the URL is root-absolute and
-   served at the server root. Verify against how the runtime matches service paths before
-   implementation, and whether `[serve]` should allow a per-service prefix.
-7. **Naming the type.** Offer `import Assets from "std:assets"` with `Assets.Asset`, so an `Asset`
-   can be a parameter or field. Needs a generated module whose type the checker maps to the
-   built-in struct.
-8. **Prefix configuration and route conflicts.** `[serve] assets_path`, and
-   `FUSE_ASSET_ROUTE_CONFLICT` for a route that overlaps the prefix.
-6. **`text` for large files:** make it lazy to avoid doubling memory?
+1. **More extensions:** no. Binary kinds (`.png`, `.woff2`, `.wasm`, ...) wait for a byte-capable
+   response type (see "Baseline fixes"); then they are a small follow-up, and `.wasm` and fonts
+   get their own review of CORS and content types.
+2. **`fuse check` and generated assets:** `fuse check` stays side-effect free and does not run
+   `before_build`. Importing a generated file in a clean checkout reports `FUSE_ASSET_MISSING`;
+   run `fuse build` (or the hook) first. A hint in that message is a possible later polish.
+3. **`asset("literal")`:** unchanged. No new warning; `asset()` is for files FUSE does not import.
+4. **Size warning:** none for now; add one when someone imports something large.
+5. **Prefix and routes:** `/_assets` is reserved only when the program imports a web asset. A
+   `service` route under it is then shadowed at run time; no compile-time conflict error and no
+   `[serve] assets_path` (`FUSE_ASSET_ROUTE_CONFLICT` and `assets_path` are dropped from this RFC).
+6. **`text` is eager:** the contents sit in memory twice (as `text` and as the served body) only
+   if the program reads `text`; no lazy variant.
+
+Still open:
+
+7. **Naming the type.** `import Assets from "std:assets"` with `Assets.Asset`, so an `Asset` can be
+   a parameter or field. Needs a generated module whose type the checker maps to the built-in
+   struct. Not needed until someone writes a function that takes an `Asset`.
+8. **Services at a non-root base path** (`service X at "/app"`): the URL is root-absolute and
+   served at the server root. Not yet checked against how the runtime matches service paths.
 
 ## Follow-ups (separate RFCs, not decided here)
 
@@ -273,7 +274,7 @@ Recorded from the review so they are not lost; none is authorized by this RFC.
 - **Safe data embedding for scripts** (`html.data(id, value)` emitting escaped JSON), since
   `script()` content is intentionally unescaped.
 - **Server-Sent Events**, which first needs response streaming in the server.
-- **WASM:** serving third-party `.wasm` is covered by open question 1. Compiling FUSE to WASM is
+- **WASM:** serving third-party `.wasm` is covered by decision 1. Compiling FUSE to WASM is
   not planned (Cranelift is not a WASM backend). A browser playground would run the AST
   interpreter as WASM; the review said RFC 0020 retires that interpreter, but nothing in RFC 0020
   or the other RFCs supports that. Check before relying on it.
@@ -282,3 +283,4 @@ Recorded from the review so they are not lost; none is authorized by this RFC.
 
 - 2026-12-20: Proposed
 - 2026-12-20: Accepted (maintainer asked for implementation); stage 1 implemented
+- 2026-12-21: Stage 2 (tooling) implemented; baseline static-file fixes shipped; open questions 1-6 decided
