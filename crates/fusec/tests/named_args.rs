@@ -653,3 +653,34 @@ app "t":
     }
     assert_eq!(seen[0], seen[1], "responses differ between backends");
 }
+
+/// A function or builtin named without being called is an error: the native backend has no function
+/// values, so the checker rejects them for both backends.
+#[test]
+fn functions_are_not_values() {
+    for (name, body, what) in [
+        ("fn_let", "let g = add", "add"),
+        ("builtin_let", "let f = text.slice", "text.slice"),
+        ("fn_arg", "print(add)", "add"),
+    ] {
+        let found = problems(name, body);
+        assert!(
+            found.iter().any(|(code, message)| {
+                code.as_deref() == Some("FUSE_FUNCTION_AS_VALUE") && message.contains("not a value")
+            }),
+            "{what}: {found:?}"
+        );
+    }
+    // Calls, including calls through a module member and with names, are unaffected.
+    for (name, body) in [
+        ("call", "print(add(1))"),
+        ("call_named", "print(add(b = 1, a = 2))"),
+        ("call_builtin", "print(text.len(\"x\"))"),
+        ("nested", "print(add(add(1), 2))"),
+        // A callee that itself contains calls (`db.from(..).count()`) is still a callee.
+        ("chained", "print(db.from(\"t\").count())"),
+    ] {
+        let found = problems(name, body);
+        assert!(found.is_empty(), "{body}: {found:?}");
+    }
+}

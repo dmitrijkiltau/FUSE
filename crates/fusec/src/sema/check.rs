@@ -49,6 +49,7 @@ const FUSE_GENERIC_DUPLICATE_TYPE_PARAM: &str = "FUSE_GENERIC_DUPLICATE_TYPE_PAR
 const FUSE_GENERIC_CALL_TYPE_ARG: &str = "FUSE_GENERIC_CALL_TYPE_ARG";
 const FUSE_GENERIC_INFERENCE: &str = "FUSE_GENERIC_INFERENCE";
 const FUSE_CALL_UNKNOWN_ARGUMENT: &str = "FUSE_CALL_UNKNOWN_ARGUMENT";
+const FUSE_FUNCTION_AS_VALUE: &str = "FUSE_FUNCTION_AS_VALUE";
 const FUSE_CALL_DUPLICATE_ARGUMENT: &str = "FUSE_CALL_DUPLICATE_ARGUMENT";
 const FUSE_CALL_POSITIONAL_AFTER_NAMED: &str = "FUSE_CALL_POSITIONAL_AFTER_NAMED";
 const FUSE_WHERE_UNKNOWN_INTERFACE: &str = "FUSE_WHERE_UNKNOWN_INTERFACE";
@@ -148,6 +149,8 @@ pub struct Checker<'a> {
     /// Names of builtin members (`time.format`, `text.slice`, ...) the checker typed as functions,
     /// by span. A call through one of them takes positional arguments only (RFC 0023).
     builtin_member_calls: HashSet<Span>,
+    /// Span of the callee being checked: the one place a function-typed expression is allowed.
+    callee_span: Option<Span>,
     /// Type arguments bound by the most recent generic call.
     call_bindings: HashMap<String, Ty>,
     current_self_type: Option<Ty>,
@@ -279,6 +282,7 @@ impl<'a> Checker<'a> {
             inferred_calls: Vec::new(),
             method_targets: HashMap::new(),
             builtin_member_calls: HashSet::new(),
+            callee_span: None,
             call_bindings: HashMap::new(),
             current_self_type: None,
             type_param_scopes: vec![HashMap::new()],
@@ -1772,6 +1776,29 @@ impl<'a> Checker<'a> {
     }
 
     fn check_expr(&mut self, expr: &Expr) -> Ty {
+        // Read before checking: checking a callee that contains calls sets it again.
+        let is_callee = self.callee_span == Some(expr.span);
+        let ty = self.check_expr_unrestricted(expr);
+        // Functions are not values: only the native backend lacks them, so the checker is where
+        // the two backends are made to agree.
+        if matches!(ty, Ty::Fn(_))
+            && matches!(
+                expr.kind,
+                ExprKind::Ident(_) | ExprKind::Member { .. } | ExprKind::OptionalMember { .. }
+            )
+            && !is_callee
+        {
+            self.diags.error_with_code(
+                expr.span,
+                FUSE_FUNCTION_AS_VALUE,
+                "a function is not a value: call it, or wrap the call in a function of your own",
+            );
+            return Ty::Unknown;
+        }
+        ty
+    }
+
+    fn check_expr_unrestricted(&mut self, expr: &Expr) -> Ty {
         let hint = self.expected_hint.take();
         if let Some(ty) = self.check_expr_ctor_or(expr, hint.clone()) {
             return ty;
@@ -1934,7 +1961,9 @@ impl<'a> Checker<'a> {
                 if let Some(ty) = self.check_query_schema_call(callee, args, expr.span) {
                     return ty;
                 }
+                let outer_callee = self.callee_span.replace(callee.span);
                 let callee_ty = self.check_expr(callee);
+                self.callee_span = outer_callee;
                 match callee_ty {
                     Ty::Fn(raw_sig) => {
                         let method = match &callee.kind {

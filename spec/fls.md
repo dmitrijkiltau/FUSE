@@ -503,6 +503,9 @@ Reserved namespace:
 
 ### Function values
 
+- A function is not a value: naming a function, a method or a builtin without calling it (`let f =
+  add`, `let g = text.slice`, `print(add)`) is `FUSE_FUNCTION_AS_VALUE`. Functions can only be
+  called, so both backends agree (the native backend has no function values).
 - A function returns the value of its last statement when its body does not `return`: the value of
   an expression statement, `()` for `let`, `var`, assignments and loops, and for an `if` without
   `else` whose condition is false. Both backends behave this way.

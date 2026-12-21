@@ -6,6 +6,9 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Using a function or builtin as a value (`let g = add`, `let f = text.slice`) passed the checker and
+  ran on the AST backend, but failed on the native backend with `unknown identifier`. It is now a
+  check error on both, `FUSE_FUNCTION_AS_VALUE`; functions can only be called.
 - `html()` responses: a route that returns a document (`<html>` root) now sends
   `<!DOCTYPE html>`, so pages no longer render in quirks mode. Fragments are unchanged.
 - `[assets] hash = true` copies the CSS to its hashed name instead of renaming it, so the source
