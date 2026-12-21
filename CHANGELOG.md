@@ -34,7 +34,8 @@ All notable changes to this project are documented in this file.
 - `std:i18n` (RFC 0022): `Locale` is a built-in scalar like `Id` and `Email`, not a record. On the
   wire it is a plain string (`"de"`, not `{"tag": "de"}`), and `body`, `form` and route parameters
   validate it against the configured `[i18n] locales`, strictly and with a `400` otherwise.
-  `{lang: Locale}` (imported by name) is a valid route parameter, and OpenAPI documents the tags as
+  `{lang: Locale}` and `{lang: I18n.Locale}` are valid route parameters, a rejected value reports
+  `value must be one of: en, de` (also for any `regex("^(a|b)$")` refinement), and OpenAPI documents the tags as
   an `enum`. **Breaking against 1.5.0 development:** `l.tag` and `Locale(tag = ...)` no longer
   compile (use `I18n.tag(l)`), and `"${l}"` is an error. `FUSE_I18N_LOCALE_LITERAL` is retired:
   building a `Locale` is now an ordinary error.

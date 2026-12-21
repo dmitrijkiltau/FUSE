@@ -5691,7 +5691,7 @@ impl Interpreter {
                         return Err(ExecError::Error(self.validation_error_value(
                             path,
                             "invalid_value",
-                            format!("value does not match regex {pattern}"),
+                            crate::runtime_types::regex_mismatch_message(&pattern),
                         )));
                     }
                 }

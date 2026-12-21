@@ -971,12 +971,14 @@ string: `"de"`, `"de-AT"`.
 
 Boundaries validate a `Locale` against the configured set, strictly (`DE` and `de-at` are
 rejected; leniency lives in `I18n.parse`). A value that is not configured, or not a string, is a
-validation failure for that field, in the usual shape and with the usual status:
+validation failure for that field, in the usual shape and with the usual status. The message
+lists the configured tags (`value must be one of: en, de-AT, de`); the same message is used for any
+`regex(...)` refinement that is only a list of literal alternatives (`^(a|b)$`):
 
 | Entry point | Behavior |
 |---|---|
 | `body T` / `form T` field of type `Locale` or `Locale?` | validated; `null` / missing follows the field's optional and default rules; path `body.<field>` / `form.<field>` |
-| route parameter `{lang: Locale}` | path segment validated like any other typed parameter (`400`, path `lang`) |
+| route parameter `{lang: Locale}` or `{lang: I18n.Locale}` | path segment validated like any other typed parameter (`400`, path `lang`); `I18n.Locale` is the only module-qualified route parameter type |
 | `json.encode` | a JSON string holding the tag |
 | config and environment values | not supported; they stay `String` |
 

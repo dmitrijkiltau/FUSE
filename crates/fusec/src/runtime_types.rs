@@ -56,6 +56,27 @@ pub fn route_param_type_ref(ty_name: &str) -> TypeRef {
     }
 }
 
+/// The validation message for a value rejected by `regex(pattern)`. A pattern that is only a list
+/// of literal alternatives, `^(en|de)$` (what `Locale` becomes, RFC 0022), names them instead.
+pub fn regex_mismatch_message(pattern: &str) -> String {
+    let alternatives = pattern
+        .strip_prefix("^(")
+        .and_then(|rest| rest.strip_suffix(")$"))
+        .filter(|inner| {
+            !inner.is_empty()
+                && inner.split('|').all(|alt| {
+                    !alt.is_empty()
+                        && alt
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                })
+        });
+    match alternatives {
+        Some(inner) => format!("value must be one of: {}", inner.replace('|', ", ")),
+        None => format!("value does not match regex {pattern}"),
+    }
+}
+
 pub fn split_type_name(name: &str) -> (Option<&str>, &str) {
     if name.starts_with("std.") {
         return (None, name);

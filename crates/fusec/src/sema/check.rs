@@ -6123,6 +6123,21 @@ impl<'a> Checker<'a> {
                 let ty_name = parts.next().unwrap_or("").trim();
                 if name.is_empty() || ty_name.is_empty() {
                     self.diags.error(route.path.span, "invalid route parameter");
+                } else if let Some((module, item)) = split_qualified_type_name(ty_name)
+                    .filter(|(module, item)| is_simple_ident(module) && is_simple_ident(item))
+                {
+                    // Only `I18n.Locale` (RFC 0022) is a qualified route param type.
+                    let ty = self.resolve_simple_type_name(ty_name, route.path.span);
+                    if matches!(ty, Ty::Locale) {
+                        out.push((name.to_string(), ty));
+                    } else {
+                        if !matches!(ty, Ty::Unknown) {
+                            self.diags.error(
+                                route.path.span,
+                                format!("unsupported route param type {module}.{item}"),
+                            );
+                        }
+                    }
                 } else if !is_simple_ident(ty_name) {
                     self.diags.error(
                         route.path.span,

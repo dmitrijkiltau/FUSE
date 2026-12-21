@@ -105,8 +105,7 @@ service Web at "/":
 ```
 
 Route parameter types are written as a single identifier (`{id: Int}`), so the type is imported by
-name. Allowing a module-qualified type (`{lang: I18n.Locale}`) is a separate, small change and not
-required here.
+name. `{lang: I18n.Locale}` is accepted too (decision log, open question 5).
 
 ### 5. Why not the alternatives
 
@@ -191,7 +190,7 @@ decisions 3 and 18 get a pointer to this RFC.
    follows how an invalid `Int` parameter is reported unless a localized-routes use case argues
    for `404`. There is also no typed query-parameter boundary in the language today; if one is
    added, `Locale` follows the same rules.
-5. Whether route parameter types should accept module-qualified names (`I18n.Locale`).
+5. Whether route parameter types should accept module-qualified names (`I18n.Locale`). Decided: yes, for `Locale` only (see the decision log).
 
 ## Decision log
 
@@ -211,7 +210,13 @@ decisions 3 and 18 get a pointer to this RFC.
   - Open question 3: not specified; `Map` keys keep following `String`-only keys.
   - Open question 4: an unconfigured path segment is a `400` with the parameter name as path, like
     a failed refinement. A `404` can be chosen later without changing callers.
-  - Open question 5: unchanged, `{lang: I18n.Locale}` stays an error.
-  - A failed boundary check reports the refinement message (`value does not match regex ...`).
+  - Open question 5: decided afterwards, yes for `I18n.Locale` only. Sema accepts a module-qualified
+    route parameter type when it resolves to `Locale` (any other qualified type is still
+    `unsupported route param type`); `locale_desugar` rewrites `{lang: I18n.Locale}` like
+    `{lang: Locale}`.
+  - A failed boundary check reports `value must be one of: en, de` instead of the refinement
+    message. `runtime_types::regex_mismatch_message`, used by all backends, produces it for any
+    regex of the form `^(a|b)$` (letters, digits, `-`, `_`), which is what `Locale` becomes; every
+    other regex keeps `value does not match regex ...`.
   - `form T` routes are not bound by the AST interpreter at all (independent of this RFC), so the
     form cases are tested on native.

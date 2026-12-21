@@ -1627,7 +1627,7 @@ impl<'a> NativeVm<'a> {
                         return Err(NativeError::Error(self.validation_error_value(
                             path,
                             "invalid_value",
-                            format!("value does not match regex {pattern}"),
+                            crate::runtime_types::regex_mismatch_message(&pattern),
                         )));
                     }
                 }
@@ -2491,7 +2491,7 @@ where
                         return Err(NativeError::Error(self.validation_error_value(
                             path,
                             "invalid_value",
-                            format!("value does not match regex {pattern}"),
+                            crate::runtime_types::regex_mismatch_message(&pattern),
                         )));
                     }
                 }

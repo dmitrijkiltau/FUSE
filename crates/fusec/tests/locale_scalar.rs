@@ -123,6 +123,20 @@ fn values_encode_as_plain_strings_on_both_backends() {
     }
 }
 
+#[test]
+fn route_param_types_accept_only_locale_when_qualified() {
+    let qualified = format!(
+        "{HEADER}service S at \"/\":\n  get \"/{{l: I18n.Locale}}\" -> String:\n    return I18n.tag(l)\n"
+    );
+    let found = messages("qualified_ok", &qualified);
+    assert!(found.is_empty(), "{found:?}");
+    let other = format!(
+        "{HEADER}type T:\n  a: Int\n\nservice S at \"/\":\n  get \"/{{l: I18n.T}}\" -> String:\n    return \"x\"\n"
+    );
+    let found = messages("qualified_other", &other);
+    assert!(found.iter().any(|m| m.contains("I18n.T")), "{found:?}");
+}
+
 // ── boundaries ────────────────────────────────────────────────────────────────
 
 const SERVICE: &str = r#"requires network
@@ -149,6 +163,9 @@ service S at "/":
 
   get "/r/{lang: Locale}/inbox" -> String:
     return "inbox " + I18n.tag(lang)
+
+  get "/q/{lang: I18n.Locale}/inbox" -> String:
+    return "qualified " + I18n.tag(lang)
 
 app "s":
   serve(App.port)
@@ -324,6 +341,31 @@ const CASES: &[Case] = &[
     ),
     ("GET", "/r/fr/inbox", "text/plain", "", 400, "lang"),
     ("GET", "/r/DE/inbox", "text/plain", "", 400, "lang"),
+    // qualified route parameter type; the message names the configured tags
+    (
+        "GET",
+        "/q/de-AT/inbox",
+        "text/plain",
+        "",
+        200,
+        "qualified de-AT",
+    ),
+    (
+        "GET",
+        "/q/fr/inbox",
+        "text/plain",
+        "",
+        400,
+        "value must be one of: en, de-AT, de",
+    ),
+    (
+        "POST",
+        "/body",
+        "application/json",
+        "{\"lang\":\"fr\"}",
+        400,
+        "value must be one of: en, de-AT, de",
+    ),
 ];
 
 #[test]

@@ -48,12 +48,18 @@ pub fn desugar_registry(registry: &ModuleRegistry) -> ModuleRegistry {
         if bindings.is_empty() {
             continue;
         }
-        rewrite_program(&mut unit.program, &bindings, &route_type);
+        let route_names: Vec<String> = bindings.keys().cloned().collect();
+        rewrite_program(&mut unit.program, &bindings, &route_type, &route_names);
     }
     out
 }
 
-fn rewrite_program(program: &mut Program, bindings: &HashMap<String, TypeRef>, route_type: &str) {
+fn rewrite_program(
+    program: &mut Program,
+    bindings: &HashMap<String, TypeRef>,
+    route_type: &str,
+    route_names: &[String],
+) {
     for item in &mut program.items {
         match item {
             Item::Type(decl) => {
@@ -105,9 +111,8 @@ fn rewrite_program(program: &mut Program, bindings: &HashMap<String, TypeRef>, r
                     }
                     subst_type_ref(&mut route.ret_type, bindings);
                     subst_block(&mut route.body, bindings);
-                    if bindings.contains_key("Locale") {
-                        route.path.value = rewrite_route_path(&route.path.value, route_type);
-                    }
+                    route.path.value =
+                        rewrite_route_path(&route.path.value, route_type, route_names);
                 }
             }
             Item::Config(decl) => {
@@ -136,15 +141,18 @@ fn rewrite_fn(decl: &mut FnDecl, bindings: &HashMap<String, TypeRef>) {
     subst_block(&mut decl.body, bindings);
 }
 
-/// `{lang: Locale}` -> `{lang: Locale(en|de)}` for every segment typed `Locale`.
-fn rewrite_route_path(path: &str, route_type: &str) -> String {
+/// `{lang: Locale}` -> `{lang: Locale(en|de)}` for every segment typed with one of `names`
+/// (`Locale`, `I18n.Locale`).
+fn rewrite_route_path(path: &str, route_type: &str, names: &[String]) -> String {
     path.split('/')
         .map(|segment| {
             let inner = segment
                 .strip_prefix('{')
                 .and_then(|rest| rest.strip_suffix('}'));
             match inner.and_then(|inner| inner.split_once(':')) {
-                Some((name, ty)) if ty.trim() == "Locale" => format!("{{{name}: {route_type}}}"),
+                Some((name, ty)) if names.iter().any(|n| n == ty.trim()) => {
+                    format!("{{{name}: {route_type}}}")
+                }
                 _ => segment.to_string(),
             }
         })
