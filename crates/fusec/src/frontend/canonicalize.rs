@@ -472,8 +472,18 @@ impl Canonicalizer {
         if self.fn_names.contains(name) || self.import_fn_names.contains(name) {
             return true;
         }
-        name.split_once('.')
-            .is_some_and(|(root, _)| scope.contains(root))
+        let Some((root, _)) = name.split_once('.') else {
+            return false;
+        };
+        if scope.contains(root) {
+            return true;
+        }
+        // `time.format(epoch = 0, fmt = "%Y")` names a builtin, not a type (RFC 0023), unless the
+        // program declares something called `time`.
+        crate::builtin_sigs::builtin_params(name).is_some()
+            && !self.fn_names.contains(root)
+            && !self.config_names.contains(root)
+            && !self.import_item_names.contains(root)
     }
 
     fn should_use_html_tag_builtin(&self, name: &str, scope: &ScopeStack) -> bool {

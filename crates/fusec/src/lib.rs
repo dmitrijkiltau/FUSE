@@ -3,6 +3,7 @@
 use bincode as _;
 
 pub mod ast;
+pub mod builtin_sigs;
 pub mod callbind;
 pub mod cli;
 pub mod concurrency_metrics;

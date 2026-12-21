@@ -202,6 +202,40 @@ fn completion_does_not_offer_names_where_they_do_not_fit() {
     }
 }
 
+#[test]
+fn builtins_in_the_table_get_signature_help_and_name_completion() {
+    // RFC 0023: `http.get`'s `timeout_ms` is the third parameter; the name decides.
+    let (src, line, col) = with_cursor("  let a = http.get(\"u\", timeout_ms = §5)");
+    let mut session = Session::open("fuse_lsp_builtin_sig_name", &src);
+    assert_eq!(
+        session.active_parameter(line, col).as_deref(),
+        Some("timeout_ms: Int")
+    );
+
+    let (src, line, col) = with_cursor("  let a = http.get(\"u\", §)");
+    let mut session = Session::open("fuse_lsp_builtin_comp", &src);
+    let labels = session.labels(line, col);
+    for want in ["headers =", "timeout_ms ="] {
+        assert!(has(&labels, want), "missing {want}: {labels:?}");
+    }
+    assert!(!has(&labels, "url ="), "{labels:?}");
+
+    let (src, line, col) = with_cursor("  let a = text.slice(\"hello\", cou§)");
+    let mut session = Session::open("fuse_lsp_builtin_comp_prefix", &src);
+    let labels = session.labels(line, col);
+    assert!(has(&labels, "count ="), "{labels:?}");
+    assert!(!has(&labels, "start ="), "{labels:?}");
+
+    // Builtins outside the table stay positional.
+    let (src, line, col) = with_cursor("  let a = db.exec(\"x\", §)");
+    let mut session = Session::open("fuse_lsp_builtin_comp_db", &src);
+    let labels = session.labels(line, col);
+    assert!(
+        labels.iter().all(|label| !label.ends_with(" =")),
+        "{labels:?}"
+    );
+}
+
 fn rename_result(session: &mut Session, line: usize, col: usize, new_name: &str) -> String {
     let JsonValue::Object(mut request) = params(&session.uri, line, col) else {
         unreachable!()

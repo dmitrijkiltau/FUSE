@@ -449,6 +449,20 @@ fn signature_info_from_function_detail(detail: &str, doc: Option<&str>) -> Optio
     })
 }
 
+/// The signature of `namespace.member` when it is a builtin that takes named arguments.
+fn builtin_named_signature(target: &SignatureTarget) -> Option<SignatureInfo> {
+    let SignatureTarget::Member {
+        base: Some(base),
+        name,
+        ..
+    } = target
+    else {
+        return None;
+    };
+    fusec::builtin_sigs::builtin_params(&format!("{base}.{name}"))?;
+    builtin_member_signature_info(base, name)
+}
+
 fn builtin_signature_info(name: &str) -> Option<SignatureInfo> {
     match name {
         "print" => Some(SignatureInfo {
@@ -2137,8 +2151,9 @@ pub(crate) fn handle_completion(
     completion_list_json(items)
 }
 
-/// Parameters that a call may still name at the cursor, as `(name, "name: Type")`. Only calls
-/// that resolve to a function written in FUSE qualify: builtins take positional arguments only.
+/// Parameters that a call may still name at the cursor, as `(name, "name: Type")`. Calls to a
+/// function written in FUSE qualify, and so do builtins listed in `builtin_sigs.rs` (RFC 0023);
+/// other builtins take positional arguments only.
 fn named_argument_candidates(
     index: Option<&WorkspaceIndex>,
     uri: &str,
@@ -2182,7 +2197,8 @@ fn named_argument_candidates(
                     signature_target_span(&call.target),
                 )
                 .and_then(|def| signature_info_from_workspace_def(&def))
-            });
+            })
+            .or_else(|| builtin_named_signature(&call.target));
     let Some(signature) = signature else {
         return Vec::new();
     };
@@ -3084,6 +3100,23 @@ fn collect_from_calls_in_expr(expr: &Expr, out: &mut std::collections::HashSet<S
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn builtin_signatures_follow_the_shared_table() {
+        // The language server's hand-written signatures and `builtin_sigs.rs` name the same
+        // parameters in the same order, and every table entry has a signature (RFC 0023).
+        for (qualified, params) in fusec::builtin_sigs::BUILTIN_SIGS {
+            let (base, member) = qualified.split_once('.').expect("namespace.member");
+            let info = super::builtin_member_signature_info(base, member)
+                .unwrap_or_else(|| panic!("no language server signature for {qualified}"));
+            let names: Vec<&str> = info
+                .params
+                .iter()
+                .map(|label| super::signature_param_name(label))
+                .collect();
+            let listed: Vec<&str> = params.iter().map(|param| param.name).collect();
+            assert_eq!(names, listed, "{qualified}");
+        }
+    }
     use super::db_string_arg_method_at;
 
     #[test]

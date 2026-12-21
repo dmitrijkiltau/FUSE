@@ -262,12 +262,16 @@ Notes:
   value (a method call). A call with any positional argument is always a call.
 - Named arguments on function calls (RFC 0021): positional arguments fill parameters in order,
   then each named argument fills the parameter of that name. A positional argument after a named
-  one is `FUSE_CALL_POSITIONAL_AFTER_NAMED`; an unknown name (or any name on a builtin) is
+  one is `FUSE_CALL_POSITIONAL_AFTER_NAMED`; an unknown name (or any name on an unlisted builtin) is
   `FUSE_CALL_UNKNOWN_ARGUMENT`; a parameter filled twice is `FUSE_CALL_DUPLICATE_ARGUMENT`; too
   many arguments or an unfilled parameter without a default is `FUSE_WRONG_ARITY`. Each argument is
   checked against the parameter it fills, and generic inference pairs types the same way.
   Arguments are evaluated once, in source order, then bound; omitted defaults are evaluated after,
-  in parameter order. Builtins, enum constructors, and `Ok`/`Err` take no named arguments.
+  in parameter order. Enum constructors and `Ok`/`Err` take no named arguments. Builtins take
+  them only when listed with parameter names in `spec/runtime.md` (RFC 0023); the others
+  (`print`, `log`, `db.*`, ...) are positional only, and a name there is `FUSE_CALL_UNKNOWN_ARGUMENT`.
+  A call to a listed builtin with names only (`time.format(epoch = 0, fmt = "%Y")`) is
+  canonicalized to a call like any function call.
 - `spawn` is an expression whose block provides its own newline.
 - `HtmlBlockSuffix` is enabled only in statement value positions (`let`/`var` RHS, `return` expr,
   assignment RHS, expression statements). It is parsed only for call expressions and lowered to a call

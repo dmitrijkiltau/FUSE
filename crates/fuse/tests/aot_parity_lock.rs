@@ -770,3 +770,41 @@ app "web_assets":
     let _ = fs::remove_dir_all(dir);
     let _ = fs::remove_dir_all(empty);
 }
+
+/// Named arguments to builtins (RFC 0023) are bound at compile time, so the AOT binary agrees with
+/// both backends. `text.slice(count = 2, start = 1)` is `el`; binding by position would give `l`.
+#[test]
+fn aot_parity_lock_builtin_named_arguments() {
+    let dir = temp_project_dir();
+    fs::create_dir_all(&dir).expect("create temp dir");
+    fs::write(
+        dir.join("main.fuse"),
+        r#"requires time
+
+fn tick(n: Int) -> Int:
+  print("tick ${n}")
+  return n
+
+app "builtin_names":
+  print(text.slice("hello", count = 2, start = 1))
+  print(text.slice(count = tick(1), s = "hello", start = tick(2)))
+  print(time.format(fmt = "%Y", epoch = 0))
+  print(text.len(s = "abc"))
+"#,
+    )
+    .expect("write program");
+    fs::write(
+        dir.join("fuse.toml"),
+        "[package]\nentry = \"main.fuse\"\napp = \"builtin_names\"\n",
+    )
+    .expect("write fuse.toml");
+    build_release_aot(&dir);
+    let mut outputs: Vec<(RuntimeKind, String)> = Vec::new();
+    for kind in [RuntimeKind::Ast, RuntimeKind::Native, RuntimeKind::Aot] {
+        let output = run_mode(&dir, kind, "unused", None);
+        outputs.push((kind, assert_success("builtin_names", kind, &output).0));
+    }
+    assert_all_equal("builtin_names", &outputs);
+    assert_eq!(outputs[0].1, "el\ntick 1\ntick 2\nl\n1970\n3\n");
+    let _ = fs::remove_dir_all(dir);
+}

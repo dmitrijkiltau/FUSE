@@ -442,8 +442,11 @@ range_check(max = 80, value = 50) # named arguments in any order
 Positional arguments come first. A name must be a parameter of the function, each parameter can be
 given once, and a parameter without a default must be given. Arguments are evaluated in the order
 you write them. Named arguments work for functions, imported and module-qualified functions
-(`Lib.range_check(value = 1)`), and methods; builtins such as `print` take positional arguments
-only. In the editor, signature help follows the name you are typing, completion offers `name = `
+(`Lib.range_check(value = 1)`), and methods. Builtins with a fixed parameter list take them too
+(`text.slice("hello", count = 2, start = 1)`, `time.format(epoch = 0, fmt = "%Y")`,
+`http.get(url, timeout_ms = 5000)`); the table is in `spec/runtime.md`. Builtins without one
+(`print`, `log`, `db.*`) take positional arguments only. Skipping an optional parameter passes
+`null` for it. In the editor, signature help follows the name you are typing, completion offers `name = `
 for the parameters not yet given, and renaming a parameter renames the names at call sites.
 
 Functions are module-scoped. Unqualified calls resolve in the current module first,
@@ -1151,7 +1154,7 @@ Full rules: [guides/i18n.md](i18n.md) and `spec/runtime.md`.
 
 ### HTML builtins
 
-`html.text(s)`, `html.raw(s)`, `html.node(tag, attrs, children)`, `html.render(h) -> String`
+`html.text(value)`, `html.raw(value)`, `html.node(name, attrs, children)`, `html.render(value) -> String`
 `svg.inline(path: String) -> Html` (requires `FUSE_SVG_DIR` or package-relative path)
 
 Bare string literals in HTML blocks lower to `html.text(...)` automatically.
@@ -1418,9 +1421,9 @@ Not allowed in route bodies, `spawn` blocks, `transaction:` blocks, or `test` bl
 |---|---|
 | `asset(path: String) -> String` | Resolve hashed public URL (requires `FUSE_ASSET_MAP`) |
 | `svg.inline(path: String) -> Html` | Inline SVG as `Html` |
-| `html.text(s: String) -> Html` | Text node (escaped on render) |
-| `html.raw(s: String) -> Html` | Unescaped HTML node |
-| `html.render(h: Html) -> String` | Render `Html` to string |
+| `html.text(value: String) -> Html` | Text node (escaped on render) |
+| `html.raw(value: String) -> Html` | Unescaped HTML node |
+| `html.render(value: Html) -> String` | Render `Html` to string |
 
 ---
 

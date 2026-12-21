@@ -38,6 +38,16 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- Named arguments for builtins (RFC 0023): `text.slice("hello", count = 2, start = 1)`,
+  `time.format(epoch = 0, fmt = "%Y")`, `http.get(url, timeout_ms = 5000)`. Calls bind like calls to
+  functions written in FUSE, with the same diagnostics, and a call with names only reaches the
+  checker as a call. Skipping an optional parameter before a later one passes `null` for it, and
+  the HTTP client treats `null` as absent. The parameter names are listed in `spec/runtime.md`
+  (`builtin_sigs.rs` is the one table the checker, both backends and the language server read) and
+  are part of the language contract. `svg.inline`'s parameter is `path` (the checker had `name`).
+  `print`, `log`, `assert`, `serve`, `env*`, `json.*`, `db.*`, `task.*` stay positional. In the
+  editor, signature help follows the name under the cursor and completion offers `timeout_ms = `.
+
 - Web asset imports (RFC 0024): `import Style from "./style.css"` (also `.js`, `.mjs`, `.svg`)
   binds an `Asset` with `url`, `integrity` (`sha384-...`) and `text`. A missing file is a compile
   error. The bytes are compiled into the program, including AOT binaries, and the runtime serves
@@ -86,8 +96,10 @@ All notable changes to this project are documented in this file.
 
 - A named argument to a builtin with a declared signature (`text.slice("hello", count = 2, start = 1)`)
   passed `fusec --check`, then failed at run time on the AST backend and was bound by position on
-  native (`l` instead of `el`). It is now a check error, `FUSE_CALL_UNKNOWN_ARGUMENT`, like for
-  `print`: builtins take positional arguments only.
+  native (`l` instead of `el`). Such builtins now bind names on both backends (see Added, RFC
+  0023); builtins without a parameter list still report `FUSE_CALL_UNKNOWN_ARGUMENT`.
+- `db.exec`, `db.query` and `db.one` silently dropped a named argument (`db.exec(sql, params = [])`);
+  it is now `FUSE_CALL_UNKNOWN_ARGUMENT`.
 - Renaming a variable in the editor also renamed a named argument of the same name
   (`rect(width = width)`).
 - JSON decoding (`json.decode`, JSON asset imports, request bodies) turned every non-ASCII byte of a

@@ -1889,16 +1889,21 @@ impl<'a> Checker<'a> {
                                     "html block form requires a function that returns Html",
                                 );
                             }
+                            let named = args.iter().any(|arg| arg.name.is_some());
+                            if named {
+                                self.reject_builtin_named_args(args);
+                            }
                             if args.len() < 1 || args.len() > 2 {
                                 self.diags.error(expr.span, "db.* expects 1 or 2 arguments");
                             }
-                            if let Some(first) = args.get(0) {
+                            // With names rejected above, the values were already checked.
+                            if let (false, Some(first)) = (named, args.get(0)) {
                                 let arg_ty = self.check_expr(&first.value);
                                 if !self.is_assignable(&arg_ty, &Ty::String) {
                                     self.type_mismatch(first.span, &Ty::String, &arg_ty);
                                 }
                             }
-                            if let Some(second) = args.get(1) {
+                            if let (false, Some(second)) = (named, args.get(1)) {
                                 let arg_ty = self.check_expr(&second.value);
                                 match arg_ty {
                                     Ty::List(_) | Ty::Unknown => {}
@@ -1944,8 +1949,7 @@ impl<'a> Checker<'a> {
                             _ => false,
                         };
                         if builtin_member && args.iter().any(|arg| arg.name.is_some()) {
-                            // The backends pass builtin arguments by position, so a name would be
-                            // dropped or bound wrongly. Builtins are positional until RFC 0023.
+                            // Builtins that are not in `builtin_sigs.rs` take positional arguments.
                             self.reject_builtin_named_args(args);
                             return *raw_sig.ret;
                         }
@@ -3281,10 +3285,31 @@ impl<'a> Checker<'a> {
         base: &Expr,
     ) -> Ty {
         let ty = self.lookup_external_member_ty(external, name, base);
-        if matches!(ty, Ty::Fn(_)) {
-            self.builtin_member_calls.insert(name.span);
+        let Ty::Fn(mut sig) = ty else {
+            return ty;
+        };
+        // Parameter names and optional flags come from the shared table (RFC 0023); builtins
+        // that are not in it take positional arguments only.
+        match crate::builtin_sigs::builtin_params(&format!("{external}.{}", name.name)) {
+            Some(params) => {
+                debug_assert_eq!(
+                    params.len(),
+                    sig.params.len(),
+                    "builtin_sigs.rs and the checker disagree on {external}.{}",
+                    name.name
+                );
+                if params.len() == sig.params.len() {
+                    for (param, listed) in sig.params.iter_mut().zip(params) {
+                        param.name = listed.name.to_string();
+                        param.has_default = listed.optional;
+                    }
+                }
+            }
+            None => {
+                self.builtin_member_calls.insert(name.span);
+            }
         }
-        ty
+        Ty::Fn(sig)
     }
 
     fn lookup_external_member_ty(

@@ -1,9 +1,9 @@
 # RFC 0023: Named Arguments for Builtins
 
-- Status: Proposed
+- Status: Implemented
 - Authors: FUSE maintainers (draft)
 - Created: 2026-12-20
-- Updated: 2026-12-20
+- Updated: 2026-12-21
 - Related PRs: N/A
 - Related issues: RFC 0021 open question 2 (and its non-goal on builtins)
 
@@ -142,10 +142,12 @@ the table get names, the rest do not.
 0. **Stage 0 (bug fix, independent of the rest; done).** The checker rejects named arguments to builtin
    members with `FUSE_CALL_UNKNOWN_ARGUMENT`, the same message as `print`, until stage 2. Parity
    test for `text.slice` and `time.format` with names on both backends.
-1. **Stage 1 (refactor).** One signature table; checker, language server and backends read it; the
-   arity test and the `null`-as-absent check from "Binding" land here.
-2. **Stage 2 (feature).** Name review, binding for builtins, the canonicalizer rule, language
-   server reads the table, documentation.
+1. **Stage 1 (refactor; done, see "Deviations").** One table of parameter names; the checker takes
+   names and optional flags from it; the language server is tested against it; the `null`-as-absent
+   check from "Binding" is done for the HTTP client.
+2. **Stage 2 (feature; done).** Name review, binding for builtins in the checker, the AST
+   interpreter and the IR lowering (so native and AOT), the canonicalizer rule, language server
+   signature help and `name = ` completion, documentation.
 
 ## Test plan
 
@@ -179,18 +181,48 @@ table per builtin), `guides/reference.md`, `CHANGELOG.md` (Fixed for stage 0, Ad
 | The table becomes a place where every new builtin has to be registered twice (table and backend) | Low | the consistency test fails when they differ |
 | Stage 1 touches the checker, both backends and the language server at once | Medium | no behavior change; arity and signature equality are tested before any name is accepted |
 
-## Open questions
+## Decisions (2026-12-21)
 
-1. Which builtins are in the table. Proposed: every builtin member that has a fixed parameter list
-   in the checker today (the dozens that have a `FnSig` there); everything untyped stays out.
-2. Whether `request.header(name)` and the other `request.*` / `response.*` members are included.
-   They have one or two parameters, so the benefit is small and the names (`name`) are generic.
-3. Whether a builtin namespace function (`text.slice`) and a method-style call on a value
-   (`xs.len()`, if it exists) share one table entry; this depends on how the checker resolves them.
-4. Whether the language server needs the table as a build-time dependency on `fusec` or a
-   generated file; it already links `fusec`, so the first is expected.
+1. **Which builtins:** every namespace function with a fixed parameter list in the checker, 31
+   entries: `html.*` (`text`, `raw`, `node`, `render`), `svg.inline`, `request.header/cookie`,
+   `response.header/cookie/delete_cookie`, `time.*`, `http.request/get/post`, `crypto.*`, `text.*`,
+   `list.len`, `fs.*`, `process.exit`. The list is `BUILTIN_SIGS` in `builtin_sigs.rs` and the table
+   in `spec/runtime.md`. Left positional: `print`, `log`, `assert`, `serve`, `env*`, `asset`, `json.*`,
+   `db.*` and the query builder, `task.*`, `http.response`/`http.error` members, `Htmx.*`, `i18n.*`
+   (internal).
+2. **`request.*` / `response.*`:** included. The cost is one line each and the names are the ones
+   the checker already had.
+3. **Method-style calls:** none exist for these builtins (`xs.len()` is `list.len(xs)`), so one
+   entry per namespace function.
+4. **Language server:** reads `fusec::builtin_sigs` directly (it links `fusec`).
+5. **Names:** reviewed against the draft rules. One change: `svg.inline(name)` in the checker is
+   `svg.inline(path)`, which is what the language server and the spec already said and what
+   `fs.read(path)` uses. `time.sleep(ms)` keeps `ms` (a duration, not a timeout), `text.*` use `s`,
+   `html.*` use `value`. Every optional timeout is `timeout_ms`.
+
+## Deviations from the draft
+
+- **The table holds names and optionality, not types.** Types stay in the checker, which builds
+  them from `Ty` (`Result<http.response, http.error>`, `Map<String, String>`, ...). The checker takes
+  each builtin's parameter names and `has_default` from the table and asserts, in debug builds,
+  that its arity matches. Rewriting the ~60 signature constructions to read types from a string
+  table would add a parser for no behavior change. The language server keeps its hand-written
+  signatures (with types, for hover and signature help); a test fails when their parameter names
+  differ from the table.
+- **No exhaustive per-builtin backend arity test.** Backends receive arguments in declared order
+  as before. Coverage is by behavior: AST/native/AOT parity for representative builtins of each
+  namespace, a skipped-optional test against a local HTTP server, and a checker test that names
+  every parameter of every entry.
+- **`null` as absent** was needed only for `http.request/get/post`, the only builtins with optional
+  parameters. `parse_http_builtin_args` now treats `null` as absent.
+- **A builtin used as a value** (`let f = text.slice`, then `f(count = 2, ...)`) works on the AST
+  backend; the native backend does not support builtins as values at all (positional calls fail
+  with `unknown identifier text`), so this is not a new gap and is not in scope here.
+- **`db.exec/query/one`** were found to drop a name silently (their call check is special-cased);
+  they now report `FUSE_CALL_UNKNOWN_ARGUMENT` like other positional builtins.
 
 ## Decision log
 
 - 2026-12-20: Proposed (draft).
 - 2026-12-20: Stage 0 implemented (named arguments to typed builtin members are a check error).
+- 2026-12-21: Stages 1 and 2 implemented; open questions decided; status Implemented.

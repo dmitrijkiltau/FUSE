@@ -1926,11 +1926,16 @@ impl FuncBuilder {
                         if runtime_tooling::is_builtin_namespace(&ident.name)
                             && !self.declares_name(&ident.name)
                         {
+                            let qualified = format!("{}.{}", ident.name, name.name);
+                            if args.iter().any(|arg| arg.name.is_some()) {
+                                self.lower_builtin_call_with_names(&qualified, args);
+                                return;
+                            }
                             for arg in args {
                                 self.lower_expr(&arg.value);
                             }
                             self.emit(Instr::Call {
-                                name: format!("{}.{}", ident.name, name.name),
+                                name: qualified,
                                 argc: args.len(),
                                 kind: CallKind::Builtin,
                             });
@@ -2394,6 +2399,44 @@ impl FuncBuilder {
                 .map(std::string::ToString::to_string),
             _ => None,
         }
+    }
+
+    /// A call to a builtin that names arguments (RFC 0023): the values are evaluated in the order
+    /// written, then pushed in the builtin's declared order with `null` for a skipped optional.
+    fn lower_builtin_call_with_names(&mut self, qualified: &str, args: &[crate::ast::CallArg]) {
+        let written: Vec<Option<&str>> = args
+            .iter()
+            .map(|arg| arg.name.as_ref().map(|ident| ident.name.as_str()))
+            .collect();
+        let plan = match crate::builtin_sigs::plan_builtin_call(qualified, &written) {
+            Some(Ok(plan)) => plan,
+            Some(Err(errors)) => {
+                self.errors
+                    .push(format!("invalid arguments for {qualified}: {errors:?}"));
+                return;
+            }
+            None => {
+                self.errors
+                    .push(format!("{qualified} does not take named arguments"));
+                return;
+            }
+        };
+        let slots: Vec<usize> = args.iter().map(|_| self.declare_temp()).collect();
+        for (arg, slot) in args.iter().zip(&slots) {
+            self.lower_expr(&arg.value);
+            self.emit(Instr::StoreLocal(*slot));
+        }
+        for source in &plan.order {
+            match source {
+                Some(idx) => self.emit(Instr::LoadLocal(slots[*idx])),
+                None => self.emit(Instr::Push(Const::Null)),
+            }
+        }
+        self.emit(Instr::Call {
+            name: qualified.to_string(),
+            argc: plan.order.len(),
+            kind: CallKind::Builtin,
+        });
     }
 
     fn lower_call_with_defaults(

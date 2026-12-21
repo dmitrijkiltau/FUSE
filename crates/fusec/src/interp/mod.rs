@@ -2121,6 +2121,27 @@ impl Interpreter {
         }
         match callee.unboxed() {
             Value::Function(func) => self.eval_function_named(&func, args, names),
+            Value::Builtin(ref builtin) => {
+                // Named arguments to a builtin are bound with `builtin_sigs.rs` (RFC 0023) and
+                // the builtin receives them in declared order, `null` for a skipped optional.
+                let written: Vec<Option<&str>> = names.iter().map(Option::as_deref).collect();
+                match crate::builtin_sigs::plan_builtin_call(builtin, &written) {
+                    Some(Ok(plan)) => {
+                        let ordered = plan
+                            .order
+                            .iter()
+                            .map(|slot| slot.map_or(Value::Null, |idx| args[idx].clone()))
+                            .collect();
+                        self.eval_call(callee, ordered)
+                    }
+                    Some(Err(errors)) => Err(ExecError::Runtime(format!(
+                        "invalid arguments for {builtin}: {errors:?}"
+                    ))),
+                    None => Err(ExecError::Runtime(format!(
+                        "{builtin} does not take named arguments"
+                    ))),
+                }
+            }
             _ => Err(ExecError::Runtime(
                 "named arguments are only supported for function calls".to_string(),
             )),

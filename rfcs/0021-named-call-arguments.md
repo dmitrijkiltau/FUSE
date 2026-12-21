@@ -161,7 +161,7 @@ works; add the rules), `guides/i18n.md` and `spec/runtime.md` (catalog calls may
 
 ## Open questions
 
-1. Whether to allow named arguments for builtins by adding parameter names to their signatures:
+1. (Resolved by RFC 0023, implemented.) Whether to allow named arguments for builtins by adding parameter names to their signatures:
    proposed in [RFC 0023](0023-builtin-named-arguments.md), which also covers a bug where the
    checker accepts names on typed builtin members but the backends do not bind them.
 

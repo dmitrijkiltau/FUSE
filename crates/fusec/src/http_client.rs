@@ -70,6 +70,13 @@ enum ParsedHttpUrlError {
     UnsupportedScheme(String),
 }
 
+/// An optional argument that was given and is not `null`: a skipped optional parameter of a call
+/// that names arguments (RFC 0023) arrives as `null`.
+fn present(args: &[Value], index: usize) -> Option<&Value> {
+    args.get(index)
+        .filter(|value| !matches!(value, Value::Null))
+}
+
 pub fn parse_http_builtin_args(
     builtin: HttpBuiltin,
     args: &[Value],
@@ -81,17 +88,17 @@ pub fn parse_http_builtin_args(
             }
             let method = expect_string_arg(&args[0], "http.request expects method as String")?;
             let url = expect_string_arg(&args[1], "http.request expects url as String")?;
-            let body = if let Some(value) = args.get(2) {
+            let body = if let Some(value) = present(args, 2) {
                 expect_string_arg(value, "http.request expects body as String")?
             } else {
                 String::new()
             };
-            let headers = if let Some(value) = args.get(3) {
+            let headers = if let Some(value) = present(args, 3) {
                 expect_string_map_arg(value, "http.request expects headers as Map<String, String>")?
             } else {
                 HashMap::new()
             };
-            let timeout_ms = if let Some(value) = args.get(4) {
+            let timeout_ms = if let Some(value) = present(args, 4) {
                 expect_int_arg(value, "http.request expects timeout_ms as Int")?
             } else {
                 DEFAULT_TIMEOUT_MS
@@ -109,12 +116,12 @@ pub fn parse_http_builtin_args(
                 return Err("http.get expects 1 to 3 arguments".to_string());
             }
             let url = expect_string_arg(&args[0], "http.get expects url as String")?;
-            let headers = if let Some(value) = args.get(1) {
+            let headers = if let Some(value) = present(args, 1) {
                 expect_string_map_arg(value, "http.get expects headers as Map<String, String>")?
             } else {
                 HashMap::new()
             };
-            let timeout_ms = if let Some(value) = args.get(2) {
+            let timeout_ms = if let Some(value) = present(args, 2) {
                 expect_int_arg(value, "http.get expects timeout_ms as Int")?
             } else {
                 DEFAULT_TIMEOUT_MS
@@ -133,12 +140,12 @@ pub fn parse_http_builtin_args(
             }
             let url = expect_string_arg(&args[0], "http.post expects url as String")?;
             let body = expect_string_arg(&args[1], "http.post expects body as String")?;
-            let headers = if let Some(value) = args.get(2) {
+            let headers = if let Some(value) = present(args, 2) {
                 expect_string_map_arg(value, "http.post expects headers as Map<String, String>")?
             } else {
                 HashMap::new()
             };
-            let timeout_ms = if let Some(value) = args.get(3) {
+            let timeout_ms = if let Some(value) = present(args, 3) {
                 expect_int_arg(value, "http.post expects timeout_ms as Int")?
             } else {
                 DEFAULT_TIMEOUT_MS

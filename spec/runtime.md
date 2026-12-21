@@ -683,6 +683,55 @@ List cost notes (semantics are value semantics on both backends):
 - `fs.write(path: String, contents: String) -> Unit!fs.error` creates or truncates a file
 - `process.exit(code: Int)` ends the process with `code`
 
+Named arguments to builtins (RFC 0023):
+
+- a call to a builtin in the table below binds arguments like a call to a function written in FUSE:
+  positional arguments first, then `name = value` arguments by name, each parameter at most once,
+  every parameter without `?` given. The diagnostics are `FUSE_CALL_UNKNOWN_ARGUMENT`,
+  `FUSE_CALL_DUPLICATE_ARGUMENT`, `FUSE_CALL_POSITIONAL_AFTER_NAMED` and `FUSE_WRONG_ARITY`;
+  arguments are evaluated in the order written
+- skipping an optional parameter before a later one passes `null` for it, and every optional
+  parameter treats `null` as absent (`http.get(url, timeout_ms = 5000)` uses no headers)
+- the parameter names below are part of the language contract; renaming one is a breaking change
+  (`governance/VERSIONING_POLICY.md`)
+- builtins that are not in the table (`print`, `log`, `assert`, `serve`, `env*`, `asset`, `json.*`,
+  `db.*` and the query builder, `task.*`, `http.response`/`http.error` members, `Htmx.*`) take
+  positional arguments only; naming an argument is `FUSE_CALL_UNKNOWN_ARGUMENT`
+
+| Builtin | Parameters (`?` = optional) |
+|---|---|
+| `html.text` | `value` |
+| `html.raw` | `value` |
+| `html.node` | `name`, `attrs`, `children` |
+| `html.render` | `value` |
+| `svg.inline` | `path` |
+| `request.header` | `name` |
+| `request.cookie` | `name` |
+| `response.header` | `name`, `value` |
+| `response.cookie` | `name`, `value` |
+| `response.delete_cookie` | `name` |
+| `time.now` | (none) |
+| `time.sleep` | `ms` |
+| `time.format` | `epoch`, `fmt` |
+| `time.parse` | `text`, `fmt` |
+| `http.request` | `method`, `url`, `body?`, `headers?`, `timeout_ms?` |
+| `http.get` | `url`, `headers?`, `timeout_ms?` |
+| `http.post` | `url`, `body`, `headers?`, `timeout_ms?` |
+| `crypto.hash` | `algo`, `data` |
+| `crypto.hmac` | `algo`, `key`, `data` |
+| `crypto.random_bytes` | `n` |
+| `crypto.constant_time_eq` | `a`, `b` |
+| `text.len` | `s` |
+| `text.byte_len` | `s` |
+| `text.chars` | `s` |
+| `text.slice` | `s`, `start`, `count` |
+| `text.to_int` | `s` |
+| `text.to_float` | `s` |
+| `list.len` | `xs` |
+| `fs.read` | `path` |
+| `fs.write` | `path`, `contents` |
+| `process.exit` | `code` |
+
 Text notes:
 
 - positions and counts are Unicode scalar values, not bytes or grapheme clusters
